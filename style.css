@@ -2108,3 +2108,77 @@
 #bt_panel .bt-bench-note { margin-top: 8px; }
 #bt_panel .bt-linkbtn { margin-left: 6px; padding: 0; border: 0; background: none; color: var(--bt-accent-ink); font: inherit; text-decoration: underline; cursor: pointer; }
 .bt-apply-dialog .bt-apply-verify { display: flex; gap: 8px; align-items: center; margin-top: 10px; font-size: 0.92em; text-align: left; }
+
+/* ==========================================================================
+   v4.5 — evidence links, message range, creator marks, AI request log, backup
+   ========================================================================== */
+#bt_panel .bt-evalrange { display: flex; align-items: center; gap: 8px; margin: -2px 0 10px; }
+#bt_panel .bt-evalrange-f { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 4px; }
+#bt_panel .bt-evalrange-f > span { flex: none; font-weight: 650; color: var(--bt-muted); }
+#bt_panel .bt-evalrange-f .bt-input { flex: 1 1 auto; min-width: 0; width: 100%; }
+#bt_panel .bt-evalrange-sep { flex: none; color: var(--bt-muted); }
+#bt_panel .bt-marks { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--bt-line); }
+#bt_panel .bt-marks-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 10px; }
+#bt_panel .bt-marks-head b { font-size: 13.5px; }
+#bt_panel .bt-marks-head .fa-solid { margin-right: 4px; color: var(--bt-accent-ink); }
+#bt_panel .bt-marks-head .bt-linkbtn { margin: 0; }
+#bt_panel .bt-marks-summary { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 6px 0 2px; font-size: 13px; color: var(--bt-muted); line-height: 1.6; word-break: keep-all; }
+#bt_panel .bt-marks-summary .good { color: var(--bt-good); font-weight: 650; }
+#bt_panel .bt-marks-summary .bad { color: var(--bt-bad); font-weight: 650; }
+#bt_panel .bt-marks-summary .stale { color: var(--bt-faint); }
+#bt_panel .bt-gotomsg { display: inline-flex; align-items: center; gap: 5px; margin: 2px 0 6px; min-height: 28px; font-size: 12.5px; text-decoration: none; }
+#bt_panel .bt-gotomsg:hover, #bt_panel .bt-gotomsg:focus-visible { text-decoration: underline; }
+#bt_panel .bt-gotomsg .fa-solid { font-size: 11px; }
+#bt_panel .bt-markuse { display: flex; gap: 6px; align-items: flex-start; margin: 0 0 6px; color: var(--bt-bad); }
+#bt_panel .bt-markuse .fa-solid { margin-top: 4px; flex: none; }
+#bt_panel .bt-ailog-row { margin: -4px 0 12px; }
+#bt_panel .bt-backup-err { color: var(--bt-warn); }
+#bt_panel code { font-family: var(--bt-font-mono); font-size: 0.92em; padding: 0 4px; border-radius: 5px; background: var(--bt-surface-2); }
+@media (max-width: 768px) {
+    #bt_panel .bt-gotomsg { min-height: 40px; font-size: 14px; }
+}
+
+/* popups (outside the panel: plain colors that work on light and dark themes) */
+.bt-ailog, .bt-mark-dialog { display: grid; gap: 10px; text-align: left; line-height: 1.6; }
+.bt-ailog h3, .bt-mark-dialog h3 { margin: 0; font-size: 1.1em; }
+.bt-ailog > .bt-note { margin: 0; font-size: 0.88em; opacity: 0.8; word-break: keep-all; }
+.bt-ailog-item { border: 1px solid rgba(127, 127, 127, 0.3); border-radius: 10px; padding: 0 12px; }
+.bt-ailog-item > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 0; }
+.bt-ailog-item > summary::-webkit-details-marker { display: none; }
+.bt-ailog-item > summary > span { flex: 1; min-width: 0; display: grid; }
+.bt-ailog-item > summary b { overflow-wrap: anywhere; }
+.bt-ailog-item > summary small { opacity: 0.7; font-size: 0.85em; overflow-wrap: anywhere; }
+.bt-ailog-item > summary > .fa-solid { flex: none; opacity: 0.6; transition: transform 0.2s; }
+.bt-ailog-item[open] > summary > .fa-solid { transform: rotate(180deg); }
+.bt-ailog-body { display: grid; gap: 6px; padding-bottom: 12px; }
+.bt-ailog-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 0.88em; font-weight: 650; }
+.bt-ailog-head .menu_button { width: auto; margin: 0; padding: 4px 10px; display: inline-flex; gap: 6px; align-items: center; font-size: 0.95em; }
+.bt-ailog-pre { margin: 0; max-height: 320px; overflow: auto; padding: 10px 12px; border-radius: 8px; background: rgba(127, 127, 127, 0.12); font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 0.82em; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bt-ailog .bt-apply-warn { margin: 0; color: #d9902e; }
+.bt-mark-dialog blockquote { margin: 0; padding: 8px 12px; border-left: 3px solid rgba(127, 127, 127, 0.5); border-radius: 0 8px 8px 0; background: rgba(127, 127, 127, 0.12); max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.92em; }
+.bt-mark-choices { display: grid; gap: 6px; }
+.bt-mark-choices label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 40px; padding: 6px 10px; border: 1px solid rgba(127, 127, 127, 0.3); border-radius: 8px; cursor: pointer; font-weight: 600; }
+.bt-mark-choices label small { flex-basis: 100%; padding-left: 26px; font-weight: 400; opacity: 0.7; }
+.bt-mark-choices label:has(input:checked) { border-color: currentColor; background: rgba(127, 127, 127, 0.12); }
+.bt-mark-choices .fa-thumbs-up { color: #3f9b6e; }
+.bt-mark-choices .fa-triangle-exclamation { color: #d0494c; }
+.bt-mark-note-label { display: grid; gap: 4px; font-weight: 600; font-size: 0.92em; }
+.bt-mark-note-label small { font-weight: 400; opacity: 0.7; }
+.bt-mark-note { width: 100%; box-sizing: border-box; font: inherit; font-weight: 400; resize: vertical; }
+.bt-mark-stale { margin: 0; color: #d9902e; font-size: 0.9em; }
+.bt-mark-foot { margin: 0; font-size: 0.85em; opacity: 0.7; word-break: keep-all; }
+@media (max-width: 768px) {
+    .bt-mark-note { font-size: 16px; } /* no iPhone zoom */
+}
+
+/* marks in SillyTavern's chat */
+#chat .mes[data-bt-mark="good"] { box-shadow: inset 3px 0 0 #4fae80; }
+#chat .mes[data-bt-mark="bad"] { box-shadow: inset 3px 0 0 #d9575a; }
+#chat .mes[data-bt-mark="stale"] { box-shadow: inset 3px 0 0 rgba(127, 127, 127, 0.45); }
+#chat .mes[data-bt-mark="good"] .bt-mark-btn { color: #4fae80; opacity: 1; }
+#chat .mes[data-bt-mark="bad"] .bt-mark-btn { color: #d9575a; opacity: 1; }
+@keyframes bt-mes-flash { 0%, 40% { background-color: rgba(201, 165, 107, 0.28); } 100% { background-color: transparent; } }
+#chat .mes.bt-mes-flash { animation: bt-mes-flash 2.6s ease-out; }
+@media (prefers-reduced-motion: reduce) { #chat .mes.bt-mes-flash { animation: none; outline: 2px solid rgba(201, 165, 107, 0.7); } }
+/* wrapped jump rows (2 lines) let the page show through the old fade: keep them on a solid band */
+#bt_panel .bt-jump { background: var(--bt-bg); box-shadow: 0 10px 10px -10px rgba(0, 0, 0, 0.35); padding-bottom: 10px; margin-bottom: 4px; }
