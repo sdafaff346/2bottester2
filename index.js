@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.5.0';
+const BT_VERSION = '4.5.1';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -266,7 +266,8 @@ async function runBackup({ manual = false } = {}) {
             await uploadUserFile(BACKUP_FILE, json);
             const d = new Date();
             const day = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
-            await uploadUserFile(`${BACKUP_DAY_PREFIX}${day}.json`, json);
+            // the dated copy is written once a day (that day's first backup); the rolling file always has the latest
+            if (!arr(s.backupDays).map(String).includes(day)) await uploadUserFile(`${BACKUP_DAY_PREFIX}${day}.json`, json);
             const days = [...new Set([day, ...arr(s.backupDays).map(String)])].sort().reverse();
             for (const old of days.slice(BACKUP_KEEP_DAYS)) await deleteUserFile(`${BACKUP_DAY_PREFIX}${old}.json`);
             s.backupDays = days.slice(0, BACKUP_KEEP_DAYS);
@@ -1425,14 +1426,29 @@ function collectEvalChatLog(limit, range = null) {
     const { part, head } = evalSlice(limit, range);
     const tail = part.map(x => evalLine(x, 1500)).join('\n\n');
     if (!head.length) return tail;
+    const opening = chatOpeningItems(head);
+    if (!opening.length) return tail;
+    const openText = opening.map(x => evalLine(x, 800)).join('\n\n');
+    return `[Chat opening — sets up the situation; earlier than the graded part]\n${openText}\n\n[… messages skipped …]\n\n[${range ? 'Chosen messages' : 'Recent messages'} — grade these]\n${tail}`;
+}
+
+/** From messages that come before the part a prompt shows: the first bot message + the first few {{user}} messages. */
+function chatOpeningItems(head) {
     const opening = [];
     const firstBot = head.find(x => !x.m.is_user);
     if (firstBot && head.indexOf(firstBot) < 2) opening.push(firstBot);
     opening.push(...head.filter(x => x.m.is_user).slice(0, 3));
-    opening.sort((a, b) => a.idx - b.idx);
-    if (!opening.length) return tail;
-    const openText = opening.map(x => evalLine(x, 800)).join('\n\n');
-    return `[Chat opening — sets up the situation; earlier than the graded part]\n${openText}\n\n[… messages skipped …]\n\n[${range ? 'Chosen messages' : 'Recent messages'} — grade these]\n${tail}`;
+    return opening.sort((a, b) => a.idx - b.idx);
+}
+
+/**
+ * The chat opening as its own prompt block when it lies before the last `limit` messages, else ''.
+ * For prompts built on collectChatLog: {{user}} usually sets up the situation there.
+ */
+function chatOpeningBlock(limit) {
+    const opening = chatOpeningItems(evalSlice(limit).head);
+    if (!opening.length) return '';
+    return `[Chat opening — sets up the situation (relationship, time, AU, OOC notes); context only, earlier than the messages below]\n${opening.map(({ m }) => `${m.is_user ? '[USER] ' : '[BOT] '}${m.name}: ${truncate(m.mes, 800)}`).join('\n\n')}`;
 }
 
 /**
@@ -1532,6 +1548,7 @@ function testerSystemPrompt(userName, charName, language) {
         `- Never write ${charName}'s lines or narrate ${charName}'s actions.`,
         '- No explanations, no labels, no name prefix.',
         '- Use concrete names/events from the reference when it helps probe accuracy.',
+        `- If the chat (or its opening) already set up a situation — relationship and closeness, time skip, place, AU, OOC notes — stay inside it: never act like a first meeting or contradict it.`,
         '- Think briefly. Keep the output short.',
     ].join('\n'), 'tester');
 }
@@ -1559,10 +1576,11 @@ async function generateTestMessage(turn, total, charData) {
         + `\n- Output ONLY ${userName}'s next chat message. Continue naturally from the conversation; do not repeat earlier questions.`;
     const prompt = [
         ...testerContextBlocks(charData, s),
+        chatOpeningBlock(8),
         `[Conversation so far]\n${collectChatLog(8) || '(no conversation yet)'}`,
         `[Test focus for this turn] ${focus}`,
         `Turn ${turn + 1}/${total}. Write ${userName}'s next message now.`,
-    ].join('\n\n');
+    ].filter(Boolean).join('\n\n');
 
     const maxTokens = Number(s.testerMaxTokens) || 2048;
     let msg = cleanTesterOutput(await callLLM({ system, prompt, profileId: s.testerProfile, maxTokens }), userName, charName);
@@ -1590,10 +1608,11 @@ async function generateTestBatch(total, charData, { criteria = null } = {}) {
     ].join('\n');
     const prompt = [
         ...testerContextBlocks(charData, s),
+        chatOpeningBlock(4),
         `[End of the current chat]\n${collectChatLog(4) || '(no conversation yet — open the first message with a natural scene setup)'}`,
         critBlock || `[Test focus for each message]\n${focuses.join('\n')}`,
         `Write the JSON array of ${total} messages now.`,
-    ].join('\n\n');
+    ].filter(Boolean).join('\n\n');
 
     const maxTokens = Math.max(Number(s.testerMaxTokens) || 2048, 400 * total + 1024);
     const raw = await callLLM({ system, prompt, profileId: s.testerProfile, maxTokens });
@@ -2109,6 +2128,12 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                 result = criteriaToResult(items, raw, { validMsgs });
                 // nothing graded = the AI ignored the sheet; a 0% result here would only mislead
                 if (!result.criteria.some(r => r.verdict !== 'na')) throw new Error('AI가 기준표 항목을 하나도 채점하지 않았어요. 다시 평가하거나, 설정 탭에서 평가용 연결을 다른 모델로 바꿔 주세요.');
+                // only fun criteria graded: the faithfulness score would be a fake 0% → stop instead of saving it
+                if (!result.criteria.some(r => r.verdict !== 'na' && r.group !== CRIT_FUN_GROUP)) {
+                    throw new Error(items.some(x => x.group !== CRIT_FUN_GROUP)
+                        ? '원작 기준을 하나도 판단하지 못해서 점수를 저장하지 않았어요. 대화에 판단할 장면이 부족했을 수 있어요. 다시 평가하거나 테스트 턴을 늘려 주세요.'
+                        : '기준표에 켜진 원작 기준이 없어서 점수를 저장하지 않았어요. 원작 탭 → 평가 기준표에서 기준을 켜 주세요.');
+                }
             } else {
                 result = await requestJsonComplete({ system: withCustom(system, 'eval'), prompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '🔎 원작과 비교 평가 중…' });
             }
@@ -2154,7 +2179,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
         console.error(LOG, e);
         setStatus(`❌ 평가 실패: ${e.message}`);
         btError(`평가 실패: ${e.message}${e.cause ? ' / ' + (e.cause.message || e.cause) : ''}`);
-        if (e.message !== '중단됨') offerRetry('다시 평가', () => runEvaluation({ useChat, messages, range }));
+        if (e.message !== '중단됨') offerRetry('다시 평가', () => runEvaluation({ useChat, messages, twice, range }));
     } finally {
         running = false;
         updateRunState();
@@ -2307,7 +2332,7 @@ function buildPanel() {
     <div class="bt-brand">
       <span class="bt-logo">${ico('flask-vial')}</span>
       <div class="bt-brand-text">
-        <span class="bt-title">Bot Tester</span>
+        <span class="bt-title">Bot Tester <span class="bt-version">v${BT_VERSION}</span></span>
         <span id="bt_charname" class="bt-charname"></span>
       </div>
     </div>
@@ -4214,6 +4239,7 @@ async function runVoiceCheck(setKey = 'ja_ko') {
     try {
         const samples = s.voiceSamples ? await generateVoiceSamples(versions, charData.__member) : {};
         const chatLog = s.voiceUseChat ? collectChatLog(Number(s.evalMessages) || 20) : '';
+        const chatOpening = chatLog.trim() ? chatOpeningBlock(Number(s.evalMessages) || 20) : '';
         if (!chatLog.trim() && !Object.keys(samples).length) {
             throw new Error('검증할 대사가 없어요. “샘플 대사 생성”을 켜거나 채팅을 먼저 진행해 주세요.');
         }
@@ -4227,6 +4253,7 @@ async function runVoiceCheck(setKey = 'ja_ko') {
             'Every explanation must be in natural Korean that a Korean reader who is not fluent in the other language can understand. When you mention an English/Japanese word, add its Korean meaning in parentheses.',
             'Differences the creator marked as intentional (AU / 설정 변경) must not reduce scores.',
             NO_SHIP_RULE,
+            chatLog.trim() ? CHAT_CONTEXT_RULE : '',
             memberFocusLine(charData),
             funGuard(charData),
             pasteLangRule(charData),
@@ -4261,6 +4288,7 @@ async function runVoiceCheck(setKey = 'ja_ko') {
                 prof.dialect_mapping ? `[Dialect / speech mapping]\n${prof.dialect_mapping}` : '',
                 note,
                 `[Character card]\n${card}`,
+                chatOpening,
                 chatLog ? `[Current chat log]\n${chatLog}` : '',
                 sampleOf(v),
                 'Now output the JSON.',
@@ -4300,6 +4328,7 @@ async function runVoiceCheck(setKey = 'ja_ko') {
             `[Speech check summary]\n${digest}`,
             note,
             `[Character card]\n${card}`,
+            chatOpening,
             chatLog ? `[Current chat log]\n${chatLog}` : '',
             ...versions.map(sampleOf),
             'Now output the JSON.',
@@ -5113,6 +5142,7 @@ async function runChatDoctor() {
             MODEL_HEURISTICS,
             'Everything in natural Korean (quotes stay in the chat\'s language).',
             NO_SHIP_RULE,
+            CHAT_CONTEXT_RULE,
             'Limits: patterns ≤ 7, evidence ≤ 2 quotes each. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
             '{"overall": <0-100 roleplay quality>, "fun": <0-100 how fun this chat was>, "summary": "<2-3 sentences>", "strengths": ["..."],',
             ' "patterns": [{"severity": "high"|"medium"|"low", "name": "<short name of the problem>", "evidence": ["<quoted bot line>"], "cause": "<which part of the card/lorebook causes it (empty if unknown)>", "fix": "<고치는 방법>", "paste": "<카드에 넣을 문장, 없으면 빈 문자열>"}]}',
@@ -5123,9 +5153,10 @@ async function runChatDoctor() {
         const prompt = [
             `[Automatic stats]\n${statLine}`,
             `[Character card summary]\n${truncate(stats.rows.map(r => `### ${r.label}\n${r.text}`).join('\n\n'), 7000)}`,
+            chatOpeningBlock(Math.min(40, Math.max(10, Number(s.evalMessages) || 20))),
             `[Roleplay chat log]\n${collectChatLog(Math.min(40, Math.max(10, Number(s.evalMessages) || 20)))}`,
             'Now output the JSON review.',
-        ].join('\n\n');
+        ].filter(Boolean).join('\n\n');
         const result = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '💬 롤플 채팅 아쉬운 점 찾는 중…' });
         const cd = await loadCharData(char);
         cd.doctor = { ...(cd.doctor || {}), chat: { time: Date.now(), result, stats: st } };
@@ -5621,7 +5652,7 @@ async function generateCriteria(char, cd, { silent = false } = {}) {
     if (!made.length) throw new Error('기준을 만들지 못했어요');
     const keep = arr(cd.criteria?.items).filter(x => x.src === 'custom');
     const uni = universalCriteria(kind).map(u => ({ ...u, ...arr(cd.criteria?.items).find(x => x.id === u.id && x.src === 'play') }));
-    cd.criteria = { items: [...made, ...uni, ...keep], time: Date.now(), kind };
+    cd.criteria = { items: [...made, ...uni, ...keep], time: Date.now(), kind, rev: CRIT_SHEET_REV };
     await saveCharData(char, cd);
     if (!silent) toastr.success(`평가 기준표를 만들었어요 (캐릭터 기준 ${made.length}개 + 공통 ${uni.length}개)`);
     renderCriteriaCard(cd);
@@ -5629,6 +5660,10 @@ async function generateCriteria(char, cd, { silent = false } = {}) {
 }
 
 // --- 원작 tab card ---
+
+// v4.4.1 changed how character criteria are written (conditions spelled out, e.g. "with strangers…").
+// Sheets made before that carry no rev, so the criteria card suggests remaking them.
+const CRIT_SHEET_REV = 2;
 
 function criteriaCardHtml() {
     return `
@@ -5656,7 +5691,12 @@ async function renderCriteriaCard(cdIn) {
     $id('crit_make').querySelector('span').textContent = items.some(x => x.src === 'canon') ? '자료로 기준표 다시 만들기' : '자료로 기준표 만들기';
     if (!items.length) { el.innerHTML = '<p class="bt-note">아직 기준표가 없어요. 원작 자료를 넣고 <b>자료로 기준표 만들기</b>를 누르거나, 그냥 평가하면 자동으로 만들어요.</p>'; return; }
     const groups = [...new Set(items.map(x => x.group))];
-    el.innerHTML = groups.map(g => `
+    const stale = items.some(x => x.src === 'canon') && (Number(cd.criteria?.rev) || 0) < CRIT_SHEET_REV;
+    el.innerHTML = (stale ? `
+        <div class="bt-callout bt-crit-stale">${ico('triangle-exclamation')}<div class="bt-prose">
+          <p>예전 방식(v4.4.1 전)으로 만든 기준표일 수 있어요. “초면엔 존댓말”처럼 조건 없이 적힌 기준 때문에 대화에서 정한 상황과 다르게 감점될 수 있어서, <b>다시 만들기</b>를 추천해요. 직접 추가한 기준은 그대로 남아요.</p>
+          <div class="bt-actions"><button type="button" class="bt-btn bt-btn-primary" id="bt_crit_stale_remake">${ico('rotate-right')}<span>다시 만들기</span></button><button type="button" class="bt-btn" id="bt_crit_stale_keep">${ico('check')}<span>그대로 쓰기</span></button></div>
+        </div></div>` : '') + groups.map(g => `
         <div class="bt-crit-group"><h5>${escapeHtml(g)}</h5>
         ${items.filter(x => x.group === g).map(x => `
           <div class="bt-crit-item ${x.on === false ? 'off' : ''}" data-id="${escapeHtml(x.id)}">
@@ -5677,6 +5717,16 @@ async function renderCriteriaCard(cdIn) {
         await saveCharData(ch, d);
         refreshCollapsibles();
     };
+    $id('crit_stale_remake')?.addEventListener('click', () => $id('crit_make')?.click());
+    $id('crit_stale_keep')?.addEventListener('click', async () => {
+        const ch = getCurrentCharacter();
+        if (!ch) return;
+        const d = await loadCharData(ch);
+        if (!d.criteria) return;
+        d.criteria.rev = CRIT_SHEET_REV;
+        await saveCharData(ch, d);
+        renderCriteriaCard(d);
+    });
     el.querySelectorAll('.bt-crit-item').forEach(row => {
         const id = row.dataset.id;
         row.querySelector('.bt-crit-on input').addEventListener('change', (e) => { row.classList.toggle('off', !e.target.checked); save(list => { const it = list.find(x => x.id === id); if (it) it.on = e.target.checked; }); });
@@ -8501,7 +8551,10 @@ async function runContinuity() {
     const { userName, charName } = testerNames();
     const s = getSettings();
     const context = msgs.slice(Math.max(0, last - 15), last + 1);
-    const history = context.map(m => `${m.is_user ? userName : charName}: ${truncate(m.mes, 1500)}`).join('\n\n');
+    const recent = context.map(m => `${m.is_user ? userName : charName}: ${truncate(m.mes, 1500)}`).join('\n\n');
+    // the chat opening (situation set-up) goes into the replayed history; lorebook triggers still scan only the recent part
+    const opening = chatOpeningItems(msgs.slice(0, Math.max(0, last - 15)).map((m, idx) => ({ m, idx })));
+    const history = opening.length ? `${opening.map(({ m }) => `${m.is_user ? userName : charName}: ${truncate(m.mes, 800)}`).join('\n\n')}\n\n(… earlier messages skipped …)\n\n${recent}` : recent;
     const actual = msgs.slice(last + 1).find(m => !m.is_user)?.mes || '';
     const chatNote = [currentChatNote() || '', legacyMeta()?.on ? legacyMeta().text : ''].filter(Boolean).join('\n\n'); // per-chat note + old-card injection are part of real play
 
@@ -8509,7 +8562,7 @@ async function runContinuity() {
     const after = Object.fromEntries(CONT_FIELDS.map(k => [k, rawCardValue(char, k)]));
     const before = { ...after };
     for (const x of picked) if (x.kind === 'field' && CONT_FIELDS.includes(x.field)) before[x.field] = x.before ?? '';
-    const lore = await loreForVersions(char, picked, history);
+    const lore = await loreForVersions(char, picked, recent);
     const changedFields = CONT_FIELDS.filter(k => before[k] !== after[k]);
     if (!changedFields.length && lore.before.join() === lore.after.join()) {
         toastr.info('고른 수정이 답장에 들어가는 칸을 바꾸지 않아요 (첫 메시지만 바꿨거나 이미 되돌린 경우).');
@@ -9162,6 +9215,7 @@ async function runLoreChatCheck() {
             'Info-dumping lore text verbatim into a reply is also a problem: the lore should be SHOWN in the scene.',
             funGuard(cd),
             NO_SHIP_RULE,
+            CHAT_CONTEXT_RULE,
             'Everything human-readable in natural Korean; quotes of bot lines stay exactly as written.',
             pasteLangRule(cd),
             'Limits: violations ≤ 8, unused ≤ 5, good ≤ 4. "idx" = lorebook entry #number, "reply" = BOT number.',
@@ -9174,9 +9228,10 @@ async function runLoreChatCheck() {
         const prompt = [
             `[Lorebook entries: ${active.length}]\n${loreIndexList(active)}`,
             `[Character card]\n${truncate(collectCard(char), 5000)}`,
+            chatOpeningBlock(msgs.length),
             `[Chat — last ${msgs.length} messages]\n${log}`,
             'Now output the JSON.',
-        ].join('\n\n');
+        ].filter(Boolean).join('\n\n');
         const r = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📚 로어북 기준으로 채팅 검사 중…' });
         const ref = (i) => active[Number(i)] ? { book: active[Number(i)].book, uid: active[Number(i)].uid, name: active[Number(i)].name } : null;
         r.violations = arr(r.violations).filter(x => x && !hasShip(`${x.problem} ${x.fix} ${x.paste}`)).map(x => ({ ...x, entry: ref(x.idx) }));
