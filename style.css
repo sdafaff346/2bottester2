@@ -2182,3 +2182,9 @@
 @media (prefers-reduced-motion: reduce) { #chat .mes.bt-mes-flash { animation: none; outline: 2px solid rgba(201, 165, 107, 0.7); } }
 /* wrapped jump rows (2 lines) let the page show through the old fade: keep them on a solid band */
 #bt_panel .bt-jump { background: var(--bt-bg); box-shadow: 0 10px 10px -10px rgba(0, 0, 0, 0.35); padding-bottom: 10px; margin-bottom: 4px; }
+
+/* v4.5.1 — version next to the title, old criteria sheet notice */
+#bt_panel .bt-version { margin-left: 4px; font-size: 11px; font-weight: 500; letter-spacing: 0; color: var(--bt-muted); }
+#bt_panel .bt-crit-stale { margin-bottom: 12px; }
+#bt_panel .bt-crit-stale .bt-prose p { margin: 0 0 8px; word-break: keep-all; }
+#bt_panel .bt-crit-stale .bt-actions { margin: 0; flex-wrap: wrap; }
