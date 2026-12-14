@@ -1475,26 +1475,6 @@
 }
 #bt_panel .bt-page > .bt-card { scroll-margin-top: 54px; }
 
-/* settings group dividers */
-#bt_panel .bt-set-group {
-    display: flex;
-    align-items: baseline;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin: 22px 2px 10px;
-    padding-bottom: 7px;
-    border-bottom: 1px solid var(--bt-line);
-}
-#bt_panel .bt-set-group:first-of-type { margin-top: 8px; }
-#bt_panel .bt-set-group > span {
-    font-size: 13px;
-    font-weight: 750;
-    letter-spacing: -0.01em;
-    color: var(--bt-fg);
-}
-#bt_panel .bt-set-group > small { font-size: 11.5px; font-weight: 550; color: var(--bt-muted); }
-#bt_panel .bt-set-group + .bt-card { margin-top: 0; }
-
 /* advanced block tucked inside a settings card */
 #bt_panel .bt-card > details.bt-disclosure:last-child { margin-bottom: 0; padding-bottom: 0; }
 #bt_panel .bt-card > details.bt-disclosure > .bt-grid2 { margin-top: 10px; }
@@ -1603,9 +1583,6 @@
     #bt_panel .bt-iconbtn { width: 38px; height: 38px; }
     #bt_panel .bt-jump { margin: 0 -12px; padding: 6px 12px 10px; }
     #bt_panel .bt-jump-btn, #bt_panel .bt-cp-chip { padding: 8px 14px; font-size: 13.5px; }
-    #bt_panel .bt-set-group { margin: 20px 2px 10px; }
-    #bt_panel .bt-set-group > span { font-size: 14px; }
-    #bt_panel .bt-set-group > small { font-size: 12.5px; }
     #bt_panel .bt-footer { padding: 12px 14px calc(12px + env(safe-area-inset-bottom, 0px)); font-size: 13px; }
 }
 @media (max-width: 380px) {
@@ -2188,3 +2165,154 @@
 #bt_panel .bt-crit-stale { margin-bottom: 12px; }
 #bt_panel .bt-crit-stale .bt-prose p { margin: 0 0 8px; word-break: keep-all; }
 #bt_panel .bt-crit-stale .bt-actions { margin: 0; flex-wrap: wrap; }
+
+/* ==========================================================================
+   v4.6 — new look (approved mockup)
+   Fixed colours of its own in dark and light (chosen by SillyTavern's text
+   colour), 4 tabs + a settings gear, a "지금 할 일" bar, settings as rows.
+   Everything above still draws the parts; this layer sets the colours and
+   the new pieces. All text/background pairs pass 4.5:1.
+   ========================================================================== */
+#bt_panel[data-scheme='dark'] {
+    --bt-fg: #EEEBE6; --bt-tint: #18181C; --bt-bg: #18181C;
+    --bt-surface: #212126; --bt-surface-2: #2A2A30; --bt-surface-3: #34343B; --bt-well: #1A1A1E;
+    --bt-line: #3A3A42; --bt-line-strong: #4A4A53;
+    --bt-muted: #B9B4AC; --bt-faint: #A39E96;
+    --bt-good: #6CC59A; --bt-ok: #A8C96E; --bt-warn: #E3AE5C; --bt-bad: #EE7B7D;
+    --bt-accent: #C9A56B; --bt-on-accent: #18140C;
+    --bt-soft-mix: 16%;
+}
+#bt_panel[data-scheme='light'] {
+    --bt-fg: #1E1C19; --bt-tint: #F6F3EE; --bt-bg: #F6F3EE;
+    --bt-surface: #FFFFFF; --bt-surface-2: #F3EFE8; --bt-surface-3: #EAE4DA; --bt-well: #FBF9F5;
+    --bt-line: #DED7CC; --bt-line-strong: #CFC6B8;
+    --bt-muted: #5C564E; --bt-faint: #655F57;
+    --bt-good: #1B6E47; --bt-ok: #4F6E1C; --bt-warn: #8F5A0F; --bt-bad: #B33A3D;
+    --bt-accent: #7A5C28; --bt-on-accent: #FFFFFF;
+    --bt-soft-mix: 12%;
+    box-shadow: 0 24px 60px -28px rgba(60, 45, 20, 0.35), 0 4px 14px -8px rgba(60, 45, 20, 0.2);
+}
+#bt_panel[data-scheme][data-accent='lavender'] { --bt-accent: #A898F4; --bt-on-accent: #17122E; }
+#bt_panel[data-scheme][data-accent='sage'] { --bt-accent: #8DB89A; --bt-on-accent: #0F1F15; }
+#bt_panel[data-scheme][data-accent='rose'] { --bt-accent: #E39AA9; --bt-on-accent: #2B1016; }
+#bt_panel[data-scheme][data-accent='ice'] { --bt-accent: #8CB9E8; --bt-on-accent: #0C1A2A; }
+#bt_panel[data-scheme='light'][data-accent='lavender'] { --bt-accent: #5B4BB8; --bt-on-accent: #FFFFFF; }
+#bt_panel[data-scheme='light'][data-accent='sage'] { --bt-accent: #3E6E4C; --bt-on-accent: #FFFFFF; }
+#bt_panel[data-scheme='light'][data-accent='rose'] { --bt-accent: #A2445A; --bt-on-accent: #FFFFFF; }
+#bt_panel[data-scheme='light'][data-accent='ice'] { --bt-accent: #2F6299; --bt-on-accent: #FFFFFF; }
+#bt_panel[data-scheme][data-accent='theme'] { --bt-accent: var(--SmartThemeQuoteColor, #e18a24); --bt-on-accent: #111; }
+#bt_panel[data-scheme] {
+    --bt-accent-soft: color-mix(in srgb, var(--bt-accent) var(--bt-soft-mix), transparent);
+    --bt-accent-line: color-mix(in srgb, var(--bt-accent) 55%, transparent);
+    --bt-accent-ink: var(--bt-accent);
+    background: var(--bt-bg);
+    backdrop-filter: none; -webkit-backdrop-filter: none;
+    border-color: var(--bt-line);
+}
+#bt_panel[data-scheme][data-accent='theme'] { --bt-accent-ink: color-mix(in srgb, var(--bt-accent) 70%, var(--bt-fg)); }
+
+/* header: title, version, gear */
+#bt_panel .bt-header { border-bottom: 1px solid var(--bt-line); margin-bottom: 0; }
+#bt_panel .bt-title { display: inline-flex; align-items: center; gap: 8px; font-size: 17px; }
+#bt_panel .bt-version { font-size: 12px; font-weight: 550; letter-spacing: 0; padding: 0 8px; border-radius: 999px; border: 1px solid var(--bt-line-strong); color: var(--bt-muted); line-height: 1.6; }
+#bt_panel .bt-header .bt-iconbtn { width: 40px; height: 40px; border-radius: 11px; font-size: 15px; }
+#bt_panel .bt-gear.active { color: var(--bt-accent-ink); background: var(--bt-accent-soft); }
+
+/* tabs: 4, one row each with icon + word */
+#bt_panel .bt-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin: 10px 12px 0; padding: 0; background: transparent; box-shadow: none; border-radius: 0; overflow: visible; }
+#bt_panel .bt-tab { flex-direction: row; justify-content: center; gap: 6px; min-height: 44px; padding: 0 4px; border-radius: 10px; font-size: 14.5px; font-weight: 600; letter-spacing: -0.01em; color: var(--bt-muted); background: transparent; box-shadow: none; }
+#bt_panel .bt-tab .fa-solid { font-size: 14px; }
+#bt_panel .bt-tab:hover { color: var(--bt-fg); background: var(--bt-surface-2); }
+#bt_panel .bt-tab.active { color: var(--bt-fg); font-weight: 700; background: var(--bt-accent-soft); box-shadow: inset 0 -2px 0 var(--bt-accent); }
+#bt_panel .bt-tab.active .fa-solid { color: var(--bt-accent-ink); }
+#bt_panel .bt-tab:focus-visible, #bt_panel summary:focus-visible, #bt_panel .bt-iconbtn:focus-visible, #bt_panel .bt-seg-item:focus-visible { outline: 2px solid var(--bt-accent); outline-offset: 2px; }
+
+/* 지금 할 일 */
+#bt_panel .bt-next { flex: none; display: flex; align-items: center; gap: 10px; margin: 10px 12px 0; padding: 8px 8px 8px 14px; border-radius: 12px; background: var(--bt-accent-soft); }
+#bt_panel .bt-next:empty { display: none; }
+#bt_panel .bt-next-label { flex: none; font-size: 12.5px; font-weight: 700; color: var(--bt-accent-ink); }
+#bt_panel .bt-next-text { flex: 1; min-width: 0; font-size: 14px; line-height: 1.5; color: var(--bt-fg); }
+#bt_panel .bt-next-btn { flex: none; min-height: 38px; padding: 0 14px; border: 0; border-radius: 10px; font-weight: 700; color: var(--bt-on-accent); background: var(--bt-accent); }
+#bt_panel .bt-next-btn:hover { background: var(--bt-accent); filter: brightness(1.07); border: 0; }
+#bt_panel.bt-min .bt-next { display: none; }
+#bt_panel .bt-active { padding: 8px 12px 0; }
+#bt_panel .bt-body { padding-top: 12px; }
+
+/* 도구 tab: two pages under one switch */
+#bt_panel .bt-toolseg { display: grid; grid-template-columns: 1fr 1fr; margin-bottom: 12px; padding: 3px; border-radius: 12px; background: var(--bt-surface-2); box-shadow: inset 0 0 0 1px var(--bt-line); }
+#bt_panel .bt-toolseg .bt-seg-item { flex-direction: row; justify-content: center; min-height: 40px; font-size: 14px; font-weight: 600; color: var(--bt-muted); }
+#bt_panel .bt-toolseg .bt-seg-item.active { color: var(--bt-fg); background: var(--bt-surface); box-shadow: inset 0 0 0 1px var(--bt-line-strong); }
+
+/* cards */
+#bt_panel .bt-card { background: var(--bt-surface); border-color: var(--bt-line); }
+#bt_panel .bt-card-accent { background: var(--bt-surface); border-color: var(--bt-accent-line); }
+#bt_panel .bt-input { background: var(--bt-well); border-color: var(--bt-line-strong); }
+#bt_panel .bt-btn { background: var(--bt-surface-2); border-color: var(--bt-line-strong); }
+#bt_panel .bt-btn:hover { background: var(--bt-surface-3); }
+#bt_panel .bt-btn-primary { color: var(--bt-on-accent); background: var(--bt-accent); border-color: transparent; }
+#bt_panel .bt-btn-primary:hover { background: var(--bt-accent); }
+#bt_panel .bt-eyebrow { color: var(--bt-accent-ink); }
+#bt_panel .bt-src-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--bt-muted); }
+
+/* 더 보기: the less-used cards below a quiet divider */
+#bt_panel .bt-more-label { display: flex; align-items: center; gap: 10px; margin: 8px 2px 2px; font-size: 13px; font-weight: 650; color: var(--bt-muted); }
+#bt_panel .bt-more-label::after { content: ''; flex: 1; border-top: 1px dashed var(--bt-line-strong); }
+
+/* details rows: no browser marker, a turning chevron */
+#bt_panel :is(.bt-set, .bt-fold-card, .bt-fix-more) > summary { list-style: none; cursor: pointer; }
+#bt_panel :is(.bt-set, .bt-fold-card, .bt-fix-more) > summary::-webkit-details-marker { display: none; }
+#bt_panel :is(.bt-set, .bt-fold-card) > summary > .fa-chevron-down { flex: none; margin-left: auto; color: var(--bt-faint); font-size: 12px; transition: transform 0.15s; }
+#bt_panel :is(.bt-set, .bt-fold-card)[open] > summary > .fa-chevron-down { transform: rotate(180deg); }
+
+/* settings: one row per group */
+#bt_panel .bt-set-head { margin: 0 2px 2px; font-size: 16.5px; font-weight: 750; }
+#bt_panel .bt-set { border: 1px solid var(--bt-line); border-radius: 14px; background: var(--bt-surface); }
+#bt_panel .bt-set > summary { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 14px; }
+#bt_panel .bt-set > summary > .fa-solid:first-child { flex: none; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 9px; font-size: 14px; color: var(--bt-accent-ink); background: var(--bt-accent-soft); }
+#bt_panel .bt-set-title { display: flex; flex-direction: column; min-width: 0; line-height: 1.35; }
+#bt_panel .bt-set-title b { font-size: 15px; font-weight: 700; }
+#bt_panel .bt-set-title small { font-size: 12.5px; color: var(--bt-muted); }
+#bt_panel .bt-set[open] > summary { border-bottom: 1px solid var(--bt-line); }
+#bt_panel .bt-set-body { padding: 4px 14px 14px; }
+#bt_panel .bt-set-body > .bt-card { margin: 0; padding: 14px 0 0; border: 0; border-radius: 0; background: transparent; }
+#bt_panel .bt-set-body > .bt-card + .bt-card { margin-top: 14px; border-top: 1px solid var(--bt-line); }
+#bt_panel .bt-set-body > .bt-card > .bt-card-head .bt-eyebrow { display: none; }
+
+/* 이전 기록 · 기준별 근거: a card that opens */
+#bt_panel .bt-fold-card { padding: 0; }
+#bt_panel .bt-fold-card > summary { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 4px 14px; font-weight: 700; }
+#bt_panel .bt-fold-card > summary > .fa-solid:first-child { color: var(--bt-accent-ink); }
+#bt_panel .bt-fold-card > summary > small { font-size: 13px; font-weight: 550; color: var(--bt-muted); }
+#bt_panel .bt-fold-card[open] > summary { border-bottom: 1px solid var(--bt-line); }
+#bt_panel .bt-fold-card > :not(summary) { margin-left: 14px; margin-right: 14px; }
+#bt_panel .bt-fold-card > :not(summary):last-child { margin-bottom: 14px; }
+#bt_panel .bt-fold-card > .bt-note:first-of-type { margin-top: 10px; }
+#bt_panel #bt_hist_card > .bt-history { margin-top: 12px; }
+
+/* 먼저 고칠 것: one clear button, the long text folded */
+#bt_panel .bt-fix-actions { margin-top: 10px; }
+#bt_panel .bt-fix-actions .bt-btn { min-height: 44px; padding: 0 16px; font-size: 14px; }
+#bt_panel .bt-fix-more { margin-top: 8px; }
+#bt_panel .bt-fix-more > summary { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; font-size: 13.5px; font-weight: 650; color: var(--bt-muted); }
+#bt_panel .bt-fix-more > summary .fa-solid { font-size: 11px; transition: transform 0.15s; }
+#bt_panel .bt-fix-more[open] > summary .fa-solid { transform: rotate(180deg); }
+#bt_panel .bt-fix-more > summary:hover { color: var(--bt-fg); }
+
+/* phones */
+@media (max-width: 768px) {
+    #bt_resetpos_row { display: none !important; }
+    #bt_panel .bt-header .bt-iconbtn { width: 44px; height: 44px; }
+    #bt_panel .bt-tabs { margin: 8px 10px 0; }
+    #bt_panel .bt-tab { min-height: 48px; font-size: 14.5px; padding: 0 2px; }
+    #bt_panel .bt-next { margin: 8px 10px 0; flex-wrap: wrap; }
+    #bt_panel .bt-next-btn { min-height: 44px; }
+    #bt_panel .bt-active { padding: 8px 10px 0; }
+}
+@media (max-width: 380px) {
+    #bt_panel .bt-tab { font-size: 13.5px; gap: 4px; }
+    #bt_panel .bt-tab .fa-solid { font-size: 13px; }
+    #bt_panel .bt-next-label { flex-basis: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+    #bt_panel :is(.bt-set, .bt-fold-card) > summary > .fa-chevron-down, #bt_panel .bt-fix-more > summary .fa-solid { transition: none; }
+}
