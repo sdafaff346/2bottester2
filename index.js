@@ -9,8 +9,8 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
+const BT_VERSION = '4.5.0';
 const LOG = '[BotTester]';
-/** An AI answer's list field: always an array, never null/undefined items. */
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
 /** Error toast — but a stop the creator asked for is not an error. */
@@ -18,6 +18,7 @@ function btError(msg, ...rest) {
     if (/중단됨/.test(String(msg))) return toastr.info('중단했어요', '', { timeOut: 2000 });
     return toastr.error(msg, ...rest);
 }
+/** An AI answer's list field: always an array, never null/undefined items. */
 const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);
 const STORE_PREFIX = 'bot_tester::';
 
@@ -55,8 +56,8 @@ const defaultSettings = Object.freeze({
     pasteKeepLines: true,   // spoken lines inside quotes keep the character's chat language
     funReferenceSamples: '', // short quotes from the reference bot (format examples for restyle)
     accent: 'champagne',
-    panelPos: null,
-    panelWidth: null,        // user-resized width (desktop only)          // {x, y} in px, null = default dock
+    panelPos: null,          // {x, y} in px, null = default dock
+    panelWidth: null,        // user-resized width (desktop only)
     panelHeight: null,       // user-resized height (desktop only)
     language: '한국어',
     refMaxChars: 15000,
@@ -87,10 +88,15 @@ const defaultSettings = Object.freeze({
     verifyRuns: 2,           // B tests per verification
     verifyRule: 'strict',    // strict = keep only clear improvements | lenient = revert only clear regressions
     settingsRev: 0,
-    evalMode: 'criteria',
-    benchScript: true,
-    failRecheck: true,       // re-check every fail/partial once and undo deductions that ignore the chat's situation
-    evalTwice: false,        // grade every result twice and merge (steadier scores; verification always does)       // reuse one test script per character so scores can be compared    // criteria = grade against the per-character checklist | classic = felt 0-100 scores
+    evalMode: 'criteria',     // criteria = grade against the per-character checklist | classic = felt 0-100 scores
+    benchScript: true,        // reuse one test script per character so scores can be compared
+    failRecheck: true,        // re-check every fail/partial once and undo deductions that ignore the chat's situation
+    evalTwice: false,         // grade every result twice and merge (steadier scores; verification always does)
+    backupOn: true,           // v4.5: copy per-character data to the SillyTavern server (user/files)
+    backupDays: [],           // daily backup files that exist (YYYYMMDD), newest first
+    backupLast: 0,
+    backupLastSize: 0,
+    backupLastError: '',
 });
 
 /** One-time changes to saved settings when a version changes a default for safety. */
@@ -144,7 +150,13 @@ async function loadCharData(char) {
     if (!char) return emptyCharData();
     const { localforage } = SillyTavern.libs;
     try {
-        const data = await localforage.getItem(charKey(char));
+        let data = await localforage.getItem(charKey(char));
+        if (!data && getSettings().backupOn) {
+            // nothing in this browser (new device / cleared site data): take the server backup first,
+            // so a fresh empty record can never be saved over it
+            await restoreOnce();
+            data = await localforage.getItem(charKey(char));
+        }
         return Object.assign(emptyCharData(), data || {});
     } catch (e) {
         console.warn(LOG, 'load failed', e);
@@ -156,11 +168,172 @@ async function saveCharData(char, data) {
     if (!char) return;
     const { localforage } = SillyTavern.libs;
     try {
+        data._savedAt = Date.now(); // newest copy wins when backups from two devices are merged
         await localforage.setItem(charKey(char), data);
+        scheduleBackup();
     } catch (e) {
         console.error(LOG, 'save failed', e);
         btError('봇 테스터: 데이터 저장 실패 (콘솔 확인)');
     }
+}
+
+// ---------------------------------------------------------------------------
+// Server backup (v4.5): per-character data lives in this browser only, so it is copied to the
+// creator's own SillyTavern server (data/<user>/user/files, SillyTavern's file API) a few seconds
+// after every change. One rolling file + one file per day (7 kept). On start-up, anything newer on
+// the server (another device, or a browser whose site data was cleared) is merged back in.
+// Merge rule: per character, the copy with the newer _savedAt wins. Nothing is ever deleted locally.
+// ---------------------------------------------------------------------------
+
+const BACKUP_FILE = 'bot-tester-backup.json';
+const BACKUP_DAY_PREFIX = 'bot-tester-backup-';
+const BACKUP_KEEP_DAYS = 7;
+const BACKUP_MAX_BYTES = 200 * 1024 * 1024;
+let backupTimer = null;
+let backupBusy = null;
+let backupErrorShown = false;
+const isPanelOpen = () => { const p = document.getElementById('bt_panel'); return !!p && p.style.display !== 'none'; };
+
+function scheduleBackup() {
+    if (!getSettings().backupOn) return;
+    clearTimeout(backupTimer);
+    backupTimer = setTimeout(() => { runBackup().catch(() => { /* reported in runBackup */ }); }, 5000);
+}
+
+async function readLocalStore() {
+    const { localforage } = SillyTavern.libs;
+    const out = {};
+    await localforage.iterate((v, k) => { if (String(k).startsWith(STORE_PREFIX) && v && typeof v === 'object') out[k] = v; });
+    return out;
+}
+
+/** The newest server backup, or null when there is none yet. Throws when the server can't be read. */
+async function fetchServerBackup() {
+    const res = await fetch(`/user/files/${BACKUP_FILE}?t=${Date.now()}`, { cache: 'no-store' });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`서버 백업을 읽지 못했어요 (HTTP ${res.status})`);
+    let j;
+    try { j = await res.json(); } catch { throw new Error('서버 백업 파일이 깨져 있어요'); }
+    return j && j.app === 'bot_tester' && j.data && typeof j.data === 'object' ? j : null;
+}
+
+const savedAt = (v) => Number(v?._savedAt) || 0;
+
+function utf8Base64(text) {
+    const bytes = new TextEncoder().encode(text);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+}
+
+async function uploadUserFile(name, text) {
+    const res = await fetch('/api/files/upload', { method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify({ name, data: utf8Base64(text) }) });
+    if (!res.ok) throw new Error(`서버에 저장하지 못했어요 (HTTP ${res.status})`);
+}
+
+async function deleteUserFile(name) {
+    try { await fetch('/api/files/delete', { method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify({ path: `user/files/${name}` }) }); } catch { /* old daily copy: not important */ }
+}
+
+/** Takes newer server copies into this browser. Returns how many characters were updated. */
+async function mergeServerIntoLocal(server, local) {
+    const { localforage } = SillyTavern.libs;
+    let n = 0;
+    for (const [k, v] of Object.entries(server?.data || {})) {
+        if (!String(k).startsWith(STORE_PREFIX) || !v || typeof v !== 'object') continue;
+        if (!local[k] || savedAt(v) > savedAt(local[k])) {
+            await localforage.setItem(k, v);
+            local[k] = v;
+            n++;
+        }
+    }
+    return n;
+}
+
+/** Backs up now. manual = from the button (reports success with a toast). */
+async function runBackup({ manual = false } = {}) {
+    if (backupBusy) return backupBusy;
+    backupBusy = (async () => {
+        const s = getSettings();
+        try {
+            const local = await readLocalStore();
+            const server = await fetchServerBackup(); // read first: never overwrite another device's newer copy
+            const pulled = await mergeServerIntoLocal(server, local);
+            if (!Object.keys(local).length) { if (manual) toastr.info('아직 백업할 자료가 없어요'); return; }
+            const json = JSON.stringify({ app: 'bot_tester', version: BT_VERSION, savedAt: Date.now(), count: Object.keys(local).length, data: local });
+            const bytes = new TextEncoder().encode(json).length;
+            if (bytes > BACKUP_MAX_BYTES) throw new Error(`자료가 너무 커서(${(bytes / 1048576).toFixed(0)}MB) 백업하지 못했어요. 이전 기록이 많은 캐릭터를 정리해 주세요.`);
+            await uploadUserFile(BACKUP_FILE, json);
+            const d = new Date();
+            const day = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+            await uploadUserFile(`${BACKUP_DAY_PREFIX}${day}.json`, json);
+            const days = [...new Set([day, ...arr(s.backupDays).map(String)])].sort().reverse();
+            for (const old of days.slice(BACKUP_KEEP_DAYS)) await deleteUserFile(`${BACKUP_DAY_PREFIX}${old}.json`);
+            s.backupDays = days.slice(0, BACKUP_KEEP_DAYS);
+            s.backupLast = Date.now();
+            s.backupLastSize = bytes;
+            s.backupLastError = '';
+            saveSettings();
+            backupErrorShown = false;
+            if (pulled) { toastr.info(`ST 서버 백업에서 더 최신인 캐릭터 자료 ${pulled}개를 가져왔어요`, '봇 테스터'); setTimeout(() => { if (isPanelOpen()) refreshPanelForChar(); refreshMarksUI(); }, 0); }
+            if (manual) toastr.success('ST 서버에 백업했어요');
+        } catch (e) {
+            console.warn(LOG, 'backup failed', e);
+            s.backupLastError = String(e?.message || e);
+            saveSettings();
+            if (manual) btError(`백업 실패: ${s.backupLastError}`);
+            else if (!backupErrorShown) { backupErrorShown = true; toastr.warning(`봇 테스터 자동 백업 실패: ${s.backupLastError}`, '', { timeOut: 6000 }); }
+        } finally {
+            renderBackupStatus();
+        }
+    })();
+    try { return await backupBusy; } finally { backupBusy = null; }
+}
+
+let restorePromise = null;
+/** The start-up restore, run once per page load (and awaited by the first read of a missing character). */
+function restoreOnce() {
+    if (!restorePromise) restorePromise = restoreFromServer().catch(() => { /* reported inside */ });
+    return restorePromise;
+}
+
+/** On start-up (automatic) or from the button: take newer server copies into this browser. */
+async function restoreFromServer({ manual = false } = {}) {
+    const c = ctx();
+    if (manual && c.callGenericPopup) {
+        const r = await c.callGenericPopup('ST 서버 백업에서 자료를 가져올까요?<br><br>캐릭터마다 <b>더 최근에 저장된 쪽</b>을 써요. 이 기기 자료가 더 최근이면 그대로 두고, 아무것도 지우지 않아요.', c.POPUP_TYPE.CONFIRM, '', { okButton: '가져오기', cancelButton: '취소' });
+        if (r !== c.POPUP_RESULT.AFFIRMATIVE && r !== true && r !== 1) return;
+    }
+    try {
+        const server = await fetchServerBackup();
+        const local = await readLocalStore();
+        if (!server) {
+            if (manual) toastr.info('ST 서버에 아직 백업이 없어요');
+            if (Object.keys(local).length) scheduleBackup(); // first backup of the data this browser already has
+            return;
+        }
+        const n = await mergeServerIntoLocal(server, local);
+        if (n) {
+            toastr.info(`ST 서버 백업에서 캐릭터 자료 ${n}개를 가져왔어요 (${new Date(server.savedAt).toLocaleString()} 백업)`, '봇 테스터', { timeOut: 7000 });
+            // after this function returns: the panel reads data again, and that read may wait for restoreOnce()
+            setTimeout(() => { if (isPanelOpen()) refreshPanelForChar(); refreshMarksUI(); }, 0);
+        } else if (manual) toastr.info('이 기기 자료가 이미 최신이에요');
+        if (Object.keys(local).length > Object.keys(server.data).length || Object.keys(local).some(k => savedAt(local[k]) > savedAt(server.data[k]))) scheduleBackup();
+    } catch (e) {
+        console.warn(LOG, 'restore failed', e);
+        if (manual) btError(`복구 실패: ${e.message}`);
+    }
+}
+
+function renderBackupStatus() {
+    const el = $id('backup_status');
+    if (!el) return;
+    const s = getSettings();
+    const parts = [];
+    if (!s.backupOn) parts.push('자동 백업이 꺼져 있어요.');
+    if (s.backupLast) parts.push(`마지막 백업: ${new Date(s.backupLast).toLocaleString()} · ${(Number(s.backupLastSize || 0) / 1024).toFixed(0).toLocaleString()}KB`);
+    else parts.push('아직 백업하지 않았어요.');
+    el.innerHTML = `${escapeHtml(parts.join(' '))}${s.backupLastError ? `<br><span class="bt-backup-err">${ico('triangle-exclamation')} 마지막 시도 실패: ${escapeHtml(s.backupLastError)}</span>` : ''}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -656,17 +829,80 @@ const TOKEN_STEPS = [64000, 32000, 16000, 8192, 4096];
 
 async function callLLMRaw({ system, prompt, profileId = '', maxTokens = 600 }, signal) {
     const c = ctx();
-    if (profileId) {
-        const res = await c.ConnectionManagerRequestService.sendRequest(
-            profileId,
-            [{ role: 'system', content: system }, { role: 'user', content: prompt }],
-            maxTokens,
-            { stream: false, extractData: true, includePreset: true, includeInstruct: true, signal },
-        );
-        return String(res?.content ?? '').trim();
+    const rec = logAiRequest({ system, prompt, profileId, maxTokens });
+    try {
+        let out;
+        if (profileId) {
+            const res = await c.ConnectionManagerRequestService.sendRequest(
+                profileId,
+                [{ role: 'system', content: system }, { role: 'user', content: prompt }],
+                maxTokens,
+                { stream: false, extractData: true, includePreset: true, includeInstruct: true, signal },
+            );
+            out = String(res?.content ?? '').trim();
+        } else {
+            out = String(await c.generateRaw({ systemPrompt: system, prompt, responseLength: maxTokens, signal }) ?? '').trim();
+        }
+        rec.answer = out;
+        rec.ms = Date.now() - rec.time;
+        return out;
+    } catch (e) {
+        rec.error = String(e?.message || e);
+        rec.ms = Date.now() - rec.time;
+        throw e;
     }
-    const out = await c.generateRaw({ systemPrompt: system, prompt, responseLength: maxTokens, signal });
-    return String(out ?? '').trim();
+}
+
+// ---------------------------------------------------------------------------
+// AI request log (v4.5): the last few requests exactly as sent, so the creator can check
+// what the grader actually read. Kept in memory only (gone after a reload); API keys are
+// never part of these texts.
+// ---------------------------------------------------------------------------
+
+const AI_LOG_MAX = 5;
+const aiLog = [];
+
+function logAiRequest({ system, prompt, profileId, maxTokens }) {
+    const label = String($id('status')?.textContent || '').replace(/\s*\(\d+초\)\s*$/, '').trim();
+    const profile = profileId ? (getProfiles().find(p => p.id === profileId)?.name || '연결 프로필') : '지금 연결된 API';
+    const rec = { time: Date.now(), label, profile, maxTokens, system: String(system ?? ''), prompt: String(prompt ?? ''), answer: null, error: '', ms: 0 };
+    aiLog.unshift(rec);
+    aiLog.length = Math.min(aiLog.length, AI_LOG_MAX);
+    return rec;
+}
+
+function aiLogHtml() {
+    if (!aiLog.length) return '<p class="bt-note">아직 보낸 요청이 없어요. 평가나 진단을 한 번 돌린 뒤 다시 열어 주세요. 새로고침하면 목록이 비워져요.</p>';
+    const len = (t) => `${String(t || '').length.toLocaleString()}자`;
+    return aiLog.map((r, i) => `
+        <details class="bt-ailog-item" ${i === 0 ? 'open' : ''}>
+          <summary><span><b>${escapeHtml(r.label || 'AI 요청')}</b><small>${new Date(r.time).toLocaleTimeString()} · ${escapeHtml(r.profile)} · 최대 ${Number(r.maxTokens || 0).toLocaleString()} 토큰${r.answer !== null || r.error ? ` · ${Math.max(0, Math.round(r.ms / 1000))}초` : ' · 기다리는 중'}${r.error ? ' · 실패' : ''}</small></span>${ico('chevron-down')}</summary>
+          <div class="bt-ailog-body">
+            <div class="bt-ailog-head"><span>지시문 (system) · ${len(r.system)}</span><button type="button" class="menu_button bt-ailog-copy" data-i="${i}" data-k="system">${ico('copy')}<span>복사</span></button></div>
+            <pre class="bt-ailog-pre">${escapeHtml(r.system)}</pre>
+            <div class="bt-ailog-head"><span>보낸 자료 (prompt) · ${len(r.prompt)}</span><button type="button" class="menu_button bt-ailog-copy" data-i="${i}" data-k="prompt">${ico('copy')}<span>복사</span></button></div>
+            <pre class="bt-ailog-pre">${escapeHtml(r.prompt)}</pre>
+            ${r.error ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} ${escapeHtml(r.error)}</p>` : ''}
+            ${r.answer !== null ? `<div class="bt-ailog-head"><span>AI 답 · ${len(r.answer)}</span><button type="button" class="menu_button bt-ailog-copy" data-i="${i}" data-k="answer">${ico('copy')}<span>복사</span></button></div>
+            <pre class="bt-ailog-pre">${escapeHtml(truncate(r.answer, 20000))}</pre>` : ''}
+          </div>
+        </details>`).join('');
+}
+
+/** Popup with the recent AI requests (system + prompt + answer). */
+async function openAiLog() {
+    const c = ctx();
+    const wrap = document.createElement('div');
+    wrap.className = 'bt-ailog';
+    wrap.innerHTML = `<h3>AI에 보낸 내용</h3>
+        <p class="bt-note">최근 요청 ${AI_LOG_MAX}개를 보낸 그대로 보여 줘요. 원작 자료·캐해 방향·채팅이 제대로 들어갔는지 확인할 때 쓰세요. 이 기기 메모리에만 있고 새로고침하면 사라져요.</p>
+        ${aiLogHtml()}`;
+    wrap.querySelectorAll('.bt-ailog-copy').forEach(b => b.addEventListener('click', (e) => {
+        e.preventDefault();
+        const r = aiLog[Number(b.dataset.i)];
+        if (r) copyText(String(r[b.dataset.k] ?? ''));
+    }));
+    if (c.callGenericPopup) await c.callGenericPopup(wrap, c.POPUP_TYPE.TEXT, '', { wide: true, large: true, allowVerticalScrolling: true, okButton: '닫기' });
 }
 
 async function callLLMOnce(opts) {
@@ -1162,24 +1398,59 @@ function collectChatLog(limit) {
 }
 
 /**
- * Chat log for grading. When the last `limit` messages do not reach the start of the chat,
- * the opening (first bot message + the first few {{user}} messages) is added on top, because
- * that is where {{user}} usually sets up the situation ("we are already close", time skips…).
+ * The chat part that gets graded. Each item keeps its index in ctx().chat (= SillyTavern's
+ * message number / mesid), so evidence can point back to the exact message.
+ * range = { from, to } picks messages by number; otherwise the last `limit` messages.
  */
-function collectEvalChatLog(limit) {
-    const { chat } = ctx();
-    const list = chat.filter(m => m && !m.is_system && typeof m.mes === 'string');
-    const tail = collectChatLog(limit);
-    if (list.length <= limit) return tail;
-    const head = list.slice(0, list.length - limit);
+function evalSlice(limit, range = null) {
+    const list = arr(ctx().chat).map((m, idx) => ({ m, idx })).filter(({ m }) => m && !m.is_system && typeof m.mes === 'string');
+    if (range) return { list, part: list.filter(x => x.idx >= range.from && x.idx <= range.to), head: list.filter(x => x.idx < range.from) };
+    const part = list.slice(-Math.max(1, Number(limit) || 20));
+    return { list, part, head: list.slice(0, list.length - part.length) };
+}
+
+const evalLine = ({ m, idx }, n) => `[#${idx}] ${m.is_user ? '[USER] ' : '[BOT] '}${m.name}: ${truncate(m.mes, n)}`;
+
+/** Message numbers that appear in a numbered chat log. */
+function logMsgIds(log) {
+    return new Set([...String(log || '').matchAll(/^\[#(\d+)\]/gm)].map(x => Number(x[1])));
+}
+
+/**
+ * Chat log for grading, every message numbered [#N]. When the graded part does not reach the
+ * start of the chat, the opening (first bot message + the first few {{user}} messages) is added on
+ * top, because that is where {{user}} usually sets up the situation ("we are already close", time skips…).
+ */
+function collectEvalChatLog(limit, range = null) {
+    const { part, head } = evalSlice(limit, range);
+    const tail = part.map(x => evalLine(x, 1500)).join('\n\n');
+    if (!head.length) return tail;
     const opening = [];
-    const firstBot = head.find(m => !m.is_user);
+    const firstBot = head.find(x => !x.m.is_user);
     if (firstBot && head.indexOf(firstBot) < 2) opening.push(firstBot);
-    opening.push(...head.filter(m => m.is_user).slice(0, 3));
-    opening.sort((a, b) => head.indexOf(a) - head.indexOf(b));
+    opening.push(...head.filter(x => x.m.is_user).slice(0, 3));
+    opening.sort((a, b) => a.idx - b.idx);
     if (!opening.length) return tail;
-    const openText = opening.map(m => `${m.is_user ? '[USER] ' : '[BOT] '}${m.name}: ${truncate(m.mes, 800)}`).join('\n\n');
-    return `[Chat opening — sets up the situation; earlier than the graded part]\n${openText}\n\n[… messages skipped …]\n\n[Recent messages — grade these]\n${tail}`;
+    const openText = opening.map(x => evalLine(x, 800)).join('\n\n');
+    return `[Chat opening — sets up the situation; earlier than the graded part]\n${openText}\n\n[… messages skipped …]\n\n[${range ? 'Chosen messages' : 'Recent messages'} — grade these]\n${tail}`;
+}
+
+/**
+ * Checks a message-number range against the open chat. Swaps a reversed range, clamps it to the
+ * chat and returns { from, to, note } — or { error } when nothing in it can be graded.
+ */
+function resolveEvalRange(from, to) {
+    const last = arr(ctx().chat).length - 1;
+    if (last < 0) return { error: '채팅에 메시지가 없어요' };
+    let a = Number.isFinite(Number(from)) && String(from).trim() !== '' ? Math.round(Number(from)) : 0;
+    let b = Number.isFinite(Number(to)) && String(to).trim() !== '' ? Math.round(Number(to)) : last;
+    if (a > b) [a, b] = [b, a];
+    const ca = Math.max(0, Math.min(last, a));
+    const cb = Math.max(0, Math.min(last, b));
+    const { part } = evalSlice(0, { from: ca, to: cb });
+    if (!part.some(x => !x.m.is_user)) return { error: `#${ca}~#${cb}에 봇 답장이 없어요. 범위를 넓혀 주세요.` };
+    const note = (ca !== a || cb !== b) ? `채팅 범위에 맞춰 #${ca}~#${cb}로 바꿨어요 (이 채팅은 #0~#${last})` : '';
+    return { from: ca, to: cb, note };
 }
 
 // ---------------------------------------------------------------------------
@@ -1732,7 +2003,7 @@ async function requestJsonOnce({ system, prompt, profileId = '', maxTokens = 400
 }
 
 
-async function runEvaluation({ useChat = true, messages = 0, twice = false } = {}) {
+async function runEvaluation({ useChat = true, messages = 0, twice = false, range = null } = {}) {
     await flushCardSaves();
     if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
     const char = getCurrentCharacter();
@@ -1747,7 +2018,17 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false } = {
         return;
     }
 
-    const chatLog = useChat ? collectEvalChatLog(Math.max(Number(messages) || 0, Number(s.evalMessages) || 20)) : '';
+    if (range && useChat) {
+        const r = resolveEvalRange(range.from, range.to);
+        if (r.error) { toastr.warning(r.error); return; }
+        if (r.note) toastr.info(r.note);
+        range = { from: r.from, to: r.to };
+    } else range = null;
+    const evalLimit = Math.max(Number(messages) || 0, Number(s.evalMessages) || 20);
+    const chatLog = useChat ? collectEvalChatLog(evalLimit, range) : '';
+    const validMsgs = logMsgIds(chatLog);
+    const chatId = ctx().getCurrentChatId?.() ?? '';
+    const marks = useChat ? marksForEval(charData, chatId, validMsgs) : [];
     if (useChat && !chatLog.trim()) {
         toastr.warning('평가할 대화가 없어요. 먼저 테스트를 돌리거나 “카드만 평가”를 눌러주세요.');
         return;
@@ -1785,6 +2066,8 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false } = {
             ? 'Weigh the BOT messages in the test chat most heavily (actual behavior), and use the card to explain WHY problems happen.'
             : 'There is no chat log: evaluate the character card itself (how well it would reproduce the original).',
         useChat ? CHAT_CONTEXT_RULE : '',
+        useChat ? MSG_NUMBER_RULE : '',
+        marks.length ? 'The creator marked some replies (see [Creator\'s own judgments]). They are ground truth: never report a GOOD reply as a problem, and report every OUT OF CHARACTER reply as an issue.' : '',
     ].filter(Boolean).join('\n');
 
     const prompt = [
@@ -1793,7 +2076,8 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false } = {
         charData.authorNote ? `[Creator's note — intentional AU / setting changes (do not deduct)]\n${charData.authorNote}` : '',
         nsfwEvalBlock(charData),
         `[Character card]\n${collectCard(char)}`,
-        useChat ? `[Test chat log (last ${s.evalMessages} messages)]\n${chatLog}` : '',
+        useChat ? `[${range ? `Chat log — messages #${range.from} to #${range.to}` : `Test chat log (last ${evalLimit} messages)`}]\n${chatLog}` : '',
+        marksPromptBlock(marks),
         'Now output the JSON evaluation.',
     ].filter(Boolean).join('\n\n');
 
@@ -1807,19 +2091,22 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false } = {
                 }
                 const items = critItems(charData);
                 const sheetPrompt = prompt.replace('Now output the JSON evaluation.', `[CRITERIA SHEET — grade every item, nothing else]\n${criteriaPromptBlock(items)}\n\nNow output the JSON.`);
-                let raw = await requestJsonComplete({ system: withCustom(criteriaEvalSystem(charData, { useChat, loreRef }), 'eval'), prompt: sheetPrompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📋 기준표로 채점 중…' });
+                const critSystem = withCustom(criteriaEvalSystem(charData, { useChat, loreRef, marks }), 'eval');
+                let raw = await requestJsonComplete({ system: critSystem, prompt: sheetPrompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📋 기준표로 채점 중…' });
                 if (twice || s.evalTwice) {
                     // the same transcript graded twice can differ: merge both so one harsh pass doesn't decide
                     try {
-                        const raw2 = await requestJsonComplete({ system: withCustom(criteriaEvalSystem(charData, { useChat, loreRef }), 'eval'), prompt: sheetPrompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📋 한 번 더 채점 중 (점수 흔들림 줄이기)…' });
+                        const raw2 = await requestJsonComplete({ system: critSystem, prompt: sheetPrompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📋 한 번 더 채점 중 (점수 흔들림 줄이기)…' });
                         raw = mergeCritAnswers(raw, raw2);
                     } catch (e2) { if (e2.message === '중단됨') throw e2; console.warn(LOG, 'second grading failed, keeping the first', e2); }
                 }
+                raw = applyCreatorMarks(items, raw, marks);
                 if (useChat && s.failRecheck) {
-                    try { raw = await recheckFails(items, raw, { char, charData, chatLog, profileId: s.evalProfile }); }
+                    try { raw = await recheckFails(items, raw, { char, charData, chatLog, profileId: s.evalProfile, marks }); }
                     catch (e3) { if (e3.message === '중단됨') throw e3; console.warn(LOG, 'fail re-check failed, keeping the grading as is', e3); }
+                    raw = applyCreatorMarks(items, raw, marks); // a re-check can never undo the creator's own marks
                 }
-                result = criteriaToResult(items, raw);
+                result = criteriaToResult(items, raw, { validMsgs });
                 // nothing graded = the AI ignored the sheet; a 0% result here would only mislead
                 if (!result.criteria.some(r => r.verdict !== 'na')) throw new Error('AI가 기준표 항목을 하나도 채점하지 않았어요. 다시 평가하거나, 설정 탭에서 평가용 연결을 다른 모델로 바꿔 주세요.');
             } else {
@@ -1836,8 +2123,10 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false } = {
         const entry = {
             time: Date.now(),
             mode: useChat ? 'chat' : 'card',
-            chatId: ctx().getCurrentChatId?.() ?? '',
-            scriptKey: useChat ? hashText(evalUserLines(Math.max(Number(messages) || 0, Number(s.evalMessages) || 20)).join('\n')) : '',
+            chatId,
+            scriptKey: useChat ? hashText(evalUserLines(evalLimit, range).join('\n')) : '',
+            range: range || undefined,
+            marksUsed: marks.length ? { good: marks.filter(x => x.kind === 'good').length, bad: marks.filter(x => x.kind === 'bad').length } : undefined,
             sheet: result.sheet || (s.evalMode === 'classic' ? 'classic' : ''),
             cardHash: cardHashNow(char),
             result,
@@ -1865,7 +2154,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false } = {
         console.error(LOG, e);
         setStatus(`❌ 평가 실패: ${e.message}`);
         btError(`평가 실패: ${e.message}${e.cause ? ' / ' + (e.cause.message || e.cause) : ''}`);
-        if (e.message !== '중단됨') offerRetry('다시 평가', () => runEvaluation({ useChat, messages }));
+        if (e.message !== '중단됨') offerRetry('다시 평가', () => runEvaluation({ useChat, messages, range }));
     } finally {
         running = false;
         updateRunState();
@@ -1902,7 +2191,7 @@ function toggle(id, title, desc = '') {
  * Small label above a card title. Only labels that add information are shown (steps, optional);
  * English labels that merely repeated the title are dropped so each card reads title-first.
  */
-const EYEBROW_KO = { 'Step 1': '1단계', 'Step 2': '2단계', 'Optional': '선택', 'Fix first': '먼저 고칠 것', 'Format error': '형식 오류' };
+const EYEBROW_KO = { 'Step 1': '1단계', 'Step 2': '2단계', 'Optional': '선택', 'Format error': '형식 오류' };
 
 function cardHead(eyebrow, title, desc = '') {
     const eb = EYEBROW_KO[eyebrow] ?? (/[가-힣]/.test(String(eyebrow || '')) ? eyebrow : '');
@@ -1942,9 +2231,9 @@ function ringHtml(score, size = 'lg') {
     </div>`;
 }
 
-/** The user messages of the chat part that gets evaluated (same slice as collectChatLog). */
-function evalUserLines(n) {
-    return arr(ctx().chat).filter(m => !m.is_system && typeof m.mes === 'string').slice(-n).filter(m => m.is_user).map(m => m.mes.replace(/\s+/g, ' ').trim());
+/** The user messages of the chat part that gets evaluated (same slice as collectEvalChatLog). */
+function evalUserLines(n, range = null) {
+    return evalSlice(n, range).part.filter(x => x.m.is_user).map(x => x.m.mes.replace(/\s+/g, ' ').trim());
 }
 
 /**
@@ -1955,13 +2244,15 @@ function comparablePrev(history, entry) {
     const list = arr(history).filter(h => h !== entry && h.time < entry.time);
     if (!list.length) return [null, ''];
     const sheetOf = (h) => h.sheet || h.result?.sheet || (h.result?.criteria ? '?' : 'classic');
-    const same = (h) => h.mode === entry.mode && sheetOf(h) === sheetOf(entry) && (entry.mode !== 'chat' || (h.scriptKey && h.scriptKey === entry.scriptKey));
+    const rangeOf = (h) => (h.range ? `${h.range.from}-${h.range.to}` : '');
+    const same = (h) => h.mode === entry.mode && sheetOf(h) === sheetOf(entry) && rangeOf(h) === rangeOf(entry) && (entry.mode !== 'chat' || (h.scriptKey && h.scriptKey === entry.scriptKey));
     const prev = list.find(same);
     if (prev) return [prev, ''];
     const last = list.find(h => h.mode === entry.mode) || list[0]; // explain against the closest kind of result
     const why = last.mode !== entry.mode ? '평가 방식(채팅 평가 / 카드만 평가)이 달라서'
         : sheetOf(last) !== sheetOf(entry) ? '평가 기준표가 바뀌어서'
-            : '테스트 대화가 달라서';
+            : rangeOf(last) !== rangeOf(entry) ? '평가한 메시지 범위가 달라서'
+                : '테스트 대화가 달라서';
     return [null, `지난 결과와 ${why} 점수를 비교하지 않았어요. 같은 대화로 비교하려면 테스트 탭의 “같은 대본으로 테스트”를 켜 두세요.`];
 }
 
@@ -2120,9 +2411,24 @@ ${legacyCardHtml()}
 
       <section class="bt-card">
         ${cardHead('Evaluate only', '바로 평가하기', '이미 대화해 둔 채팅이 있다면 테스트 없이 평가할 수 있어요.')}
+        ${field('평가할 부분', `<select id="bt_evalscope" class="bt-input">
+            <option value="recent">최근 메시지 (설정의 개수만큼)</option>
+            <option value="range">메시지 번호로 고르기</option>
+          </select>`, '<span id="bt_evalscope_meta"></span>')}
+        <div id="bt_evalrange_box" class="bt-evalrange" style="display:none">
+          <label class="bt-evalrange-f"><span>#</span><input id="bt_evalfrom" class="bt-input bt-num" type="number" min="0" inputmode="numeric" placeholder="처음" aria-label="시작 메시지 번호"></label>
+          <span class="bt-evalrange-sep" aria-hidden="true">~</span>
+          <label class="bt-evalrange-f"><span>#</span><input id="bt_evalto" class="bt-input bt-num" type="number" min="0" inputmode="numeric" placeholder="끝" aria-label="끝 메시지 번호"></label>
+        </div>
+        <p class="bt-note" id="bt_evalrange_note" style="display:none">메시지 번호는 SillyTavern 채팅의 <b>#번호</b>예요(첫 메시지가 #0). 비워 두면 처음·끝까지예요. 이 채팅에서만 쓰고, 다른 채팅을 열면 최근 메시지로 돌아가요.</p>
         <div class="bt-actions bt-actions-split">
           <button type="button" id="bt_evalchat" class="bt-btn">${ico('magnifying-glass-chart')}<span>현재 채팅 평가</span></button>
           <button type="button" id="bt_evalcard" class="bt-btn">${ico('id-card')}<span>카드만 평가</span></button>
+        </div>
+        <div class="bt-marks">
+          <div class="bt-marks-head"><b>${ico('flag')} 내가 표시한 답장</b><button type="button" id="bt_marks_clear" class="bt-linkbtn" style="display:none">이 채팅 표시 지우기</button></div>
+          <div id="bt_marks_summary" class="bt-marks-summary"></div>
+          <p class="bt-note">봇 답장의 ⋯ 메뉴 → 깃발 버튼으로 <b>좋음</b>·<b>캐붕</b>을 표시하면, 채점 AI가 그 판단을 정답으로 따라요. 캐붕 표시가 있는 기준은 통과가 안 되고, 감점 재검토로도 취소되지 않아요.</p>
         </div>
       </section>
 ${abPanelHtml()}
@@ -2132,6 +2438,9 @@ ${continuityCardHtml()}
     <div class="bt-page" data-page="result" style="display:none">
       <div id="bt_ab_compare" class="bt-result"></div>
       <div id="bt_result" class="bt-result">${resultEmptyHtml()}</div>
+      <div class="bt-actions bt-actions-end bt-ailog-row">
+        <button type="button" id="bt_ailog_r" class="bt-btn bt-btn-sm" title="채점 AI에 실제로 보낸 지시문·자료·답을 그대로 보여 줘요">${ico('file-lines')}<span>AI에 보낸 내용 보기</span></button>
+      </div>
       <section class="bt-card bt-card-flat">
         ${cardHead('', '이전 기록')}
         <div id="bt_history" class="bt-history"></div>
@@ -2143,7 +2452,7 @@ ${voicePageHtml()}
 ${doctorPageHtml()}
 
     <div class="bt-page" data-page="settings" style="display:none">
-      <nav class="bt-jump" aria-label="설정 바로가기">${[['set_models', '연결'], ['set_testprompt', '테스트 프롬'], ['set_reroll', '속도·리롤'], ['set_eval', '평가'], ['set_prompts', '지시문'], ['set_nsfw', 'NSFW'], ['set_ui', '화면'], ['set_sound', '알림']].map(([id, l]) => `<button type="button" class="bt-jump-btn" data-to="bt_${id}">${l}</button>`).join('')}</nav>
+      <nav class="bt-jump" aria-label="설정 바로가기">${[['set_models', '연결'], ['set_testprompt', '테스트 프롬'], ['set_reroll', '속도·리롤'], ['set_eval', '평가'], ['set_prompts', '지시문'], ['set_nsfw', 'NSFW'], ['set_ui', '화면'], ['set_sound', '알림'], ['set_backup', '백업']].map(([id, l]) => `<button type="button" class="bt-jump-btn" data-to="bt_${id}">${l}</button>`).join('')}</nav>
 
       <div class="bt-set-group"><span>모델 연결</span><small>어떤 모델로 돌릴지</small></div>
       <section class="bt-card" id="bt_set_models">
@@ -2229,6 +2538,10 @@ ${doctorPageHtml()}
           </div>
           <p class="bt-note">결과가 중간에 잘리면 올리고, 모델이 길이 제한으로 거절하면 내려요. 모르겠으면 그대로 두세요.</p>
         </details>
+        <div class="bt-actions bt-actions-end">
+          <button type="button" id="bt_ailog_s" class="bt-btn bt-btn-sm">${ico('file-lines')}<span>AI에 보낸 내용 보기</span></button>
+        </div>
+        <p class="bt-note">최근 AI 요청 5개의 지시문·자료·답을 그대로 보여 줘요. 원작 자료나 캐해 방향이 정말 들어갔는지 확인할 때 쓰세요.</p>
       </section>
 
       <div class="bt-set-group"><span>AI 지시</span><small>프롬프트에 더할 내용</small></div>
@@ -2277,6 +2590,19 @@ ${nsfwSettingsCardHtml()}
           ${toggle('vibrate', '진동 (모바일)', '안드로이드 크롬 등 진동을 지원하는 기기에서만')}
           ${toggle('notify', '다른 탭에 있을 때 브라우저 알림', '처음 켤 때 브라우저가 허락을 물어봐요')}
         </div>
+      </section>
+
+      <section class="bt-card" id="bt_set_backup">
+        ${cardHead('Backup', 'ST 서버 백업', '원작 자료·기준표·평가 기록·표시는 이 브라우저에만 저장돼요. 바뀔 때마다 몇 초 뒤 내 SillyTavern 서버의 <code>user/files</code> 폴더에도 복사해 두고, 브라우저 자료가 비었거나 다른 기기에서 더 최근에 저장했으면 자동으로 가져와요.')}
+        <div class="bt-switches">
+          ${toggle('backupon', 'ST 서버에 자동 백업 (추천)', '하루에 한 개씩 7일치를 따로 남겨요. NSFW 프로필도 함께 저장돼요. 외부로는 보내지 않아요.')}
+        </div>
+        <p class="bt-note" id="bt_backup_status"></p>
+        <div class="bt-actions bt-actions-split">
+          <button type="button" id="bt_backup_now" class="bt-btn">${ico('cloud-arrow-up')}<span>지금 백업</span></button>
+          <button type="button" id="bt_backup_restore" class="bt-btn">${ico('cloud-arrow-down')}<span>서버에서 가져오기</span></button>
+        </div>
+        <p class="bt-note">두 기기의 자료가 다르면 캐릭터마다 <b>더 최근에 저장된 쪽</b>을 써요. 아무것도 지우지 않아요. 설정(연결·화면 등)은 SillyTavern이 원래 서버에 저장해요.</p>
       </section>
     </div>
   </div>
@@ -2419,6 +2745,8 @@ function bindPanel() {
     bindCheck('autoeval', 'autoEvalAfterTest');
     bindCheck('benchscript', 'benchScript');
     bindCheck('failrecheck', 'failRecheck');
+    bindCheck('backupon', 'backupOn');
+    $id('backupon')?.addEventListener('change', () => { renderBackupStatus(); if (getSettings().backupOn) scheduleBackup(); });
     bindCheck('evaltwice', 'evalTwice');
     $id('benchscript')?.addEventListener('change', async () => { const ch = getCurrentCharacter(); renderBenchNote(ch ? await loadCharData(ch) : null); });
     bindCheck('lorebook', 'includeLorebook');
@@ -2486,8 +2814,41 @@ function bindPanel() {
     $id('stop').addEventListener('click', stopTest);
     $id('stop_f')?.addEventListener('click', stopTest);
     $id('stop_h')?.addEventListener('click', (e) => { e.stopPropagation(); stopTest(); });
-    $id('evalchat').addEventListener('click', async () => { await saveSourceFromUI(false); runEvaluation({ useChat: true }); });
+    $id('evalchat').addEventListener('click', async () => { await saveSourceFromUI(false); runEvaluation({ useChat: true, range: currentEvalRange() }); });
+    $id('evalscope').addEventListener('change', updateEvalScopeUI);
+    $id('marks_clear').addEventListener('click', clearChatMarks);
+    $id('ailog_r').addEventListener('click', openAiLog);
+    $id('ailog_s').addEventListener('click', openAiLog);
+    $id('backup_now').addEventListener('click', () => runBackup({ manual: true }));
+    $id('backup_restore').addEventListener('click', () => restoreFromServer({ manual: true }));
+    updateEvalScopeUI();
+    renderBackupStatus();
     $id('evalcard').addEventListener('click', async () => { await saveSourceFromUI(false); runEvaluation({ useChat: false }); });
+}
+
+/** The message range picked in the test tab, or null for "recent messages". */
+function currentEvalRange() {
+    if ($id('evalscope')?.value !== 'range') return null;
+    return { from: $id('evalfrom').value, to: $id('evalto').value };
+}
+
+function updateEvalScopeUI() {
+    const on = $id('evalscope')?.value === 'range';
+    if ($id('evalrange_box')) $id('evalrange_box').style.display = on ? '' : 'none';
+    if ($id('evalrange_note')) $id('evalrange_note').style.display = on ? '' : 'none';
+    const meta = $id('evalscope_meta');
+    if (meta) {
+        const last = arr(ctx().chat).length - 1;
+        meta.textContent = last >= 0 ? `이 채팅 #0~#${last}` : '';
+    }
+}
+
+/** A new chat starts with "recent messages" again (numbers belong to one chat). */
+function resetEvalScope() {
+    if ($id('evalscope')) $id('evalscope').value = 'recent';
+    if ($id('evalfrom')) $id('evalfrom').value = '';
+    if ($id('evalto')) $id('evalto').value = '';
+    updateEvalScopeUI();
 }
 
 function switchTab(name) {
@@ -3029,7 +3390,9 @@ function suggestionHtml(sg, i, copyCls, applyCls = '') {
 function renderResult(entry, prevEntry, cmpNote = '') {
     const r = entry.result || {};
     const judged = Array.isArray(r.criteria) ? r.criteria.filter(x => x.verdict !== 'na').length : 0;
-    const judgeNote = Array.isArray(r.criteria) ? `<p class="bt-note bt-cmp-note">${ico('list-check')} 채점된 기준 ${judged}/${r.criteria.length}개${judged < r.criteria.length ? ' — 대화에서 확인할 기회가 없던 기준은 점수에서 빠져요' : ''}${prevEntry ? ` · ${new Date(prevEntry.time).toLocaleString()} 결과와 같은 조건으로 비교` : ''}</p>` : '';
+    const scopeBits = [entry.range ? `메시지 #${entry.range.from}~#${entry.range.to}만 평가` : '', entry.marksUsed ? `내 표시 반영: 좋음 ${entry.marksUsed.good} · 캐붕 ${entry.marksUsed.bad}` : ''].filter(Boolean).join(' · ');
+    const judgeNote = (Array.isArray(r.criteria) ? `<p class="bt-note bt-cmp-note">${ico('list-check')} 채점된 기준 ${judged}/${r.criteria.length}개${judged < r.criteria.length ? ' — 대화에서 확인할 기회가 없던 기준은 점수에서 빠져요' : ''}${prevEntry ? ` · ${new Date(prevEntry.time).toLocaleString()} 결과와 같은 조건으로 비교` : ''}</p>` : '')
+        + (scopeBits ? `<p class="bt-note bt-cmp-note">${ico('crosshairs')} ${escapeHtml(scopeBits)}</p>` : '');
     const cmpHtml = cmpNote ? `<p class="bt-note bt-cmp-note bt-cmp-warn">${ico('scale-unbalanced')} ${escapeHtml(cmpNote)}</p>` : '';
     const overall = Math.max(0, Math.min(100, Number(r.overall) || 0));
     const hasFun = r.fun !== undefined && r.fun !== null && r.fun !== '';
@@ -3350,10 +3713,13 @@ function registerCommands() {
         name: 'bottest-eval',
         callback: async (args) => {
             togglePanel(true);
-            await runEvaluation({ useChat: String(args?.mode || 'chat') !== 'card' });
+            const range = args?.from !== undefined || args?.to !== undefined ? { from: args?.from ?? '', to: args?.to ?? '' } : null;
+            await runEvaluation({ useChat: String(args?.mode || 'chat') !== 'card', range });
             return '';
         },
         namedArgumentList: [
+            SlashCommandNamedArgument.fromProps({ name: 'from', description: '평가 시작 메시지 번호 (#번호)', typeList: [ARGUMENT_TYPE.NUMBER], isRequired: false }),
+            SlashCommandNamedArgument.fromProps({ name: 'to', description: '평가 끝 메시지 번호 (#번호)', typeList: [ARGUMENT_TYPE.NUMBER], isRequired: false }),
             SlashCommandNamedArgument.fromProps({
                 name: 'mode',
                 description: 'chat = 현재 채팅 평가, card = 카드만 평가',
@@ -3789,6 +4155,8 @@ function sanitizeVoiceResult(r) {
  * ground truth for grading. Without this rule, graders fail conditional criteria such as
  * "formal speech at first meeting" even after {{user}} wrote "we are already close friends".
  */
+const MSG_NUMBER_RULE = 'Every chat message starts with its number, like [#12]. When you point to a message, use that number; never invent numbers that are not in the log.';
+
 const CHAT_CONTEXT_RULE = [
     'CHAT SITUATION RULE (overrides criteria wording):',
     '- First read the whole chat and note the situation it established: relationship and closeness to {{user}}, how long they have known each other, time skips, place, AU premises, OOC notes or narration from {{user}} such as "we are already close", "(3 years later)", "we are dating", "this is not our first meeting". Things {{user}} states about the shared past are TRUE for this chat unless the creator\'s cautions forbid them.',
@@ -5153,8 +5521,8 @@ async function logApply(char, item) {
         try {
             const now = cardFieldsNow(char);
             if (!now || item.quietVersion) throw new Error('skip');
-            let c2 = await recordCardVersion(char, await loadCharData(char), { fields: { ...now, [item.field]: String(item.before ?? '') }, time: Date.now() - 1, label: '수정 전' });
-            c2 = await recordCardVersion(char, c2, { fields: now, time: Date.now(), label: '수정 후' });
+            const before = await recordCardVersion(char, await loadCharData(char), { fields: { ...now, [item.field]: String(item.before ?? '') }, time: Date.now() - 1, label: '수정 전' });
+            await recordCardVersion(char, before, { fields: now, time: Date.now(), label: '수정 후' });
             await legacyOnChatChanged();
         } catch (e) { if (e.message !== 'skip') console.warn(LOG, 'version record failed', e); }
     }
@@ -5353,6 +5721,259 @@ function bindCriteriaUI() {
     $id('crit_add_text')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $id('crit_add').click(); } });
 }
 
+// ---------------------------------------------------------------------------
+// Creator marks (v4.5): the creator flags bot replies as 👍 좋음 / ⚠ 캐붕 right in the chat.
+// Grading treats them as ground truth. Stored per character and chat in browser storage
+// (never in the card or chat file). A mark remembers the text it was made on, so an edited
+// reply or another swipe no longer counts; deleting earlier messages is followed by text.
+// ---------------------------------------------------------------------------
+
+const MARK_KIND = {
+    good: { label: '좋음', icon: 'thumbs-up', en: 'GOOD (in character — correct behavior)' },
+    bad: { label: '캐붕', icon: 'triangle-exclamation', en: 'OUT OF CHARACTER (breaks the character)' },
+};
+
+/** Current chat's stored marks: { [mesid]: { kind, note, hash, time } } */
+function chatMarks(cd, chatId) {
+    return (chatId && cd?.marks?.[chatId]) || {};
+}
+
+/**
+ * Where a stored mark points now: its own message if the text is unchanged, otherwise the one
+ * bot message with exactly that text (messages above it were deleted). -1 = stale.
+ */
+function resolveMark(idx, mark, chat = arr(ctx().chat)) {
+    const ok = (m) => m && !m.is_user && !m.is_system && typeof m.mes === 'string' && hashText(m.mes) === mark.hash;
+    if (ok(chat[idx])) return Number(idx);
+    const hits = [];
+    chat.forEach((m, i) => { if (ok(m)) hits.push(i); });
+    return hits.length === 1 ? hits[0] : -1;
+}
+
+/** Valid marks whose message is inside the graded log. */
+function marksForEval(cd, chatId, validMsgs) {
+    const chat = arr(ctx().chat);
+    return Object.entries(chatMarks(cd, chatId)).map(([idx, mk]) => {
+        const at = resolveMark(Number(idx), mk, chat);
+        return at >= 0 && validMsgs.has(at) && MARK_KIND[mk.kind] ? { idx: at, kind: mk.kind, note: String(mk.note || '') } : null;
+    }).filter(Boolean).sort((a, b) => a.idx - b.idx);
+}
+
+function marksPromptBlock(marks) {
+    if (!arr(marks).length) return '';
+    return `[Creator's own judgments of bot replies — ground truth, they override your own reading]\n${marks.map(m => `- [#${m.idx}] ${MARK_KIND[m.kind].en}${m.note ? ` — creator's note: ${m.note}` : ''}`).join('\n')}`;
+}
+
+/**
+ * Enforces the creator's ⚠ 캐붕 marks after grading: every criterion the reply breaks (as the grader
+ * mapped it, or "stays in character" when it mapped none) can be at best "partial", and the re-check
+ * may not soften it again. Good marks are handled by the prompts (the grader and the re-check).
+ */
+function applyCreatorMarks(items, raw, marks) {
+    const bad = arr(marks).filter(m => m.kind === 'bad');
+    if (!bad.length || !raw) return raw;
+    const on = new Set(items.map(x => String(x.id)));
+    const mapped = {};
+    for (const cm of arr(raw.creator_marks)) {
+        const n = Number(String(cm?.msg ?? '').replace(/^#/, ''));
+        if (!Number.isInteger(n)) continue;
+        mapped[n] = [...new Set([...(mapped[n] || []), ...arr(cm.criteria).map(String).filter(id => on.has(id))])];
+    }
+    const criteria = arr(raw.criteria).map(c => ({ ...c }));
+    const find = (id) => {
+        let c = criteria.find(x => String(x?.id) === id);
+        if (!c) { c = { id, verdict: 'na' }; criteria.push(c); }
+        return c;
+    };
+    for (const m of bad) {
+        let ids = mapped[m.idx] || [];
+        if (!ids.length && on.has('u_inchar')) ids = ['u_inchar'];
+        for (const id of ids) {
+            const c = find(id);
+            c.creator_mark = [...new Set([...arr(c.creator_mark), m.idx])];
+            if (c.verdict === 'pass' || c.verdict === 'na' || !CRIT_VERDICT[c.verdict]) {
+                c.verdict = 'partial';
+                if (c.evidence_msg === null || c.evidence_msg === undefined || c.evidence_msg === '') c.evidence_msg = m.idx;
+                if (!c.cause) c.cause = `제작자가 #${m.idx} 답장을 캐붕으로 표시했어요${m.note ? `: ${m.note}` : ''}`;
+            }
+            if (c.overturned && (c.verdict === 'partial' || c.verdict === 'fail')) { delete c.overturned; delete c.recheck_note; }
+        }
+    }
+    const marked = criteria.filter(c => arr(c.creator_mark).length).map(c => String(c.id));
+    return { ...raw, criteria, top_fixes: [...new Set([...arr(raw.top_fixes).map(String), ...marked])] };
+}
+
+/** Scrolls SillyTavern's chat to message #mesid and flashes it. */
+function gotoChatMessage(mesid, chatId = '') {
+    const c = ctx();
+    if (chatId && (c.getCurrentChatId?.() ?? '') !== chatId) { toastr.info('다른 채팅에서 한 평가예요. 그 채팅을 열면 메시지로 이동할 수 있어요.'); return; }
+    if (!Number.isInteger(mesid) || !arr(c.chat)[mesid]) { toastr.warning(`#${mesid} 메시지가 없어요. 지워졌을 수 있어요.`); return; }
+    const el = document.querySelector(`#chat .mes[mesid="${mesid}"]`);
+    if (!el) { toastr.info(`#${mesid} 메시지가 아직 화면에 안 불러와졌어요. 채팅 맨 위에서 이전 메시지를 더 불러온 뒤 다시 눌러 주세요.`); return; }
+    const box = document.getElementById('chat');
+    if (isNarrow()) setMinimized(true);
+    if (box) {
+        const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 48;
+        box.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    }
+    resetPageScroll();
+    el.classList.remove('bt-mes-flash');
+    void el.offsetWidth; // restart the animation
+    el.classList.add('bt-mes-flash');
+    setTimeout(() => el.classList.remove('bt-mes-flash'), 2600);
+}
+
+// --- marks in the chat UI ---
+
+let marksCache = { key: '', marks: {} };
+let markObserver = null;
+let markDecorateTimer = null;
+
+async function loadMarksCache() {
+    const char = getCurrentCharacter();
+    const chatId = ctx().getCurrentChatId?.() ?? '';
+    const key = char && chatId ? `${char.avatar}::${chatId}` : '';
+    if (!key) { marksCache = { key: '', marks: {} }; return marksCache; }
+    const cd = await loadCharData(char);
+    marksCache = { key, marks: { ...chatMarks(cd, chatId) } };
+    return marksCache;
+}
+
+/** Adds the 봇 테스터 flag button to every bot message and shows the marks (data-bt-mark). */
+function decorateMessages() {
+    const char = getCurrentCharacter();
+    const chat = arr(ctx().chat);
+    const at = {}; // mesid -> mark kind / stale
+    for (const [idx, mk] of Object.entries(marksCache.marks)) {
+        const n = resolveMark(Number(idx), mk, chat);
+        if (n >= 0) at[n] = mk.kind; else if (chat[Number(idx)]) at[Number(idx)] = at[Number(idx)] || 'stale';
+    }
+    document.querySelectorAll('#chat .mes').forEach(mes => {
+        const isBot = mes.getAttribute('is_user') !== 'true' && mes.getAttribute('is_system') !== 'true';
+        const extra = mes.querySelector('.extraMesButtons');
+        let btn = mes.querySelector('.bt-mark-btn');
+        if (!char || !isBot || !extra) { btn?.remove(); mes.removeAttribute('data-bt-mark'); return; }
+        if (!btn) {
+            btn = document.createElement('div');
+            btn.className = 'mes_button bt-mark-btn fa-solid fa-flag';
+            btn.title = '봇 테스터: 좋음 / 캐붕 표시';
+            btn.setAttribute('role', 'button');
+            btn.tabIndex = 0;
+            extra.prepend(btn);
+        }
+        const kind = at[Number(mes.getAttribute('mesid'))];
+        if (kind) mes.setAttribute('data-bt-mark', kind); else mes.removeAttribute('data-bt-mark');
+    });
+}
+
+function scheduleDecorate() {
+    clearTimeout(markDecorateTimer);
+    markDecorateTimer = setTimeout(decorateMessages, 150);
+}
+
+async function refreshMarksUI() {
+    await loadMarksCache();
+    decorateMessages();
+    renderMarksSummary();
+}
+
+/** Popup to set / change / clear the mark of one bot reply. */
+async function openMarkDialog(mesid) {
+    const c = ctx();
+    const char = getCurrentCharacter();
+    const chatId = c.getCurrentChatId?.() ?? '';
+    if (!char || !chatId) { toastr.warning('1:1 캐릭터 채팅에서만 표시할 수 있어요'); return; }
+    const msg = arr(c.chat)[mesid];
+    if (!msg || msg.is_user || msg.is_system) return;
+    if (!c.callGenericPopup) return;
+    const cd = await loadCharData(char);
+    const cur = chatMarks(cd, chatId)[mesid];
+    const curOk = cur && resolveMark(mesid, cur) === mesid;
+    const wrap = document.createElement('div');
+    wrap.className = 'bt-mark-dialog';
+    wrap.innerHTML = `
+        <h3>#${mesid} 답장 표시하기</h3>
+        <blockquote>${escapeHtml(truncate(msg.mes, 400))}</blockquote>
+        <div class="bt-mark-choices" role="radiogroup">
+          <label><input type="radio" name="bt_mark_kind" value="good"> <i class="fa-solid fa-thumbs-up" aria-hidden="true"></i> 좋음 <small>이 캐릭터답게 잘 함. 채점에서 감점 근거로 쓰지 않아요</small></label>
+          <label><input type="radio" name="bt_mark_kind" value="bad"> <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> 캐붕 <small>캐릭터가 깨짐. 관련 기준을 통과로 주지 않아요</small></label>
+          <label><input type="radio" name="bt_mark_kind" value=""> 표시 없음</label>
+        </div>
+        <label class="bt-mark-note-label">메모 <small>(선택) 왜 좋은지·왜 캐붕인지 적으면 채점이 더 정확해져요</small>
+          <textarea class="bt-mark-note" rows="3" placeholder="예) 여기서 존댓말을 쓰면 안 됨 / 원작 그대로의 반응"></textarea></label>
+        ${cur && !curOk ? '<p class="bt-mark-stale">이 답장이 표시한 뒤에 바뀌어서(수정·다른 스와이프) 예전 표시는 채점에 안 써요. 다시 고르면 지금 답장에 표시돼요.</p>' : ''}
+        <p class="bt-mark-foot">표시는 이 브라우저에만 저장되고 카드·채팅 파일에는 들어가지 않아요. 평가할 때 채점 범위 안에 있는 표시만 써요.</p>`;
+    const kindNow = curOk ? cur.kind : '';
+    wrap.querySelectorAll('input[name="bt_mark_kind"]').forEach(r => { r.checked = r.value === kindNow; });
+    wrap.querySelector('.bt-mark-note').value = cur?.note || '';
+    const res = await c.callGenericPopup(wrap, c.POPUP_TYPE.CONFIRM, '', { okButton: '저장', cancelButton: '취소', wide: false, allowVerticalScrolling: true });
+    if (res !== c.POPUP_RESULT.AFFIRMATIVE && res !== true && res !== 1) return;
+    const kind = wrap.querySelector('input[name="bt_mark_kind"]:checked')?.value || '';
+    const note = wrap.querySelector('.bt-mark-note').value.trim();
+    const live = arr(ctx().chat)[mesid];
+    if ((ctx().getCurrentChatId?.() ?? '') !== chatId || !live || live.mes !== msg.mes) { toastr.warning('그 사이 채팅이 바뀌어서 저장하지 않았어요. 다시 눌러 주세요.'); return; }
+    const d = await loadCharData(char);
+    d.marks = d.marks || {};
+    const m = { ...(d.marks[chatId] || {}) };
+    if (kind && MARK_KIND[kind]) m[mesid] = { kind, note, hash: hashText(live.mes), time: Date.now() };
+    else delete m[mesid];
+    if (Object.keys(m).length) d.marks[chatId] = m; else delete d.marks[chatId];
+    await saveCharData(char, d);
+    toastr.success(kind ? `#${mesid} 답장을 ${MARK_KIND[kind].label}(으)로 표시했어요` : `#${mesid} 표시를 지웠어요`, '', { timeOut: 2200 });
+    await refreshMarksUI();
+}
+
+/** One line in the test tab: how many marks this chat has. */
+function renderMarksSummary() {
+    const el = $id('marks_summary');
+    if (!el) return;
+    const chat = arr(ctx().chat);
+    const list = Object.entries(marksCache.marks).map(([i, mk]) => ({ kind: mk.kind, ok: resolveMark(Number(i), mk, chat) >= 0 }));
+    const n = (k) => list.filter(x => x.ok && x.kind === k).length;
+    const stale = list.filter(x => !x.ok).length;
+    if (!marksCache.key) { el.innerHTML = '<span>1:1 채팅을 열면 여기에 표시 개수가 나와요.</span>'; $id('marks_clear').style.display = 'none'; return; }
+    el.innerHTML = list.length
+        ? `<span class="good">${ico('thumbs-up')} 좋음 ${n('good')}</span><span class="bad">${ico('triangle-exclamation')} 캐붕 ${n('bad')}</span>${stale ? `<span class="stale">바뀐 답장 ${stale}</span>` : ''}`
+        : '<span>아직 표시가 없어요.</span>';
+    $id('marks_clear').style.display = list.length ? '' : 'none';
+}
+
+async function clearChatMarks() {
+    const c = ctx();
+    const char = getCurrentCharacter();
+    const chatId = c.getCurrentChatId?.() ?? '';
+    if (!char || !chatId) return;
+    if (c.callGenericPopup) {
+        const r = await c.callGenericPopup('이 채팅의 좋음·캐붕 표시를 모두 지울까요?', c.POPUP_TYPE.CONFIRM);
+        if (r !== c.POPUP_RESULT.AFFIRMATIVE && r !== true && r !== 1) return;
+    }
+    const d = await loadCharData(char);
+    if (d.marks) delete d.marks[chatId];
+    await saveCharData(char, d);
+    await refreshMarksUI();
+    toastr.info('이 채팅의 표시를 지웠어요');
+}
+
+function initMarks() {
+    $(document).on('click keydown', '#chat .bt-mark-btn', (e) => {
+        if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        e.stopPropagation();
+        const id = Number($(e.currentTarget).closest('.mes').attr('mesid'));
+        if (Number.isInteger(id)) openMarkDialog(id);
+    });
+    const chatEl = document.getElementById('chat');
+    if (chatEl && !markObserver) {
+        markObserver = new MutationObserver(scheduleDecorate);
+        markObserver.observe(chatEl, { childList: true });
+    }
+    const { eventSource, event_types } = ctx();
+    for (const ev of ['MESSAGE_EDITED', 'MESSAGE_SWIPED', 'MESSAGE_DELETED', 'MESSAGE_UPDATED', 'CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED', 'MORE_MESSAGES_LOADED']) {
+        if (event_types[ev]) eventSource.on(event_types[ev], () => { scheduleDecorate(); renderMarksSummary(); updateEvalScopeUI(); });
+    }
+    refreshMarksUI();
+}
+
 // --- evaluation with the sheet ---
 
 function criteriaPromptBlock(items) {
@@ -5360,7 +5981,7 @@ function criteriaPromptBlock(items) {
 }
 
 /** Builds the system prompt for checklist grading. */
-function criteriaEvalSystem(charData, { useChat, loreRef }) {
+function criteriaEvalSystem(charData, { useChat, loreRef, marks = [] }) {
     return [
         'You are a fair, decisive reviewer of a fan-made roleplay bot. You grade it against a fixed CRITERIA SHEET and tell the creator exactly what to change.',
         useChat
@@ -5374,6 +5995,9 @@ function criteriaEvalSystem(charData, { useChat, loreRef }) {
         useChat ? CHAT_CONTEXT_RULE : '',
         useChat ? 'Before giving "fail" or "partial", write "applies": one short Korean line naming the moment in the chat where the criterion\'s condition really held (e.g. "유저가 처음 말을 건 장면, 둘은 초면"). If you cannot name such a moment, the verdict is "na", not "fail".' : '',
         'Evidence: quote the exact bot line (or card line) that decided the verdict, short. No evidence → you may not mark pass.',
+        useChat ? MSG_NUMBER_RULE : '',
+        useChat ? '"evidence_msg": the number N of the [#N] chat message your evidence quotes (a number that appears in the log), or null when the evidence is from the card.' : '',
+        marks.length ? 'CREATOR MARKS: the creator judged some replies themselves (see [Creator\'s own judgments]). They are ground truth and override your own reading. A reply marked GOOD is correct behavior: never use it as evidence for "fail" or "partial". For every reply marked OUT OF CHARACTER, list in "creator_marks" the criteria it breaks (at least one; use "u_inchar" only when nothing more specific fits) and grade those criteria "fail" or "partial", never "pass".' : '',
         'For every "fail" and "partial": "cause" = which part of the card causes it or what the card is missing (name the field), and a fix that removes that cause: "fix_where" (field) and "fix_paste" (ready-to-paste text that directly fixes it; follow PASTE TEXT LANGUAGE) and "fix_note" (one Korean line: what the fix does).',
         'Be decisive. No hedging words (might, could, consider, 것 같다, 고려해 보세요). State the problem and the fix as facts and instructions.',
         'Do not grade anything outside the sheet. Do not invent canon beyond the reference.',
@@ -5384,7 +6008,7 @@ function criteriaEvalSystem(charData, { useChat, loreRef }) {
         pasteLangRule(charData),
         NO_SHIP_RULE,
         'Human-readable strings in natural Korean. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object:',
-        '{"summary": "<2-3 Korean sentences: the verdict in plain words>", "criteria": [{"id": "", "verdict": "pass"|"partial"|"fail"|"na", "applies": "", "evidence": "", "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_paste": "", "fix_note": ""}], "top_fixes": ["<id>"], "strengths": ["<what works, short>"], "missing_info": ["<important canon facts the card lacks>"]}',
+        `{"summary": "<2-3 Korean sentences: the verdict in plain words>", "criteria": [{"id": "", "verdict": "pass"|"partial"|"fail"|"na", "applies": "", "evidence": "", "evidence_msg": null, "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_paste": "", "fix_note": ""}], "top_fixes": ["<id>"], "strengths": ["<what works, short>"], "missing_info": ["<important canon facts the card lacks>"]${marks.some(x => x.kind === 'bad') ? ', "creator_marks": [{"msg": <N>, "criteria": ["<id>"]}]' : ''}}`,
     ].filter(Boolean).join('\n');
 }
 
@@ -5414,8 +6038,8 @@ function mergeCritAnswers(a, b) {
  * It may only soften a verdict (fail → partial/na/pass, partial → pass/na), never add failures,
  * so it cannot become one more harsh pass.
  */
-async function recheckFails(items, raw, { char, charData, chatLog, profileId }) {
-    const graded = arr(raw?.criteria).filter(c => c && (c.verdict === 'fail' || c.verdict === 'partial'));
+async function recheckFails(items, raw, { char, charData, chatLog, profileId, marks = [] }) {
+    const graded = arr(raw?.criteria).filter(c => c && (c.verdict === 'fail' || c.verdict === 'partial') && !arr(c.creator_mark).length);
     const byId = Object.fromEntries(items.map(it => [it.id, it]));
     const todo = graded.filter(c => byId[String(c.id)]);
     if (!todo.length || !String(chatLog || '').trim()) return raw;
@@ -5426,7 +6050,8 @@ async function recheckFails(items, raw, { char, charData, chatLog, profileId }) 
         '- the criterion\'s condition never held in this chat (e.g. it is about first meetings / strangers, but {{user}} established that they already know each other or are close);',
         '- the bot\'s behavior is what this character would plausibly do in the situation the chat established;',
         '- the quoted evidence does not actually show the problem, is a line by {{user}}, or is misread;',
-        '- the creator\'s note, intended characterization or cautions allow the behavior.',
+        '- the creator\'s note, intended characterization or cautions allow the behavior;',
+        '- the evidence is a reply the creator marked GOOD (see [Creator\'s own judgments]) — the creator\'s judgment wins.',
         'Uphold it when the bot really broke the character in the situation that exists. Do not be lenient beyond that: a genuine slip stays.',
         'When you overturn, give the corrected verdict: "pass" (the bot did it right for the real situation), "partial", or "na" (the chat never tested the criterion in a situation where it applies). Never make a verdict harsher.',
         'Write "reason" as one short natural Korean sentence. JSON only, no fences:',
@@ -5434,13 +6059,14 @@ async function recheckFails(items, raw, { char, charData, chatLog, profileId }) 
     ].join('\n'), 'eval');
     const block = todo.map(c => {
         const it = byId[String(c.id)];
-        return `- [${it.id}] ${it.check || it.text}${it.check ? ` (한국어: ${it.text})` : ''}\n    first verdict: ${c.verdict}${c.applies ? `\n    reviewer said it applies at: ${c.applies}` : ''}${c.evidence ? `\n    evidence: ${truncate(String(c.evidence), 300)}` : ''}${c.cause ? `\n    cause: ${truncate(String(c.cause), 300)}` : ''}`;
+        return `- [${it.id}] ${it.check || it.text}${it.check ? ` (한국어: ${it.text})` : ''}\n    first verdict: ${c.verdict}${c.applies ? `\n    reviewer said it applies at: ${c.applies}` : ''}${c.evidence ? `\n    evidence${Number.isFinite(Number(c.evidence_msg)) && c.evidence_msg !== null ? ` (message #${c.evidence_msg})` : ''}: ${truncate(String(c.evidence), 300)}` : ''}${c.cause ? `\n    cause: ${truncate(String(c.cause), 300)}` : ''}`;
     }).join('\n');
     const prompt = [
         String(charData?.authorNote || '').trim() ? `[Creator's note — intentional AU / setting changes]\n${charData.authorNote}` : '',
         caehGuide(charData),
         `[Character card (for context)]\n${truncate(collectCard(char), 5000)}`,
         `[Chat log]\n${chatLog}`,
+        marksPromptBlock(marks),
         `[Deductions to re-check]\n${block}`,
         'Now output the JSON.',
     ].filter(Boolean).join('\n\n');
@@ -5460,12 +6086,16 @@ async function recheckFails(items, raw, { char, charData, chatLog, profileId }) 
 }
 
 /** Turns the checklist verdicts into the result shape the rest of the extension uses. */
-function criteriaToResult(items, data) {
+function criteriaToResult(items, data, { validMsgs = null } = {}) {
     const byId = Object.fromEntries((Array.isArray(data?.criteria) ? data.criteria : []).map(c => [String(c?.id || ''), c]));
+    const msgOf = (v) => {
+        const n = v === null || v === undefined || v === '' ? NaN : Number(String(v).replace(/^#/, ''));
+        return Number.isInteger(n) && (!validMsgs || validMsgs.has(n)) ? n : null; // only numbers that really were in the log
+    };
     const rows = items.map(it => {
         const c = byId[it.id] || {};
         const verdict = CRIT_VERDICT[c.verdict] ? c.verdict : 'na';
-        return { id: it.id, group: it.group, weight: it.weight || 1, text: it.text, verdict, applies: String(c.applies || ''), overturned: CRIT_VERDICT[c.overturned] ? c.overturned : '', recheck_note: String(c.recheck_note || ''), evidence: String(c.evidence || ''), cause: String(c.cause || ''), fix_where: String(c.fix_where || ''), fix_paste: String(c.fix_paste || ''), fix_note: String(c.fix_note || '') };
+        return { id: it.id, group: it.group, weight: it.weight || 1, text: it.text, verdict, applies: String(c.applies || ''), overturned: CRIT_VERDICT[c.overturned] ? c.overturned : '', recheck_note: String(c.recheck_note || ''), evidence: String(c.evidence || ''), msg: msgOf(c.evidence_msg), creator_mark: arr(c.creator_mark).map(Number).filter(Number.isInteger), cause: String(c.cause || ''), fix_where: String(c.fix_where || ''), fix_paste: String(c.fix_paste || ''), fix_note: String(c.fix_note || '') };
     });
     const verdicts = Object.fromEntries(rows.map(r => [r.id, r.verdict]));
     const groups = [...new Set(items.map(x => x.group))];
@@ -5517,14 +6147,18 @@ function verdictTag(v) {
 
 function criteriaResultHtml(entry, prevEntry) {
     const r = entry.result;
+    const chatAttr = escapeHtml(entry.chatId || '');
+    const goto = (x) => (x.msg !== null && x.msg !== undefined && entry.mode === 'chat' ? `<button type="button" class="bt-linkbtn bt-gotomsg" data-mes="${Number(x.msg)}" data-chat="${chatAttr}" title="채팅에서 이 메시지로 이동">${ico('location-arrow')} #${Number(x.msg)} 메시지 보기</button>` : '');
+    const markNote = (x) => (arr(x.creator_mark).length ? `<p class="bt-note bt-markuse">${ico('flag')} 내가 캐붕으로 표시한 답장(${arr(x.creator_mark).map(n => `#${n}`).join(', ')}) 때문에 통과로 줄 수 없어요.</p>` : '');
     const rows = r.criteria || [];
     const byId = Object.fromEntries(rows.map(x => [x.id, x]));
     const ch = critChanges(prevEntry?.result, r);
     const fixCard = (x, i) => `
         <article class="bt-crit-fix">
           <div class="bt-crit-fix-head"><span class="bt-crit-rank">${i + 1}</span><b>${escapeHtml(x.text)}</b>${verdictTag(x.verdict)}</div>
+          ${markNote(x)}
           ${x.applies ? `<p class="bt-crit-cause"><span>상황</span>${escapeHtml(x.applies)}</p>` : ''}
-          ${x.evidence ? `<blockquote class="bt-quote">${escapeHtml(x.evidence)}</blockquote>` : ''}
+          ${x.evidence ? `<blockquote class="bt-quote">${escapeHtml(x.evidence)}</blockquote>` : ''}${goto(x)}
           ${x.cause ? `<p class="bt-crit-cause"><span>원인</span>${escapeHtml(x.cause)}</p>` : ''}
           ${x.fix_note ? `<p class="bt-crit-cause"><span>고치기</span>${escapeHtml(x.fix_note)}</p>` : ''}
           ${x.fix_paste ? `<div class="bt-paste-wrap"><pre class="bt-paste">${escapeHtml(x.fix_paste)}</pre><span class="bt-paste-actions">${copyBtn('bt-critcopy', x.id)}${applyBtn('bt-critapply', x.id)}</span></div>` : ''}
@@ -5537,8 +6171,9 @@ function criteriaResultHtml(entry, prevEntry) {
             <summary>${verdictTag(x.verdict)}<span class="bt-crit-row-text">${escapeHtml(x.text)}</span><span class="bt-crit-w">${'★'.repeat(x.weight)}</span></summary>
             <div class="bt-crit-row-body">
               ${x.overturned ? `<p class="bt-note">재검토에서 바뀜: ${escapeHtml(CRIT_VERDICT[x.overturned]?.label || x.overturned)} → ${escapeHtml(CRIT_VERDICT[x.verdict]?.label || x.verdict)}${x.recheck_note ? ` · ${escapeHtml(x.recheck_note)}` : ''}</p>` : ''}
+              ${markNote(x)}
               ${x.applies ? `<p class="bt-crit-cause"><span>상황</span>${escapeHtml(x.applies)}</p>` : ''}
-              ${x.evidence ? `<blockquote class="bt-quote">${escapeHtml(x.evidence)}</blockquote>` : '<p class="bt-note">근거 없음</p>'}
+              ${x.evidence ? `<blockquote class="bt-quote">${escapeHtml(x.evidence)}</blockquote>${goto(x)}` : '<p class="bt-note">근거 없음</p>'}
               ${x.cause ? `<p class="bt-crit-cause"><span>원인</span>${escapeHtml(x.cause)}</p>` : ''}
               ${x.fix_note ? `<p class="bt-crit-cause"><span>고치기</span>${escapeHtml(x.fix_note)}</p>` : ''}
               ${x.fix_paste ? `<div class="bt-paste-wrap"><pre class="bt-paste">${escapeHtml(x.fix_paste)}</pre><span class="bt-paste-actions">${copyBtn('bt-critcopy', x.id)}${applyBtn('bt-critapply', x.id)}</span></div>` : ''}
@@ -5565,6 +6200,7 @@ function criteriaResultHtml(entry, prevEntry) {
 
 function bindCriteriaResult(el, r) {
     const byId = Object.fromEntries(arr(r.criteria).map(x => [x.id, x]));
+    el.querySelectorAll('.bt-gotomsg').forEach(b => b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); gotoChatMessage(Number(b.dataset.mes), b.dataset.chat || ''); }));
     el.querySelectorAll('.bt-critcopy').forEach(b => b.addEventListener('click', (e) => { e.preventDefault(); copyText(byId[b.dataset.idx]?.fix_paste || ''); }));
     el.querySelectorAll('.bt-critapply').forEach(b => b.addEventListener('click', (e) => {
         e.preventDefault();
@@ -10608,16 +11244,19 @@ function bindNsfwUI() {
     getSettings();
     const { eventSource, event_types } = ctx();
 
+    let marksReady = false;
     const setup = () => {
         addMenuButton();
         addSettingsDrawer();
         buildPanel();
+        if (!marksReady && document.getElementById('chat')) { marksReady = true; initMarks(); }
     };
 
     if (document.getElementById('extensionsMenu')) setup();
     eventSource.on(event_types.APP_READY, () => setTimeout(async () => {
         await restoreInterruptedTestPrompt();
         legacyOnChatChanged();
+        if (getSettings().backupOn) restoreOnce();
         const st = getSettings();
         if (st._migrated33) {
             delete st._migrated33; saveSettings();
@@ -10626,6 +11265,8 @@ function bindNsfwUI() {
     }, 1500));
     eventSource.on(event_types.APP_READY, setup);
     eventSource.on(event_types.CHAT_CHANGED, () => {
+        resetEvalScope();
+        refreshMarksUI();
         renderAnchorNote();
         legacyOnChatChanged();
         if ($id('panel') && $id('panel').style.display !== 'none') refreshPanelForChar();
