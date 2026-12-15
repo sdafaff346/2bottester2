@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.9.1';
+const BT_VERSION = '4.9.2';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -1318,13 +1318,19 @@ function cardMainLanguage() {
     return n / total >= 0.6 ? name : '';
 }
 
-/** v4.8.2: card text says {{user}} and {{char}}, never the persona name the chat log shows (e.g. "[USER] 깡캐: …"). */
-function macroNameRule() {
+/** v4.8.2: card text says {{user}} and {{char}}, never the persona name the chat log shows on [USER] lines. */
+/** v4.9.2: every name the user goes by here: the current persona, plus the names on the user's own chat messages. Read fresh each time. */
+function personaNames() {
     const c = ctx();
-    const user = String(c.name1 || '').trim();
     const char = String(c.name2 || '').trim();
-    const named = user && user !== char && !/^\{\{user\}\}$/i.test(user);
-    return `MACROS IN CARD TEXT: in ready-to-paste card/lorebook text, refer to the user ONLY as {{user}}${named ? ` — never by the persona name "${user}" that the chat log shows` : ''}, and to the character this card plays as {{char}} (in a multi-character card, other characters keep their own names). Keep existing macros exactly: {{char}}, {{user}}, <START>.`;
+    const names = [c.name1, ...arr(c.chat).filter(m => m?.is_user).map(m => m.name)].map(x => String(x ?? '').trim());
+    return [...new Set(names)].filter(x => x && x !== char && !/\{\{/.test(x)).slice(0, 8);
+}
+
+function macroNameRule() {
+    const names = personaNames();
+    const named = names.length > 0;
+    return `MACROS IN CARD TEXT (overrides every proper-noun and language rule): in ready-to-paste card/lorebook text, refer to the user ONLY as {{user}}${named ? ` — never by the persona name${names.length > 1 ? 's' : ''} ${names.map(x => `"${x}"`).join(', ')} that the chat log shows, in any script, spelling or translation, and never by its surname or given name alone. The persona is not a canon name to keep or translate` : ''}. Refer to the character this card plays as {{char}} (in a multi-character card, other characters keep their own names). Keep existing macros exactly: {{char}}, {{user}}, <START>.`;
 }
 
 function pasteLangRule(cd, { keys = false } = {}) {
@@ -2085,7 +2091,7 @@ async function requestJsonOnce({ system, prompt, profileId = '', maxTokens = 400
         raw = await continueIfCut(raw, { system, prompt, profileId, maxTokens, isCut: jsonCutOff, label });
     }
     try {
-        const data = parseJsonLoose(raw);
+        const data = personaToMacroDeep(parseJsonLoose(raw));
         if (data.__truncated && !quietTruncation) toastr.warning('결과가 길어서 끝부분이 잘렸어요. 설정에서 최대 토큰을 늘리면 전부 나와요.');
         return data;
     } catch (e) {
@@ -2098,7 +2104,7 @@ async function requestJsonOnce({ system, prompt, profileId = '', maxTokens = 400
         maxTokens,
     }));
     try {
-        return parseJsonLoose(fixed);
+        return personaToMacroDeep(parseJsonLoose(fixed));
     } catch {
         const err = new Error('결과를 JSON으로 읽지 못했어요');
         err.raw = raw;
@@ -4424,6 +4430,10 @@ function sanitizeVoiceResult(r) {
     r.summary = stripShipping(r.summary);
     r.compare_ko = stripShipping(r.compare_ko);
     r.card_suggestions = arr(r.card_suggestions).filter(sg => !hasShip(`${sg.text} ${sg.reason}`));
+    // v4.9.2: text meant for the card never names the persona, also in results saved earlier
+    const char = getCurrentCharacter();
+    for (const sg of r.card_suggestions) if (typeof sg.text === 'string') sg.text = userNameToMacro(sg.text, char).text;
+    for (const sp of arr(r.speech)) for (const f of arr(sp?.bot_fixes)) if (f && typeof f.paste === 'string') f.paste = userNameToMacro(f.paste, char).text;
     return r;
 }
 
@@ -7394,19 +7404,46 @@ function critRunDiff(aEval, bEvals, cd) {
 
 /** Opens an editable preview; the user confirms before anything is written. */
 /**
- * v4.8.2: a suggestion that still names the user's persona (e.g. "깡캐") goes into the card as {{user}}.
- * Skipped for 1-letter names, names that are part of the character's name, and names the card itself already uses.
+ * v4.8.2 / v4.9.2: card text never names the user's persona; the persona name becomes {{user}}.
+ * The full name, and each part of a two-part name (surname or given name alone), are replaced.
+ * A part is replaced only as a whole word or before a Korean particle. Skipped for 1-letter names and
+ * names that are part of the character's own name.
  */
+const NAME_PARTICLE = '(?:이|가|은|는|을|를|의|에게|에|와|과|랑|이랑|한테|께|도|만|야|아|님|씨|로|으로|쨩|짱|군|양)';
 function userNameToMacro(text, char) {
-    const name = String(ctx().name1 || '').trim();
-    const out = { text: String(text ?? ''), name, n: 0 };
-    if (name.length < 2 || /\{\{/.test(name)) return out;
     const charName = String(char?.name || ctx().name2 || '');
-    const card = [char?.description, char?.personality, char?.scenario, char?.first_mes, char?.mes_example].join('\n');
-    if (charName.includes(name) || card.includes(name)) return out;
-    const re = new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9])`, 'gu');
-    out.text = out.text.replace(re, () => { out.n++; return '{{user}}'; });
+    const names = personaNames().filter(x => x.length >= 2 && !charName.includes(x)).sort((a, b) => b.length - a.length);
+    const out = { text: String(text ?? ''), name: names.join(', '), n: 0 };
+    const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const swap = (re) => { out.text = out.text.replace(re, () => { out.n++; return '{{user}}'; }); };
+    for (const name of names) swap(new RegExp(`(?<![\\p{L}\\p{N}])${esc(name)}(?![A-Za-z0-9])`, 'gu'));
+    for (const name of names) {
+        const parts = name.split(/[\s·・,]+/);
+        if (parts.length > 1) for (const part of parts.filter(x => x.length >= 2 && !charName.includes(x))) swap(new RegExp(`(?<![\\p{L}\\p{N}{])${esc(part)}(?=$|[^\\p{L}\\p{N}]|${NAME_PARTICLE}(?![\\p{L}\\p{N}]))`, 'gu'));
+    }
     return out;
+}
+
+/**
+ * v4.9.2: card text in any AI answer never names the persona. Walks the parsed JSON and swaps the persona
+ * name for {{user}} in card-text keys (paste, fix_paste, card_paste, content, and text next to field/changes).
+ * Quotes of the chat (line, quote, evidence) are left as they are.
+ */
+const CARD_TEXT_KEYS = new Set(['paste', 'fix_paste', 'card_paste', 'content']);
+function personaToMacroDeep(data) {
+    if (!personaNames().length) return data;
+    const char = getCurrentCharacter();
+    const walk = (v, depth) => {
+        if (depth > 8 || !v || typeof v !== 'object') return;
+        const cardText = !Array.isArray(v) && ('field' in v || 'changes' in v);
+        for (const k of Object.keys(v)) {
+            const x = v[k];
+            if (typeof x === 'string') { if (CARD_TEXT_KEYS.has(k) || (k === 'text' && cardText)) v[k] = userNameToMacro(x, char).text; }
+            else walk(x, depth + 1);
+        }
+    };
+    walk(data, 0);
+    return data;
 }
 
 async function openApplyDialog({ field, text, reason = '' }) {
@@ -7438,7 +7475,7 @@ async function openApplyDialog({ field, text, reason = '' }) {
     wrap.innerHTML = `
         <h3>카드에 적용하기</h3>
         ${reason ? `<p class="bt-apply-reason">${escapeHtml(reason)}</p>` : ''}
-        ${swapped.n ? `<p class="bt-apply-note">제안에 있던 유저 이름 “${escapeHtml(swapped.name)}”을(를) {{user}}로 바꿔 넣었어요.</p>` : ''}
+        ${swapped.n ? `<p class="bt-apply-note">제안에 있던 유저 이름 ${swapped.n}곳을 {{user}}로 바꿔 넣었어요.</p>` : ''}
         <details class="bt-disclosure bt-disclosure-sm"><summary><span>제안 원문</span>${ico('chevron-down')}</summary><pre class="bt-paste">${escapeHtml(text)}</pre></details>
         <label>적용할 곳
             <select class="bt-apply-field">${Object.entries(APPLY_FIELDS).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}</select>
@@ -8052,7 +8089,7 @@ async function requestTagged({ system, prompt, maxTokens, lastTag, isCut: cutFn,
     let raw = await callLLM({ system, prompt, profileId: s.evalProfile, maxTokens: budget });
     const isCut = cutFn || tagCutOff(lastTag);
     if (isCut(raw)) raw = await continueIfCut(raw, { system, prompt, profileId: s.evalProfile, maxTokens: budget, isCut, label });
-    return stripReasoning(raw);
+    return userNameToMacro(stripReasoning(raw), getCurrentCharacter()).text; // v4.9.2: tagged answers are card text
 }
 
 function parseDietOutput(raw) {
