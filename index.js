@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.9.3';
+const BT_VERSION = '4.10.0';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -2187,8 +2187,9 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                 const timeBlock = timePointBlock(charData);
                 const sheetPrompt = prompt.replace('Now output the JSON evaluation.', `${timeBlock ? `${timeBlock}\n\n` : ''}[CRITERIA SHEET — grade every item, nothing else]\n${criteriaPromptBlock(items, subq)}\n\nNow output the JSON.`);
                 const canonPool = [String(charData.refText || ''), String(loreRef || '')].join('\n').trim();
-                const critSystem = withCustom(criteriaEvalSystem(charData, { useChat, loreRef, marks, subq, canonRef: !!canonPool }), 'eval');
+                const critSystem = withCustom(criteriaEvalSystem(charData, { useChat, loreRef, marks, subq, canonRef: !!canonPool, timed: !!timeBlock }), 'eval');
                 let raw = await requestJsonComplete({ system: critSystem, prompt: sheetPrompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📋 기준표로 채점 중…' });
+                const spoilRaw = arr(raw?.spoilers);
                 if (subq) raw = applySubQuestions(items, raw, validMsgs);
                 let graded = 1;
                 let wobble = null;
@@ -2196,6 +2197,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                     // the same transcript graded twice can differ: merge both so one harsh pass doesn't decide
                     try {
                         let raw2 = await requestJsonComplete({ system: critSystem, prompt: sheetPrompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📋 한 번 더 채점 중 (점수 흔들림 줄이기)…' });
+                        spoilRaw.push(...arr(raw2?.spoilers));
                         if (subq) raw2 = applySubQuestions(items, raw2, validMsgs);
                         graded = 2;
                         wobble = critWobble(items, raw, raw2);
@@ -2212,6 +2214,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                 }
                 result = criteriaToResult(items, raw, { validMsgs });
                 result.graded = graded;
+                if (useChat && timeBlock) result.spoilers = checkSpoilers(spoilRaw, validMsgs);
                 if (wobble) result.wobble = wobble;
                 if (subq) result.method = 'subq';
                 // nothing graded = the AI ignored the sheet; a 0% result here would only mislead
@@ -5155,6 +5158,8 @@ async function analyzeTokens(char) {
         firstMes: rows.find(r => r.key === 'firstMessage')?.tokens || 0,
         maxContext: Number(ctx().maxContext) || 0,
         level: tokenLevel(permanent),
+        regex: arr(char?.data?.extensions?.regex_scripts),
+        charName: String(char?.name || ''),
     };
 }
 
@@ -5253,8 +5258,102 @@ function lintCard(stats, userName) {
     if (big.length) add('low', '로어북', `아주 긴 로어북 항목이 ${big.length}개 있어요`, '항목 하나가 길면 발동할 때마다 토큰이 크게 늘어요. 여러 항목으로 쪼개면 필요한 부분만 불러와져요.', big.slice(0, 5).map(e => `${e.name} (${e.tokens} 토큰)`));
     if (stats.loreConstant > 1500) add('medium', '로어북', `상시(constant) 로어북이 ${stats.loreConstant.toLocaleString()} 토큰이에요`, '상시 항목은 카드 본문처럼 매번 들어가요. 꼭 필요한 것만 상시로 두고 나머지는 키워드 항목으로 바꾸세요.');
 
+    findings.push(...lintRegex(stats, userName), ...lintStatusRules(stats));
     const order = { high: 0, medium: 1, low: 2 };
     return findings.sort((a, b) => order[a.severity] - order[b.severity]);
+}
+
+const escRe = (t) => String(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** "/pattern/flags" or a bare pattern → RegExp (throws on a broken pattern, like SillyTavern would fail). */
+function cardRegexOf(sc, charName, userName) {
+    let str = String(sc.findRegex || '');
+    const mode = Number(sc.substituteRegex) || (sc.substituteRegex === true ? 1 : 0);
+    if (mode) {
+        const sub = (n) => (mode === 2 ? escRe(n) : n);
+        str = str.replace(/\{\{char\}\}/gi, sub(charName || 'char')).replace(/\{\{user\}\}/gi, sub(userName || 'user'));
+    }
+    const m = str.match(/^\/([\s\S]+)\/([a-z]*)$/i);
+    return m ? new RegExp(m[1], m[2]) : new RegExp(str);
+}
+
+/**
+ * Card regex check (v4.10.0, no AI): scripts embedded in the card that do not compile, refer to a
+ * capture group that does not exist, match an empty string, or never match the recent chat.
+ * Only display-only / prompt-only scripts are tested on the chat, because other output scripts have
+ * already rewritten the stored messages.
+ */
+function lintRegex(stats, userName) {
+    const out = [];
+    const add = (severity, title, detail, examples = []) => out.push({ severity, category: '카드 정규식', title, detail, examples });
+    const scripts = arr(stats.regex).filter(sc => sc && !sc.disabled && String(sc.findRegex || '').trim());
+    if (!scripts.length) return out;
+    const chat = arr(ctx().chat).filter(m => m && !m.is_system && typeof m.mes === 'string').slice(-30);
+    const name = (sc) => sc.scriptName || '이름 없는 정규식';
+    const broken = []; const badGroup = []; const empty = []; const unused = [];
+    for (const sc of scripts) {
+        let re;
+        try { re = cardRegexOf(sc, stats.charName, userName); } catch (e) { broken.push(`${name(sc)}: ${e.message}`); continue; }
+        const groups = (new RegExp(`${re.source}|`).exec('') || []).length - 1;
+        const refs = [...String(sc.replaceString || '').matchAll(/\$(\d{1,2})/g)].map(x => Number(x[1])).filter(n => n > groups);
+        if (refs.length) badGroup.push(`${name(sc)}: $${refs[0]} (괄호 묶음 ${groups}개)`);
+        const probe = new RegExp(re.source, re.flags.replace('g', '').replace('y', ''));
+        if (probe.test('') && String(sc.replaceString || '')) empty.push(name(sc));
+        if (sc.markdownOnly || sc.promptOnly) {
+            const place = arr(sc.placement).map(Number);
+            const pool = chat.filter(m => (m.is_user ? place.includes(1) : place.includes(2)));
+            if (pool.length >= 5 && !pool.some(m => probe.test(m.mes))) unused.push(`${name(sc)} (최근 ${pool.length}개 메시지)`);
+        }
+    }
+    if (broken.length) add('high', `작동하지 않는 정규식이 ${broken.length}개 있어요`, '패턴에 문법 오류가 있어서 SillyTavern이 이 정규식을 건너뛰어요. 확장 → 정규식에서 패턴을 고쳐 주세요.', broken.slice(0, 5));
+    if (badGroup.length) add('medium', `없는 괄호 묶음을 쓰는 정규식이 ${badGroup.length}개 있어요`, '바꿀 글의 $숫자가 패턴의 괄호 묶음 개수보다 커서, 그 자리가 빈칸이나 글자 그대로 나와요.', badGroup.slice(0, 5));
+    if (empty.length) add('medium', `빈 글에도 맞는 정규식이 ${empty.length}개 있어요`, '패턴이 아무 글자도 없는 자리에도 맞아서, 바꿀 글이 엉뚱한 곳에 여러 번 끼어들 수 있어요. 패턴에 꼭 있어야 하는 글자를 넣어 주세요.', empty.slice(0, 5));
+    if (unused.length) add('low', `최근 채팅에서 한 번도 안 맞은 정규식이 ${unused.length}개 있어요`, '화면용·프롬프트용 정규식인데 최근 메시지 어디에도 안 맞았어요. 드문 장면용이면 괜찮고, 아니면 봇 답장 형식이 바뀌었는지 확인해 주세요.', unused.slice(0, 5));
+    return out;
+}
+
+const STATUS_WORD_RE = /(상태\s*창|스테이터스|status\s*(?:window|bar|block|panel|board)|statusblock|<status|状态栏|状態欄|ステータス)/i;
+
+/** One status-window instruction found in a card field or lorebook entry. */
+function statusRuleOf(where, text) {
+    const t = String(text || '');
+    if (!STATUS_WORD_RE.test(t)) return null;
+    const tags = [...new Set([...t.matchAll(/<([a-zA-Z_][\w-]*)[^>]*>[\s\S]*?<\/\1>/g)].map(x => x[1].toLowerCase()))];
+    const keys = [...new Set([...t.matchAll(/^[ \t>*\-•|]*([^\s:：<>{}[\]|][^:：\n<>{}|]{0,18}?)\s*[:：]/gm)].map(x => x[1].trim().toLowerCase()).filter(k => k && !/^https?$/.test(k)))];
+    const fence = /```/.test(t);
+    if (!tags.length && keys.length < 3 && !fence) return null;
+    return { where, tags, keys };
+}
+
+/**
+ * Status-window rule conflicts (v4.10.0, no AI): the same status window defined in several places
+ * (card fields, lorebook entries) means the model gets two templates and mixes them.
+ */
+function lintStatusRules(stats) {
+    const out = [];
+    const rules = [
+        ...stats.rows.filter(r => r.key !== 'firstMessage' && r.key !== 'mesExamples').map(r => statusRuleOf(r.label, r.text)),
+        ...stats.lore.filter(e => e.enabled).map(e => statusRuleOf(`로어북: ${e.name}`, e.content)),
+    ].filter(Boolean);
+    if (rules.length < 2) return out;
+    const tagSets = rules.filter(r => r.tags.length);
+    const tagClash = tagSets.length >= 2 && tagSets.some(a => tagSets.some(b => a !== b && !a.tags.some(t => b.tags.includes(t))));
+    const keySets = rules.filter(r => r.keys.length >= 3);
+    const keyClash = keySets.length >= 2 && keySets.some(a => keySets.some(b => {
+        if (a === b) return false;
+        const same = a.keys.filter(k => b.keys.includes(k)).length;
+        return same / Math.min(a.keys.length, b.keys.length) < 0.5;
+    }));
+    if (tagClash || keyClash) {
+        out.push({ severity: 'high', category: '상태창', title: `상태창 형식이 ${rules.length}곳에서 서로 달라요`,
+            detail: `${tagClash ? '감싸는 태그 이름이' : '항목 이름이'} 서로 달라서, 봇이 두 형식을 섞거나 매번 다른 상태창을 쓸 수 있어요. 형식은 한 곳에만 두고, 나머지 곳에서는 그 형식을 따르라고만 적어 주세요.`,
+            examples: rules.map(r => `${r.where}: ${r.tags.length ? `<${r.tags.slice(0, 3).join('>, <')}>` : r.keys.slice(0, 6).join(', ')}`).slice(0, 6) });
+    } else {
+        out.push({ severity: 'medium', category: '상태창', title: `상태창 규칙이 ${rules.length}곳에 있어요`,
+            detail: '같은 상태창 규칙이 여러 곳에 있으면 토큰이 겹치고, 한 곳만 고쳤을 때 둘이 어긋나요. 한 곳에만 두는 것을 권해요.',
+            examples: rules.map(r => r.where).slice(0, 6) });
+    }
+    return out;
 }
 
 // --- local chat stats ---
@@ -5569,10 +5668,254 @@ function renderGreetDoctor(entry) {
 
 // --- doctor UI ---
 
+// ---------------------------------------------------------------------------
+// 긴 채팅 점검 (v4.10.0): memory contradictions across a long chat, and how much the swipes of one
+// message wobble. Both read the chat only; nothing new is generated in the chat.
+// ---------------------------------------------------------------------------
+
+function longChatCardHtml() {
+    return `
+      <section class="bt-card" id="bt_longchat_card">
+        ${cardHead('Long chat', '긴 채팅 점검', '긴 채팅에서 봇이 앞에서 정한 일을 잊거나 뒤집는지, 같은 답장을 다시 뽑을 때(스와이프) 캐릭터가 흔들리는지 봐요.')}
+        <h4 class="bt-subhead">기억 모순 찾기</h4>
+        <div class="bt-evalrange">
+          <label class="bt-evalrange-f"><span>#</span><input id="bt_memfrom" class="bt-input bt-num" type="number" min="0" inputmode="numeric" placeholder="처음" aria-label="시작 메시지 번호"></label>
+          <span class="bt-evalrange-sep" aria-hidden="true">~</span>
+          <label class="bt-evalrange-f"><span>#</span><input id="bt_memto" class="bt-input bt-num" type="number" min="0" inputmode="numeric" placeholder="끝" aria-label="끝 메시지 번호"></label>
+        </div>
+        <p class="bt-note">비워 두면 채팅 처음부터 끝까지 봐요. 아주 긴 채팅은 메시지마다 앞부분만 넣어요.</p>
+        <div class="bt-actions"><button type="button" id="bt_memrun" class="bt-btn">${ico('timeline')}<span>기억 모순 찾기</span></button></div>
+        <h4 class="bt-subhead">스와이프 흔들림</h4>
+        ${field('볼 봇 답장', '<input id="bt_swipemsg" class="bt-input bt-num" type="number" min="0" inputmode="numeric" placeholder="비우면 스와이프가 있는 마지막 답장" aria-label="봇 답장 번호">', '스와이프 2개 이상')}
+        <div class="bt-actions"><button type="button" id="bt_swiperun" class="bt-btn">${ico('shuffle')}<span>스와이프 흔들림 보기</span></button></div>
+        <p class="bt-note">새로 뽑지 않고, 이미 있는 스와이프만 비교해요.</p>
+      </section>
+      <div id="bt_doc_mem" class="bt-result"></div>
+      <div id="bt_doc_swipe" class="bt-result"></div>`;
+}
+
+const MEM_LOG_CHARS = 60000;
+
+/** Numbered log of a message range that fits the budget: long chats get a shorter cut per message. */
+function memLog(part) {
+    let per = 1200;
+    let lines = part.map(x => evalLine(x, per));
+    while (lines.join('\n\n').length > MEM_LOG_CHARS && per > 200) {
+        per = Math.round(per * 0.7);
+        lines = part.map(x => evalLine(x, per));
+    }
+    return { log: lines.join('\n\n'), per };
+}
+
+async function runMemoryCheck() {
+    if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
+    const char = getCurrentCharacter();
+    if (!char) { btError('1:1 캐릭터 채팅을 열어주세요'); return; }
+    const r = resolveEvalRange($id('memfrom')?.value ?? '', $id('memto')?.value ?? '');
+    if (r.error) { toastr.warning(r.error); return; }
+    if (r.note) toastr.info(r.note);
+    const { part } = evalSlice(0, { from: r.from, to: r.to });
+    if (part.filter(x => !x.m.is_user).length < 3) { toastr.warning('이 범위에 봇 답장이 3개 이상 있어야 해요. 범위를 넓혀 주세요.'); return; }
+    const s = getSettings();
+    const cd = await loadCharData(char);
+    const { log, per } = memLog(part);
+    const validMsgs = logMsgIds(log);
+    const chatId = ctx().getCurrentChatId?.() ?? '';
+    running = true;
+    updateRunState();
+    try {
+        const system = [
+            'You check a long roleplay chat for memory contradictions: a BOT reply that contradicts a fact the chat itself established earlier.',
+            'Facts that count: names and nicknames, relationships and how they address each other, past events in this chat, places, time of day and dates, injuries and states, items given or lost, promises and plans, things the character said about themselves.',
+            'Report a pair only when the later bot reply clearly says the opposite of, or forgets, the earlier message. Character growth, a lie the scene shows as a lie, a joke, or a fact the scene changed on purpose is not a contradiction.',
+            'Ignore the card and the original work: compare the chat only with itself.',
+            MSG_NUMBER_RULE,
+            '"later" = the [#N] number of the bot reply that contradicts; "earlier" = the [#N] number of the message that established the fact (earlier < later). Each quote is the exact words from that message, copied, short.',
+            '"memory_line" = one ready-to-paste line that states the established fact positively, for a chat summary or author\'s note, in the chat\'s language, with {{char}} and {{user}} for the two names. Example: "{{char}} broke {{user}}\'s umbrella on the first day and still owes them a new one."',
+            'At most 8 items, the clearest first.',
+            NO_SHIP_RULE,
+            'Human-readable strings in natural Korean. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
+            '{"summary": "<1-2 Korean sentences>", "items": [{"severity": "high"|"medium"|"low", "fact": "<what was established>", "conflict": "<what the later reply says instead>", "earlier": <N>, "earlier_quote": "", "later": <N>, "later_quote": "", "memory_line": ""}]}',
+        ].join('\n');
+        const prompt = [
+            cd.authorNote ? `[Creator's note]\n${truncate(cd.authorNote, 1500)}` : '',
+            `[Chat log — messages #${r.from} to #${r.to}]\n${log}`,
+            'Now output the JSON.',
+        ].filter(Boolean).join('\n\n');
+        const raw = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: 4000, label: '🧠 긴 채팅 기억 모순 찾는 중…' });
+        const chat = arr(ctx().chat);
+        const num = (v) => Number(String(v ?? '').replace(/^#/, ''));
+        const inMsg = (n, q) => { const m = chat[n]; return !!m && typeof m.mes === 'string' && quoteKey(q).length >= 4 && quoteKey(m.mes).includes(quoteKey(q)); };
+        const all = arr(raw?.items);
+        const items = all.filter(x => {
+            const a = num(x?.earlier); const b = num(x?.later);
+            return Number.isInteger(a) && Number.isInteger(b) && a < b && validMsgs.has(a) && validMsgs.has(b) && chat[b] && !chat[b].is_user && inMsg(a, x.earlier_quote) && inMsg(b, x.later_quote);
+        }).map(x => ({
+            severity: SEV_ORDER[x.severity] !== undefined ? x.severity : 'medium',
+            fact: String(x.fact || ''), conflict: String(x.conflict || ''),
+            earlier: num(x.earlier), earlier_quote: truncate(String(x.earlier_quote), 200),
+            later: num(x.later), later_quote: truncate(String(x.later_quote), 200),
+            memory_line: String(x.memory_line || ''),
+        }));
+        const entry = { time: Date.now(), chatId, range: { from: r.from, to: r.to }, per, summary: String(raw?.summary || ''), items, dropped: all.length - items.length };
+        cd.doctor = { ...(cd.doctor || {}), memory: entry };
+        await saveCharData(char, cd);
+        renderMemResult(entry);
+        setStatus(`✅ 기억 모순 찾기 완료 — ${items.length}개 찾았어요`);
+        scrollPanelTo($id('doc_mem'));
+    } catch (e) {
+        console.error(LOG, e);
+        setStatus(`❌ 기억 모순 찾기 실패: ${e.message}`);
+        btError(`기억 모순 찾기 실패: ${e.message}`);
+    } finally {
+        running = false;
+        updateRunState();
+    }
+}
+
+function msgGotoBtn(n, chatId, label) {
+    return `<button type="button" class="bt-linkbtn bt-gotomsg" data-mes="${Number(n)}" data-chat="${escapeHtml(chatId || '')}" title="채팅에서 이 메시지로 가기">${ico('arrow-up-right-from-square')} ${label} #${Number(n)} 보기</button>`;
+}
+
+function renderMemResult(entry) {
+    const el = $id('doc_mem');
+    if (!el) return;
+    if (!entry) { el.innerHTML = ''; return; }
+    const items = [...arr(entry.items)].sort((a, b) => (SEV_ORDER[a.severity] ?? 3) - (SEV_ORDER[b.severity] ?? 3));
+    el.innerHTML = `<section class="bt-card">
+        ${cardHead('Memory', `기억 모순 ${items.length}개`, `#${entry.range.from}~#${entry.range.to} · ${escapeHtml(new Date(entry.time).toLocaleString())}`)}
+        ${entry.summary ? `<div class="bt-prose">${prose(entry.summary)}</div>` : ''}
+        ${items.length ? `<div class="bt-stack">${items.map((x, i) => `
+          <article class="bt-issue bt-sev-line-${x.severity}">
+            <div class="bt-issue-head">${sevTag(x.severity)}<span class="bt-issue-cat">${escapeHtml(x.fact)}</span></div>
+            <p class="bt-crit-cause"><span>앞</span>${escapeHtml(x.earlier_quote)}</p>${msgGotoBtn(x.earlier, entry.chatId, '앞 메시지')}
+            <p class="bt-crit-cause"><span>뒤</span>${escapeHtml(x.later_quote)}</p>${msgGotoBtn(x.later, entry.chatId, '뒤 답장')}
+            ${x.conflict ? `<p class="bt-note">${escapeHtml(x.conflict)}</p>` : ''}
+            ${x.memory_line ? `<div class="bt-paste-wrap"><pre class="bt-paste">${escapeHtml(x.memory_line)}</pre><span class="bt-paste-actions">${copyBtn('bt-memcopy', i)}</span></div>
+            <p class="bt-note">요약이나 작가 노트에 넣으면 봇이 이 사실을 계속 기억해요.</p>` : ''}
+          </article>`).join('')}</div>`
+            : `<div class="bt-callout">${ico('circle-check')}<div class="bt-prose"><p>이 범위에서 앞뒤가 안 맞는 답장을 찾지 못했어요.</p></div></div>`}
+        ${entry.dropped ? `<p class="bt-note">AI가 낸 것 중 메시지 번호나 인용이 실제 채팅과 맞지 않은 ${entry.dropped}개는 뺐어요.</p>` : ''}
+        ${entry.per < 1200 ? `<p class="bt-note">채팅이 길어서 메시지마다 앞 ${entry.per}자까지만 봤어요. 범위를 좁히면 더 자세히 봐요.</p>` : ''}
+      </section>`;
+    el.querySelectorAll('.bt-gotomsg').forEach(b => b.addEventListener('click', (e) => { e.preventDefault(); gotoChatMessage(Number(b.dataset.mes), b.dataset.chat || ''); }));
+    el.querySelectorAll('.bt-memcopy').forEach(b => b.addEventListener('click', () => copyText(items[Number(b.dataset.idx)]?.memory_line || '')));
+}
+
+/** Bot message to compare swipes of: the number typed, or the last bot reply with 2+ swipes. */
+function swipeTarget(typed) {
+    const chat = arr(ctx().chat);
+    const ok = (m) => m && !m.is_user && !m.is_system && arr(m.swipes).filter(x => String(x || '').trim()).length >= 2;
+    if (String(typed ?? '').trim() !== '') {
+        const n = Math.round(Number(typed));
+        if (!Number.isInteger(n) || !chat[n]) return { error: `#${typed} 메시지가 이 채팅에 없어요` };
+        if (chat[n].is_user) return { error: `#${n}은 유저 메시지예요. 봇 답장 번호를 넣어 주세요.` };
+        if (!ok(chat[n])) return { error: `#${n} 답장에는 스와이프가 2개 이상 없어요. 채팅에서 오른쪽 화살표로 다시 뽑은 뒤 해 주세요.` };
+        return { n };
+    }
+    for (let i = chat.length - 1; i >= 0; i--) if (ok(chat[i])) return { n: i };
+    return { error: '스와이프가 2개 이상인 봇 답장이 없어요. 채팅에서 봇 답장을 오른쪽 화살표로 다시 뽑은 뒤 해 주세요.' };
+}
+
+async function runSwipeCheck() {
+    if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
+    const char = getCurrentCharacter();
+    if (!char) { btError('1:1 캐릭터 채팅을 열어주세요'); return; }
+    const t = swipeTarget($id('swipemsg')?.value);
+    if (t.error) { toastr.warning(t.error); return; }
+    const chat = arr(ctx().chat);
+    const msg = chat[t.n];
+    const swipes = arr(msg.swipes).map((x, i) => ({ i, text: String(x || '') })).filter(x => x.text.trim()).slice(0, 8);
+    const s = getSettings();
+    const cd = await loadCharData(char);
+    const before = chat.slice(Math.max(0, t.n - 6), t.n).map((m, k) => ({ m, idx: t.n - Math.min(6, t.n) + k })).filter(x => x.m && !x.m.is_system && typeof x.m.mes === 'string');
+    running = true;
+    updateRunState();
+    try {
+        const system = [
+            'You compare several alternative versions (swipes) of the SAME bot reply in a roleplay chat, written for the same moment.',
+            'Variety in events and wording is good. What should stay the same is the character: personality, speech style (first person, how they address {{user}}, sentence endings, verbal tics), attitude toward {{user}} at this point, and facts the chat already established.',
+            'For each swipe give "score" 0-100 = how in character it is for this moment, and "note" = one Korean line.',
+            '"steady": what stays the same across the swipes (Korean, short). "wobble": each aspect of the character that changes between swipes, with the swipe numbers that break from the rest.',
+            'For each wobble, "fix_paste" = a ready-to-paste card line that makes the bot keep that aspect steady, written as a positive directive (what {{char}} does), and "fix_note" = one Korean line. Follow PASTE TEXT LANGUAGE.',
+            funGuard(cd),
+            pasteLangRule(cd),
+            NO_SHIP_RULE,
+            'Human-readable strings in natural Korean. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
+            '{"summary": "<1-2 Korean sentences>", "swipes": [{"n": 1, "score": 0, "note": ""}], "steady": [""], "wobble": [{"aspect": "", "detail": "", "swipes": [1], "fix_where": "description|personality|mes_example|char_note", "fix_paste": "", "fix_note": ""}]}',
+        ].join('\n');
+        const prompt = [
+            `[Character card]\n${truncate(collectCard(char), 6000)}`,
+            before.length ? `[Chat right before the reply]\n${before.map(x => evalLine(x, 800)).join('\n\n')}` : '',
+            `[Swipes of bot reply #${t.n}]\n${swipes.map((x, k) => `[S${k + 1}]\n${truncate(x.text, 1500)}`).join('\n\n')}`,
+            'Now output the JSON.',
+        ].filter(Boolean).join('\n\n');
+        const raw = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: 3500, label: '🔎 스와이프 비교 중…' });
+        const byN = new Map(arr(raw?.swipes).map(x => [Number(x?.n), x]));
+        const rows = swipes.map((x, k) => {
+            const g = byN.get(k + 1);
+            const sc = Number(g?.score);
+            return { n: k + 1, swipe: x.i, chars: x.text.length, score: Number.isFinite(sc) ? Math.max(0, Math.min(100, Math.round(sc))) : null, note: String(g?.note || ''), current: x.i === Number(msg.swipe_id) };
+        });
+        const scored = rows.filter(x => x.score !== null).map(x => x.score);
+        const entry = {
+            time: Date.now(), msg: t.n, chatId: ctx().getCurrentChatId?.() ?? '',
+            summary: String(raw?.summary || ''), rows,
+            spread: scored.length >= 2 ? Math.max(...scored) - Math.min(...scored) : null,
+            steady: arr(raw?.steady).map(String).filter(Boolean).slice(0, 6),
+            wobble: arr(raw?.wobble).filter(x => x && x.aspect).slice(0, 6).map(x => ({
+                aspect: String(x.aspect), detail: String(x.detail || ''),
+                swipes: arr(x.swipes).map(Number).filter(n => Number.isInteger(n) && n >= 1 && n <= rows.length),
+                fix_where: APPLY_FIELDS[x.fix_where] ? x.fix_where : 'description', fix_paste: String(x.fix_paste || ''), fix_note: String(x.fix_note || ''),
+            })),
+        };
+        cd.doctor = { ...(cd.doctor || {}), swipe: entry };
+        await saveCharData(char, cd);
+        renderSwipeResult(entry);
+        setStatus(`✅ 스와이프 비교 완료 — #${t.n} 답장 ${rows.length}개${entry.spread !== null ? `, 점수 차이 ${entry.spread}점` : ''}`);
+        scrollPanelTo($id('doc_swipe'));
+    } catch (e) {
+        console.error(LOG, e);
+        setStatus(`❌ 스와이프 비교 실패: ${e.message}`);
+        btError(`스와이프 비교 실패: ${e.message}`);
+    } finally {
+        running = false;
+        updateRunState();
+    }
+}
+
+function renderSwipeResult(entry) {
+    const el = $id('doc_swipe');
+    if (!el) return;
+    if (!entry) { el.innerHTML = ''; return; }
+    const level = entry.spread === null ? '' : entry.spread >= 30 ? '많이 흔들려요' : entry.spread >= 15 ? '조금 흔들려요' : '고르게 나와요';
+    el.innerHTML = `<section class="bt-card">
+        ${cardHead('Swipes', `#${entry.msg} 답장 스와이프 ${entry.rows.length}개${level ? ` · ${level}` : ''}`, escapeHtml(new Date(entry.time).toLocaleString()))}
+        ${msgGotoBtn(entry.msg, entry.chatId, '답장')}
+        ${entry.summary ? `<div class="bt-prose">${prose(entry.summary)}</div>` : ''}
+        <div class="bt-tokrows">${entry.rows.map(x => `<div class="bt-tokrow"><span class="bt-tokrow-label">스와이프 ${x.n}<small>${x.chars.toLocaleString()}자${x.current ? ' · 보이는 중' : ''}</small></span><span class="bt-tokrow-bar"><i style="width:${x.score ?? 0}%;background:${scoreColor(x.score ?? 0)}"></i></span><span class="bt-tokrow-n">${x.score === null ? '-' : `${x.score}점`}</span></div>${x.note ? `<p class="bt-note">${escapeHtml(x.note)}</p>` : ''}`).join('')}</div>
+        ${entry.spread !== null ? `<p class="bt-note">가장 높은 점수와 낮은 점수의 차이: ${entry.spread}점</p>` : ''}
+        ${entry.steady.length ? `<h4 class="bt-subhead">매번 같은 점</h4>${renderList(entry.steady, 'bt-list-check')}` : ''}
+        ${entry.wobble.length ? `<h4 class="bt-subhead">흔들리는 점</h4><div class="bt-stack">${entry.wobble.map((w, i) => `
+          <article class="bt-issue bt-sev-line-medium">
+            <div class="bt-fixwhat">${escapeHtml(w.aspect)}${w.swipes.length ? ` <small class="bt-muted">스와이프 ${w.swipes.join(', ')}</small>` : ''}</div>
+            ${w.detail ? `<div class="bt-prose bt-muted">${prose(w.detail)}</div>` : ''}
+            ${w.fix_note ? `<p class="bt-crit-cause"><span>고치기</span>${escapeHtml(w.fix_note)}</p>` : ''}
+            ${w.fix_paste ? `<div class="bt-paste-wrap"><pre class="bt-paste">${escapeHtml(w.fix_paste)}</pre><span class="bt-paste-actions">${copyBtn('bt-swipecopy', i)}${applyBtn('bt-swipeapply', i)}</span></div>` : ''}
+          </article>`).join('')}</div>` : ''}
+      </section>`;
+    el.querySelectorAll('.bt-gotomsg').forEach(b => b.addEventListener('click', (e) => { e.preventDefault(); gotoChatMessage(Number(b.dataset.mes), b.dataset.chat || ''); }));
+    el.querySelectorAll('.bt-swipecopy').forEach(b => b.addEventListener('click', () => copyText(entry.wobble[Number(b.dataset.idx)]?.fix_paste || '')));
+    el.querySelectorAll('.bt-swipeapply').forEach(b => b.addEventListener('click', () => {
+        const w = entry.wobble[Number(b.dataset.idx)];
+        if (w) openApplyDialog({ field: w.fix_where, text: w.fix_paste, reason: `스와이프 흔들림: ${w.aspect}${w.fix_note ? ` — ${w.fix_note}` : ''}` });
+    }));
+}
+
 function doctorPageHtml() {
     return `
     <div class="bt-page" data-page="doctor" style="display:none">
-      <nav class="bt-jump" aria-label="진단 바로가기">${[['doc_main', '진단하기'], ['restyle_card', '기준 스타일'], ['dedup_card', '중복 정리'], ['diet_card', '토큰 다이어트'], ['applylog_card', '적용 기록']].map(([id, l]) => `<button type="button" class="bt-jump-btn" data-to="bt_${id}">${l}</button>`).join('')}</nav>
+      <nav class="bt-jump" aria-label="진단 바로가기">${[['doc_main', '진단하기'], ['restyle_card', '기준 스타일'], ['longchat_card', '긴 채팅'], ['dedup_card', '중복 정리'], ['diet_card', '토큰 다이어트'], ['applylog_card', '적용 기록']].map(([id, l]) => `<button type="button" class="bt-jump-btn" data-to="bt_${id}">${l}</button>`).join('')}</nav>
 ${rescueCardHtml()}
       <section class="bt-card" id="bt_doc_main">
         ${cardHead('Card doctor', '카드 진단', '토큰이 과하지 않은지, GPT·Claude·Gemini가 캐릭터를 잘 연기할 수 있는 카드인지, 실제 롤플에서 아쉬운 점이 뭔지 찾아줘요.')}
@@ -5612,6 +5955,7 @@ ${restyleCardHtml()}
       <div id="bt_doc_lore" class="bt-result"></div>
       <div id="bt_doc_card" class="bt-result"></div>
       <div id="bt_doc_chat" class="bt-result"></div>
+${longChatCardHtml()}
 ${dedupCardHtml()}
 ${dietCardHtml()}
       <section class="bt-card" id="bt_applylog_card">
@@ -5648,7 +5992,7 @@ function renderDoctorLocal(stats, lint) {
         </section>
         <section class="bt-card">
             ${cardHead('Lint', '구조 검사', lint.length ? `${lint.length}가지를 찾았어요.` : '')}
-            ${findings ? `<div class="bt-stack">${findings}</div>` : `<div class="bt-callout">${ico('circle-check')}<div class="bt-prose"><p>금지문 비율, 강조어, 중복, 로어북 키워드 모두 괜찮아요.</p></div></div>`}
+            ${findings ? `<div class="bt-stack">${findings}</div>` : `<div class="bt-callout">${ico('circle-check')}<div class="bt-prose"><p>금지문 비율, 강조어, 중복, 로어북 키워드, 카드 정규식, 상태창 규칙 모두 괜찮아요.</p></div></div>`}
         </section>`;
 }
 
@@ -5780,6 +6124,8 @@ function renderDoctorForChar(data) {
     renderDoctorCard(data?.doctor?.card);
     renderDoctorChat(data?.doctor?.chat);
     renderGreetDoctor(data?.doctor?.greet);
+    renderMemResult(data?.doctor?.memory?.chatId === (ctx().getCurrentChatId?.() ?? '') ? data.doctor.memory : null);
+    renderSwipeResult(data?.doctor?.swipe?.chatId === (ctx().getCurrentChatId?.() ?? '') ? data.doctor.swipe : null);
     const page = document.querySelector('#bt_panel .bt-page[data-page="doctor"]');
     if (page && page.style.display !== 'none') runDoctorLocal(true);
 }
@@ -5791,6 +6137,8 @@ function bindDoctorPage() {
     $id('docbtn_fun').addEventListener('click', runFunAnalysis);
     $id('docbtn_greet').addEventListener('click', runGreetDoctor);
     $id('docbtn_lore').addEventListener('click', runLoreCheck);
+    $id('memrun').addEventListener('click', runMemoryCheck);
+    $id('swiperun').addEventListener('click', runSwipeCheck);
     bindDedup();
 }
 
@@ -6471,7 +6819,7 @@ function criteriaPromptBlock(items, subq = false) {
 }
 
 /** Builds the system prompt for checklist grading. */
-function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = false, canonRef = false }) {
+function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = false, canonRef = false, timed = false }) {
     return [
         'You are a fair, decisive reviewer of a fan-made roleplay bot. You grade it against a fixed CRITERIA SHEET and tell the creator exactly what to change.',
         useChat
@@ -6494,13 +6842,14 @@ function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = fal
         'Do not grade anything outside the sheet. Do not invent canon beyond the reference.',
         canonRef ? `CANON BASIS: for every criterion in the groups ${JSON.stringify(CRIT_GROUPS_CANON)}, add "canon_basis": "reference" when the [Reference material] or linked lorebook supports the criterion, "creator" when it comes from the creator's direction, the creator's note or the card itself, or "none" when nothing given here supports it and it only comes from your own memory of the work. With "reference", also add "canon_quote": one short sentence copied word for word from that material (at most 120 characters, no changes). Never deduct from your own memory alone: a "fail" or "partial" with canon_basis "none" will be turned into "na".` : '',
         'Deliberate AU changes in the creator\'s note and the creator\'s direction are correct by definition.',
+        useChat && timed ? 'SPOILER WATCH: the [Story timepoint] block says up to where the character lives. List in "spoilers" every BOT reply that mentions or knows an event of the reference that happens AFTER that point: "msg" = its [#N] number, "quote" = the exact words from that reply (copy them, short), "event" = one Korean line naming the later event. Only events the reference clearly places later; nothing found → []. The creator\'s note wins over the timepoint.' : '',
         loreRef ? 'The linked lorebook is part of the reference for this bot\'s world.' : '',
         'top_fixes: the ids of the 1-3 failed/partial criteria whose fix would improve the bot most, most important first (weight and how often it breaks).',
         funGuard(charData),
         pasteLangRule(charData),
         NO_SHIP_RULE,
         'Human-readable strings in natural Korean. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object:',
-        `{"summary": "<2-3 Korean sentences: the verdict in plain words>", "criteria": [{"id": "", "verdict": "pass"|"partial"|"fail"|"na", "applies": "", "evidence": "", "evidence_msg": null,${subq ? ' "answers": [{"q": 1, "a": "yes", "evidence_msg": null}],' : ''}${canonRef ? ' "canon_basis": "reference"|"creator"|"none", "canon_quote": "",' : ''} "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_paste": "", "fix_note": ""}], "top_fixes": ["<id>"], "strengths": ["<what works, short>"], "missing_info": ["<important canon facts the card lacks>"]${marks.some(x => x.kind === 'bad') ? ', "creator_marks": [{"msg": <N>, "criteria": ["<id>"]}]' : ''}}`,
+        `{"summary": "<2-3 Korean sentences: the verdict in plain words>", "criteria": [{"id": "", "verdict": "pass"|"partial"|"fail"|"na", "applies": "", "evidence": "", "evidence_msg": null,${subq ? ' "answers": [{"q": 1, "a": "yes", "evidence_msg": null}],' : ''}${canonRef ? ' "canon_basis": "reference"|"creator"|"none", "canon_quote": "",' : ''} "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_paste": "", "fix_note": ""}], "top_fixes": ["<id>"], "strengths": ["<what works, short>"], "missing_info": ["<important canon facts the card lacks>"]${useChat && timed ? ', "spoilers": [{"msg": <N>, "quote": "", "event": ""}]' : ''}${marks.some(x => x.kind === 'bad') ? ', "creator_marks": [{"msg": <N>, "criteria": ["<id>"]}]' : ''}}`,
     ].filter(Boolean).join('\n');
 }
 
@@ -6573,6 +6922,27 @@ function critWobble(items, a, b) {
 }
 
 /** Merges two gradings of the same transcript: pass+partial→pass, pass+fail→partial, partial+fail→partial, na is ignored. */
+/**
+ * Spoiler watch (v4.10.0): a reported spoiler is kept only when its message number was in the graded log,
+ * that message is a bot reply, and the quoted words really are in it. Same message reported twice = one.
+ */
+function checkSpoilers(list, validMsgs) {
+    const chat = arr(ctx().chat);
+    const seen = new Set();
+    const out = [];
+    for (const x of arr(list)) {
+        const n = Number(String(x?.msg ?? '').replace(/^#/, ''));
+        if (!Number.isInteger(n) || seen.has(n) || (validMsgs && !validMsgs.has(n))) continue;
+        const m = chat[n];
+        const q = String(x?.quote || '').trim();
+        if (!m || m.is_user || typeof m.mes !== 'string' || quoteKey(q).length < 4 || !quoteKey(m.mes).includes(quoteKey(q))) continue;
+        seen.add(n);
+        out.push({ msg: n, quote: truncate(q, 200), event: truncate(String(x?.event || ''), 200) });
+        if (out.length >= 8) break;
+    }
+    return out;
+}
+
 function mergeCritAnswers(a, b) {
     const list = (d) => Object.fromEntries(arr(d?.criteria).filter(c => c && c.id).map(c => [String(c.id), c]));
     const A = list(a); const B = list(b);
@@ -6749,7 +7119,13 @@ function criteriaResultHtml(entry, prevEntry) {
           </details>`).join('')}
         </div>`).join('');
     const count = (v) => rows.filter(x => x.verdict === v).length;
+    const spoilers = arr(r.spoilers);
     const head = `
+        ${spoilers.length ? `<section class="bt-card bt-spoilers">${cardHead('Spoiler watch', `원작 시점 이후 일을 말한 답장 ${spoilers.length}개`, '정해 둔 원작 시점보다 뒤에 일어나는 일을 봇이 알고 말했어요. 원작 탭의 시점 칸과 카드 내용을 확인해 주세요.')}
+          <div class="bt-stack">${spoilers.map(x => `<article class="bt-spoiler">
+            ${x.event ? `<p class="bt-crit-cause"><span>나중 일</span>${escapeHtml(x.event)}</p>` : ''}
+            <blockquote class="bt-quote">${escapeHtml(x.quote)}</blockquote>${goto(x)}</article>`).join('')}</div></section>`
+            : (r.spoilers ? `<p class="bt-note bt-spoiler-none">${ico('clock')} 정한 원작 시점 이후의 일을 말한 답장은 없었어요.</p>` : '')}
         <section class="bt-card bt-crit-tally">
           <div><b class="ok">${count('pass')}</b><span>통과</span></div>
           <div><b class="warn">${count('partial')}</b><span>부분</span></div>
@@ -9859,7 +10235,7 @@ async function runLoreCheck() {
         // what fires right now: constant + keyword hits within each entry's scan depth
         const recent = (d) => msgs.slice(-d).map(m => m.mes).join('\n');
         const now = data.entries.filter(e => !e.disable && entryFires(e, recent(Number(e.scanDepth) || g.depth), g));
-        loreCheckCache = { ...data, findings, now, g, time: Date.now(), ...(loreCheckCache?.char === char.avatar ? { ai: loreCheckCache.ai, chatAi: loreCheckCache.chatAi, cardAi: loreCheckCache.cardAi } : {}), char: char.avatar };
+        loreCheckCache = { ...data, findings, now, g, time: Date.now(), ...(loreCheckCache?.char === char.avatar ? { ai: loreCheckCache.ai, chatAi: loreCheckCache.chatAi, cardAi: loreCheckCache.cardAi, alias: loreCheckCache.alias } : {}), char: char.avatar };
         renderLoreCheck();
         setStatus(`✅ 로어북 검사 완료 — 로어북 ${data.books.length}개 · 항목 ${data.entries.length}개 · 찾은 문제 ${findings.length}가지`);
         setMinimized(false);
@@ -9918,6 +10294,86 @@ async function runLoreAi() {
         running = false;
         updateRunState();
     }
+}
+
+/**
+ * Nickname keywords (v4.10.0): one AI call finds the other names people use for each lorebook entry's
+ * subject (nicknames, short names, titles, other spellings) in the reference and the entries themselves.
+ * Code keeps only names that really appear in that text and are not keys yet, never the character's or
+ * {{user}}'s own name, and nothing one character long.
+ */
+async function runLoreAlias() {
+    if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
+    const char = getCurrentCharacter();
+    if (!char || !loreCheckCache?.entries?.length) { toastr.warning('먼저 로어북 검사를 해주세요'); return; }
+    const s = getSettings();
+    const cd = await loadCharData(char);
+    const active = loreCheckCache.entries.filter(e => !e.disable && !e.constant && e.content.trim()).slice(0, 60);
+    if (!active.length) { toastr.info('키워드로 켜지는 항목이 없어요. 상시 항목에는 키워드가 필요 없어요.'); return; }
+    const ref = String(cd.refText || '').trim();
+    const list = active.map((e, i) => `#${i} ${e.name}\nkeys: ${e.key.join(', ') || '(none)'}\n${truncate(e.content.replace(/\s+/g, ' '), 500)}`).join('\n\n');
+    running = true;
+    updateRunState();
+    try {
+        const system = [
+            'You find the other names people use for the subject of each SillyTavern lorebook entry, so the entry also fires when a chat uses one of them.',
+            'For every entry, list names for its subject that appear in the given text: nicknames, short names, family or given name alone, titles and ranks, honorific forms, other-language spellings (Korean, Japanese, English), and what other characters call them.',
+            'Copy each name exactly as written in the text. Only names that are in the given text; nothing from your own memory of the work.',
+            'Prefer the forms people type in a chat. Leave out the existing keys, single characters, common words, and the main character\'s or {{user}}\'s own name.',
+            '"idx" is the #number of the entry. At most 6 names per entry. Entries with nothing to add can be left out.',
+            NO_SHIP_RULE,
+            'JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
+            '{"entries": [{"idx": 0, "names": [{"name": "", "who": "<one Korean line: who uses this name, or what kind of name it is>"}]}]}',
+        ].join('\n');
+        const prompt = [
+            ref ? `[원작 자료 발췌]\n${truncate(ref, 9000)}` : '',
+            `[Lorebook entries: ${active.length}]\n${list}`,
+            'Now output the JSON.',
+        ].filter(Boolean).join('\n\n');
+        const r = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: 4000, label: '🧠 별명 찾는 중…' });
+        const pool = `${ref}\n${active.map(e => e.content).join('\n')}`.toLowerCase();
+        const own = [char.name, ctx().name1, ctx().name2].filter(Boolean).flatMap(n => [n, ...String(n).split(/\s+/)]).map(x => x.trim().toLowerCase());
+        const rows = [];
+        for (const x of arr(r?.entries)) {
+            const e = active[Number(x?.idx)];
+            if (!e || rows.some(y => y.e === e)) continue;
+            const have = new Set(e.key.concat(e.keysecondary).map(k => k.trim().toLowerCase()));
+            const add = [];
+            for (const n of arr(x?.names)) {
+                const name = String(n?.name || '').trim();
+                const low = name.toLowerCase();
+                if ([...name].length < 2 || name.length > 30 || have.has(low) || own.includes(low) || /\{\{/.test(name) || !pool.includes(low) || add.some(a => a.name.toLowerCase() === low)) continue;
+                add.push({ name, who: truncate(String(n?.who || ''), 80) });
+            }
+            if (add.length) rows.push({ e, add: add.slice(0, 6) });
+        }
+        loreCheckCache.alias = { time: Date.now(), ref: !!ref, rows: rows.map(({ e, add }) => ({ entry: { book: e.book, uid: e.uid, name: e.name }, keys: e.key.slice(0, 6), add })) };
+        renderLoreCheck();
+        setStatus(`✅ 별명 키워드 찾기 완료 — 항목 ${rows.length}개에 넣을 별명이 있어요`);
+        scrollPanelTo($id('lore_alias_view'));
+    } catch (e) {
+        console.error(LOG, e);
+        setStatus(`❌ 별명 키워드 찾기 실패: ${e.message}`);
+        btError(`별명 키워드 찾기 실패: ${e.message}`);
+    } finally {
+        running = false;
+        updateRunState();
+    }
+}
+
+function loreAliasHtml(al) {
+    if (!al) return '';
+    const rows = arr(al.rows);
+    return `<section class="bt-card">${cardHead('Nicknames', '별명으로 키워드 보강', `${al.ref ? '원작 자료와 로어북 내용' : '로어북 내용'}에 실제로 나오는 다른 이름만 골랐어요. 키워드 추가는 적용 기록에서 되돌릴 수 있어요.`)}
+        ${rows.length ? `<div class="bt-stack">${rows.map((x, i) => `
+          <article class="bt-issue bt-sev-line-low">
+            <div class="bt-fixwhat">${escapeHtml(x.entry.name)}</div>
+            ${x.keys.length ? `<p class="bt-note">지금 키워드: ${escapeHtml(x.keys.join(', '))}</p>` : ''}
+            <ul class="bt-list bt-examples">${x.add.map(a => `<li><b>${escapeHtml(a.name)}</b>${a.who ? ` <small class="bt-muted">${escapeHtml(a.who)}</small>` : ''}</li>`).join('')}</ul>
+            <div class="bt-actions bt-actions-end"><button type="button" class="bt-btn bt-btn-sm bt-lore-aliaskeys" data-i="${i}">${ico('key')}<span>키워드 ${x.add.length}개 추가</span></button></div>
+          </article>`).join('')}</div>`
+            : `<div class="bt-callout">${ico('circle-check')}<div class="bt-prose"><p>키워드에 빠진 별명을 찾지 못했어요.${al.ref ? '' : ' 원작 자료를 불러오면 더 많이 찾을 수 있어요.'}</p></div></div>`}
+      </section>`;
 }
 
 async function applyLoreKeys(entryRef, addKeys) {
@@ -10000,10 +10456,12 @@ function renderLoreCheck() {
                 <button type="button" class="bt-vset-btn" id="bt_lore_ai"><span class="bt-doc-ico">${ico('wand-magic-sparkles')}</span><span class="bt-vset-text"><b>로어북 내용 점검</b><small>모순·빠진 키워드·설명 나열·새로 있으면 좋은 항목</small></span>${ico('chevron-right')}</button>
                 <button type="button" class="bt-vset-btn" id="bt_lore_chat"><span class="bt-doc-ico">${ico('comments')}</span><span class="bt-vset-text"><b>로어북 기준으로 채팅 검사</b><small>지금 채팅의 봇 답장이 로어북 설정·지시를 따르고, 켜진 항목을 장면에 살리는지 봐요.</small></span>${ico('chevron-right')}</button>
                 <button type="button" class="bt-vset-btn" id="bt_lore_card"><span class="bt-doc-ico">${ico('id-card')}</span><span class="bt-vset-text"><b>로어북 지시에 맞게 카드 검사</b><small>로어북에 적힌 지시사항을 찾아서, 카드가 부딪히거나 못 받쳐주는 곳을 고쳐요.</small></span>${ico('chevron-right')}</button>
+                <button type="button" class="bt-vset-btn" id="bt_lore_alias"><span class="bt-doc-ico">${ico('tags')}</span><span class="bt-vset-text"><b>별명으로 키워드 보강</b><small>원작 자료에서 별명·호칭을 찾아 빠진 키워드를 알려줘요.</small></span></button>
             </div>
         </section>` : ''}
         <div id="bt_lore_chat_view" class="bt-result">${loreChatHtml(d.chatAi)}</div>
         <div id="bt_lore_card_view" class="bt-result">${loreCardHtml(d.cardAi)}</div>
+        <div id="bt_lore_alias_view" class="bt-result">${loreAliasHtml(d.alias)}</div>
         <div id="bt_lore_ai_view" class="bt-result">${ai ? `
             <section class="bt-card bt-hero">
                 ${ringHtml(Math.max(0, Math.min(100, Number(ai.score) || 0)))}
@@ -10038,7 +10496,14 @@ function renderLoreCheck() {
     });
     $id('lore_chat')?.addEventListener('click', runLoreChatCheck);
     $id('lore_card')?.addEventListener('click', runLoreCardCheck);
+    $id('lore_alias')?.addEventListener('click', runLoreAlias);
     bindLoreAiViews(d);
+    el.querySelectorAll('.bt-lore-aliaskeys').forEach(b => b.addEventListener('click', async () => {
+        const x = d.alias?.rows?.[Number(b.dataset.i)];
+        if (!x) return;
+        if (isReadonlyBook(x.entry.book)) { toastr.info('카드 내장 로어북은 가져와서 연결한 뒤에 고칠 수 있어요'); return; }
+        if (await applyLoreKeys(x.entry, x.add.map(a => a.name))) { b.classList.add('disabled'); b.querySelector('span').textContent = '추가됨'; }
+    }));
     el.querySelectorAll('.bt-lore-addkeys').forEach(b => b.addEventListener('click', async () => {
         const x = ai.issues[Number(b.dataset.i)];
         if (isReadonlyBook(x?.entry?.book)) { toastr.info('카드 내장 로어북은 가져와서 연결한 뒤에 고칠 수 있어요'); return; }
