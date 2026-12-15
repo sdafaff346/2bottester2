@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.8.1';
+const BT_VERSION = '4.8.2';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -1317,6 +1317,15 @@ function cardMainLanguage() {
     return n / total >= 0.6 ? name : '';
 }
 
+/** v4.8.2: card text says {{user}} and {{char}}, never the persona name the chat log shows (e.g. "[USER] 깡캐: …"). */
+function macroNameRule() {
+    const c = ctx();
+    const user = String(c.name1 || '').trim();
+    const char = String(c.name2 || '').trim();
+    const named = user && user !== char && !/^\{\{user\}\}$/i.test(user);
+    return `MACROS IN CARD TEXT: in ready-to-paste card/lorebook text, refer to the user ONLY as {{user}}${named ? ` — never by the persona name "${user}" that the chat log shows` : ''}, and to the character this card plays as {{char}} (in a multi-character card, other characters keep their own names). Keep existing macros exactly: {{char}}, {{user}}, <START>.`;
+}
+
 function pasteLangRule(cd, { keys = false } = {}) {
     const s = getSettings();
     const origin = sourceOrigin(cd);
@@ -1335,18 +1344,18 @@ function pasteLangRule(cd, { keys = false } = {}) {
         const lang = cardMainLanguage();
         return [
             `PASTE TEXT LANGUAGE: ready-to-paste card/lorebook text ("paste", "text", "content", "rewrite") is written in the SAME language and style as the card${lang ? ` (this card is written mainly in ${lang})` : ''}. When a paste goes into one specific field, match that field's language and formatting. Do not translate the card. Explanations stay in Korean.`,
-            '- Keep macros exactly: {{char}}, {{user}}, <START>.',
+            `- ${macroNameRule()}`,
             keyLine,
         ].filter(Boolean).join('\n');
     }
-    if (s.pasteLang === 'ko') return ['PASTE TEXT LANGUAGE: ready-to-paste card/lorebook text ("paste", "text", "content", "rewrite") is written in Korean. Explanations stay in Korean.', orig, keyLine].filter(Boolean).join('\n');
+    if (s.pasteLang === 'ko') return ['PASTE TEXT LANGUAGE: ready-to-paste card/lorebook text ("paste", "text", "content", "rewrite") is written in Korean. Explanations stay in Korean.', orig, `- ${macroNameRule()}`, keyLine].filter(Boolean).join('\n');
     return [
         'PASTE TEXT LANGUAGE — overrides any other instruction about the language of ready-to-paste text ("paste", "text", "content", "rewrite", new lore entries):',
         '- Write it in concise English to save tokens: compact descriptive or imperative sentences, no filler, no Korean grammar. Explanations, problems and reasons stay in Korean.',
         '- Proper nouns (people, nicknames, places, schools, teams, organizations, techniques, items, titles) are NOT translated or romanized into English: write them in Korean.',
         `- ${orig}`,
         `- ${lines}`,
-        '- Keep macros exactly: {{char}}, {{user}}, <START>.',
+        `- ${macroNameRule()}`,
         keyLine ? `- ${keyLine}` : '',
     ].filter(Boolean).join('\n');
 }
@@ -6998,7 +7007,7 @@ async function runBuild() {
             caehGuide(cd),
             botTypeGuide(cd),
             NO_SHIP_RULE,
-            `LANGUAGE: write the description in ${outLang}. ${nounRule}${s.pasteKeepLines !== false ? ' Example phrases inside quotes stay in the language the character speaks in the chat, so the voice and dialect survive.' : ''} Keep macros exactly: {{char}}, {{user}}.`,
+            `LANGUAGE: write the description in ${outLang}. ${nounRule}${s.pasteKeepLines !== false ? ' Example phrases inside quotes stay in the language the character speaks in the chat, so the voice and dialect survive.' : ''} ${macroNameRule()}`,
             `LENGTH: ${lenRule}`,
             'Output format (no markdown fences, Korean in the notes):',
             '<format>', '- 3-6 lines: which format elements you copied from the reference (in Korean)', '</format>',
@@ -7293,6 +7302,7 @@ async function mergeSuggestion(key, current, suggestion, reason) {
         '- Put the improvement where it belongs: inside the paragraph, section or list about that topic. Add it at the end only when no fitting place exists.',
         '- If the current text already says something that contradicts the improvement, REPLACE that sentence instead of keeping both. If it already says the same thing, merge them into one sentence.',
         '- Everything else stays exactly as written: wording, order, line breaks, headings, formatting, macros ({{char}}, {{user}}, <START>), quoted dialogue.',
+        `- ${macroNameRule()} This also applies to the improvement you work in.`,
         '- Use the same language, tone and format as the current field. Do not translate anything. Do not add rule lists, emphasis words (MUST, NEVER, 반드시, 절대, !!) or meta comments.',
         '- Add as few words as possible. Prefer showing behavior on the page over stating facts.',
         '- If the improvement would make the character blander, nicer or more generic, apply only its useful core.',
@@ -7382,6 +7392,22 @@ function critRunDiff(aEval, bEvals, cd) {
 }
 
 /** Opens an editable preview; the user confirms before anything is written. */
+/**
+ * v4.8.2: a suggestion that still names the user's persona (e.g. "깡캐") goes into the card as {{user}}.
+ * Skipped for 1-letter names, names that are part of the character's name, and names the card itself already uses.
+ */
+function userNameToMacro(text, char) {
+    const name = String(ctx().name1 || '').trim();
+    const out = { text: String(text ?? ''), name, n: 0 };
+    if (name.length < 2 || /\{\{/.test(name)) return out;
+    const charName = String(char?.name || ctx().name2 || '');
+    const card = [char?.description, char?.personality, char?.scenario, char?.first_mes, char?.mes_example].join('\n');
+    if (charName.includes(name) || card.includes(name)) return out;
+    const re = new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9])`, 'gu');
+    out.text = out.text.replace(re, () => { out.n++; return '{{user}}'; });
+    return out;
+}
+
 async function openApplyDialog({ field, text, reason = '' }) {
     const char = getCurrentCharacter();
     if (!char) { btError('캐릭터 채팅을 먼저 열어주세요'); return; }
@@ -7390,6 +7416,8 @@ async function openApplyDialog({ field, text, reason = '' }) {
     if (!c.callGenericPopup) { copyText(text); return; }
     if (verifying || running) { toastr.warning('지금은 테스트·검증이 진행 중이에요. 끝난 뒤 적용해 주세요.'); return; }
     const s = getSettings();
+    const swapped = userNameToMacro(text, char);
+    text = swapped.text;
 
     // one change at a time
     const cd0 = await loadCharData(char);
@@ -7409,6 +7437,7 @@ async function openApplyDialog({ field, text, reason = '' }) {
     wrap.innerHTML = `
         <h3>카드에 적용하기</h3>
         ${reason ? `<p class="bt-apply-reason">${escapeHtml(reason)}</p>` : ''}
+        ${swapped.n ? `<p class="bt-apply-note">제안에 있던 유저 이름 “${escapeHtml(swapped.name)}”을(를) {{user}}로 바꿔 넣었어요.</p>` : ''}
         <details class="bt-disclosure bt-disclosure-sm"><summary><span>제안 원문</span>${ico('chevron-down')}</summary><pre class="bt-paste">${escapeHtml(text)}</pre></details>
         <label>적용할 곳
             <select class="bt-apply-field">${Object.entries(APPLY_FIELDS).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}</select>
