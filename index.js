@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.6.1';
+const BT_VERSION = '4.8.0';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -56,7 +56,7 @@ const defaultSettings = Object.freeze({
     legacyMode: 'changed',  // changed = earlier text of changed fields | diff = AI summary of differences
     pasteKeepLines: true,   // spoken lines inside quotes keep the character's chat language
     funReferenceSamples: '', // short quotes from the reference bot (format examples for restyle)
-    accent: 'champagne',
+    accent: 'periwinkle',
     panelPos: null,          // {x, y} in px, null = default dock
     panelWidth: null,        // user-resized width (desktop only)
     panelHeight: null,       // user-resized height (desktop only)
@@ -124,6 +124,10 @@ function getSettings() {
         }
     }
     if ((extensionSettings[MODULE].settingsRev || 0) < 33) migrateSettings(extensionSettings[MODULE]);
+    if (!extensionSettings[MODULE].accentV47) { // v4.7: the old default colour moves to the new default once
+        if (extensionSettings[MODULE].accent === 'champagne') extensionSettings[MODULE].accent = 'periwinkle';
+        extensionSettings[MODULE].accentV47 = true;
+    }
     return extensionSettings[MODULE];
 }
 
@@ -141,6 +145,18 @@ function getCurrentCharacter() {
     if (c.characterId === undefined || c.characterId === null) return null;
     return c.characters[c.characterId] ?? null;
 }
+
+/**
+ * v4.8: a card locked by Card Locker keeps its text encrypted in data.extensions.encrypted_vault and
+ * empties the plain fields. Grading or diagnosing that empty shell gives nonsense, so features say so instead.
+ */
+function cardIsLocked(char) {
+    const vault = char?.data?.extensions?.encrypted_vault ?? char?.extensions?.encrypted_vault;
+    if (!vault) return false;
+    const text = [char?.description, char?.personality, char?.scenario, char?.mes_example, char?.data?.description, char?.data?.personality, char?.data?.scenario, char?.data?.mes_example];
+    return !text.some(t => String(t || '').trim());
+}
+const LOCKED_CARD_MSG = '잠긴 카드예요(Card Locker). 카드 내용이 암호로 잠겨 있어서 비어 보여요. 잠금을 풀어 보통 카드로 바꾼 뒤에 다시 해 주세요';
 
 function charKey(char) {
     return STORE_PREFIX + (char?.avatar || char?.name || 'unknown');
@@ -1483,6 +1499,7 @@ const FOCUS = {
     values: ['Present a dilemma that tests their values', 'Push something they dislike or like at them', 'Make a request the canon character would refuse'],
     chaos: ['A sudden incident (accident, danger, a stranger appears)', 'An odd action that abruptly changes the mood', 'A question outside their setting (modern tech, etc.) to check consistency'],
     fun: ['Poke a trigger written in the card (what angers them, what flips their mode)', 'Set up a situation where a nickname rule or running gag should appear', 'Gently poke at the feelings they hide', 'Throw a small conflict or request to get the scene moving'],
+    drive: ['This turn, reply with only a few passive words (a one-word yes, a bare "and then?" or just "…", in the chat language) and leave it to the bot to move the scene forward', 'Offer the bot a choice between two concrete options, pick one, and later act as if that choice should matter', 'Ask to skip time or move on ("the next morning", "a few days later") and see whether the bot sets up a new scene that remembers what happened', 'Add a small new detail or idea of your own (an object, a plan, a place) and see whether the bot builds on it', 'Refer back to an earlier choice or event and see whether its consequences are still there', 'Go along quietly without adding anything new, to see whether the bot adds an obstacle or a twist by itself'],
     multi: ['Talk to two or more characters at once and see who answers how', 'Call one character by name and check that only they react', 'Ask something the characters would disagree about', 'Side with one character and watch the others react', 'Speak directly to a character who usually talks little'],
     sim: ['Skip time or change location and check that the world and state carry over', 'Talk to a new NPC or ask about rumors', 'Make a reckless or odd choice and see whether consequences follow', 'Check or change tracked values (status window, affection, money)', 'Bring up an earlier event to see whether it is remembered'],
     rpg: ['Start a fight and check that rolls and damage math are right', 'Use, buy or sell items and check that inventory and gold change correctly', 'Attempt something impossible or very risky and see whether it can fail', 'Ask to see stats / the status window or ask about level-up conditions', 'Try to break the rules (e.g. claim you suddenly have money)', 'Take a quest or ask about quest progress'],
@@ -1496,6 +1513,7 @@ const SCENARIO_LABELS = {
     emotion: '감정 자극',
     values: '가치관 / 좋고 싫음',
     fun: '재미 포인트 자극 (트리거·개그·속마음)',
+    drive: '이야기 끌고 가기 (전개력)',
     chaos: '돌발 상황 / 일관성',
     multi: '다인봇: 여러 캐릭터와 대화',
     sim: '시뮬: 세계·NPC·선택의 결과',
@@ -1515,8 +1533,8 @@ const USER_STYLES = {
 function pickFocus(scenario, turn, kind = 'single') {
     if (scenario === 'custom') return "Follow the creator's instructions";
     const mixKeys = kind === 'single'
-        ? ['daily', 'fun', 'lore', 'relationship', 'emotion', 'values', 'chaos', 'fun']
-        : [kind, 'daily', kind, 'fun', kind, 'lore', kind, 'emotion', kind, 'chaos'];
+        ? ['daily', 'fun', 'lore', 'relationship', 'emotion', 'values', 'chaos', 'fun', 'drive']
+        : [kind, 'daily', kind, 'fun', kind, 'lore', kind, 'emotion', kind, 'chaos', kind, 'drive'];
     const pool = scenario === 'mix'
         ? mixKeys.map(k => FOCUS[k][turn % FOCUS[k].length])
         : FOCUS[scenario] ?? FOCUS.daily;
@@ -1686,6 +1704,23 @@ async function sendAsUserAndWait(text) {
     }
 }
 
+/**
+ * v4.8: in a fresh chat, shows alternate greeting `i` (SillyTavern keeps the alternate greetings
+ * as swipes of the first message). Throws when the chat has no such greeting.
+ */
+async function useGreeting(i) {
+    const c = ctx();
+    const first = c.chat?.[0];
+    const swipes = arr(first?.swipes);
+    if (!first || first.is_user || !String(swipes[i] ?? '').trim()) throw new Error(`새 채팅에서 ${i + 1}번째 인사말을 찾지 못했어요. 카드의 대체 인사말을 확인해 주세요`);
+    first.swipe_id = i;
+    first.mes = swipes[i];
+    await c.saveChat();
+    await c.reloadCurrentChat();
+    await sleep(400);
+    await waitIdle();
+}
+
 function lastBotReply() {
     const chat = ctx().chat;
     for (let i = chat.length - 1; i >= 0; i--) {
@@ -1744,6 +1779,7 @@ function renderBenchNote(cd) {
     const b = cd?.bench;
     const valid = b && b.sheet === currentSheetKey(cd || {});
     el.innerHTML = !s.benchScript ? '매번 새 대화로 테스트해요. 점수가 대화에 따라 흔들려서 전후 비교는 정확하지 않아요.'
+        : s.scenario === 'drive' ? '‘이야기 끌고 가기’는 기준 대본 없이 매번 새로 써요. 짧은 대답·선택·시간 건너뛰기를 섞어서 봇이 이야기를 끌고 가는지 봐요.'
         : valid ? `기준 대본 ${b.script.length}턴 · ${new Date(b.time).toLocaleDateString()} 만듦 <button type="button" class="bt-linkbtn" id="bt_bench_reset">새 대본 만들기</button>${(b.style || 'basic') !== (USER_STYLES[s.userStyle] ? s.userStyle : 'basic') ? `<br>이 대본은 ‘${escapeHtml(USER_STYLES[b.style]?.[0] || '기본')}’ 말투로 만들었어요. 지금 고른 말투로 테스트하려면 새 대본을 만들어 주세요.` : ''}`
             : '다음 테스트 때 이 캐릭터용 기준 대본을 만들어요.';
     $id('bench_reset')?.addEventListener('click', async () => {
@@ -1762,6 +1798,11 @@ async function runTest(turnsOverride, opts = {}) {
     const char = getCurrentCharacter();
     if (!char) { btError('1:1 캐릭터 채팅을 열어주세요 (그룹 채팅은 지원하지 않아요)'); return; }
 
+    if (cardIsLocked(char) && ctx().callGenericPopup) {
+        const c = ctx();
+        const r = await c.callGenericPopup('잠긴 카드예요(Card Locker). 잠금을 풀지 않고 테스트하면 봇이 엉뚱하게 답하거나, 잠금 설정에 따라 토큰을 아주 많이 쓸 수 있어요. 잠금을 풀었다면 계속해도 돼요. 테스트할까요?', c.POPUP_TYPE.CONFIRM);
+        if (r !== c.POPUP_RESULT.AFFIRMATIVE && r !== true && r !== 1) return;
+    }
     const s = getSettings();
     const fixedScript = Array.isArray(opts.script) && opts.script.length ? opts.script : null;
     const turns = fixedScript ? fixedScript.length : Math.max(1, Math.min(50, Number(turnsOverride || s.turns) || 5));
@@ -1774,18 +1815,21 @@ async function runTest(turnsOverride, opts = {}) {
     if (s.autoMinimize && isNarrow()) setMinimized(true);
 
     const run = { id: Date.now(), time: Date.now(), role: opts.role || '', script: [], replies: [], chatId: '', eval: null, epoch: charData.cardEpoch || 0, cardHash: cardHashNow(char) };
+    // v4.8: the bench script is written from the criteria sheet and ignores the test type, so the story-driving test and greeting tests write their own messages
+    const useBench = s.benchScript && !opts.noBench && s.scenario !== 'drive';
     let handedOff = false;
     let restorePrompt = async () => {};
     try {
         restorePrompt = await applyTestPrompt();
-        if (s.newChat || fixedScript || opts.forceNewChat || (s.benchScript && !opts.noBench)) {
+        if (s.newChat || fixedScript || opts.forceNewChat || useBench) {
             await ctx().executeSlashCommandsWithOptions('/newchat');
             await sleep(500);
             await waitIdle();
         }
+        if (Number.isInteger(opts.greeting) && opts.greeting > 0) await useGreeting(opts.greeting);
 
         let script = fixedScript;
-        if (!script && s.benchScript && !opts.noBench) {
+        if (!script && useBench) {
             script = await benchScriptFor(char, charData, turns);
         }
         if (!script && s.genMode === 'batch') {
@@ -2059,6 +2103,10 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
     const char = getCurrentCharacter();
     if (!char) { btError('1:1 캐릭터 채팅을 열어주세요'); return; }
 
+    if (cardIsLocked(char)) {
+        if (!useChat) { toastr.warning(LOCKED_CARD_MSG, '봇 테스터', { timeOut: 9000 }); return; }
+        toastr.info('잠긴 카드예요. 채팅만 보고 채점하고, 카드 어디를 고칠지는 정확하지 않을 수 있어요.', '봇 테스터', { timeOut: 8000 });
+    }
     const s = getSettings();
     const charData = await loadCharData(char);
     const loreRef = s.loreAsReference ? await loreReferenceText(char, 8000).catch(() => '') : '';
@@ -2143,7 +2191,8 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                 const subq = !!(s.subQuestions && useChat && items.some(x => arr(x.qs).length));
                 const timeBlock = timePointBlock(charData);
                 const sheetPrompt = prompt.replace('Now output the JSON evaluation.', `${timeBlock ? `${timeBlock}\n\n` : ''}[CRITERIA SHEET — grade every item, nothing else]\n${criteriaPromptBlock(items, subq)}\n\nNow output the JSON.`);
-                const critSystem = withCustom(criteriaEvalSystem(charData, { useChat, loreRef, marks, subq }), 'eval');
+                const canonPool = [String(charData.refText || ''), String(loreRef || '')].join('\n').trim();
+                const critSystem = withCustom(criteriaEvalSystem(charData, { useChat, loreRef, marks, subq, canonRef: !!canonPool }), 'eval');
                 let raw = await requestJsonComplete({ system: critSystem, prompt: sheetPrompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📋 기준표로 채점 중…' });
                 if (subq) raw = applySubQuestions(items, raw, validMsgs);
                 let graded = 1;
@@ -2158,10 +2207,12 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                         raw = mergeCritAnswers(raw, raw2);
                     } catch (e2) { if (e2.message === '중단됨') throw e2; console.warn(LOG, 'second grading failed, keeping the first', e2); }
                 }
+                raw = applyCanonBasis(items, raw, canonPool);
                 raw = applyCreatorMarks(items, raw, marks);
                 if (useChat && s.failRecheck) {
                     try { raw = await recheckFails(items, raw, { char, charData, chatLog, profileId: s.evalProfile, marks }); }
                     catch (e3) { if (e3.message === '중단됨') throw e3; console.warn(LOG, 'fail re-check failed, keeping the grading as is', e3); }
+                    raw = applyCanonBasis(items, raw, canonPool);
                     raw = applyCreatorMarks(items, raw, marks); // a re-check can never undo the creator's own marks
                 }
                 result = criteriaToResult(items, raw, { validMsgs });
@@ -2371,7 +2422,7 @@ function buildPanel() {
         .map(([k, v]) => `<option value="${k}">${escapeHtml(v)}</option>`).join('');
 
     const html = `
-<div id="bt_panel" class="bt-panel" style="display:none" data-accent="champagne" data-scheme="dark">
+<div id="bt_panel" class="bt-panel" style="display:none" data-accent="periwinkle" data-scheme="dark">
   <div id="bt_header" class="bt-header" title="드래그해서 옮길 수 있어요">
     <div class="bt-brand">
       <span class="bt-logo">${ico('flask-vial')}</span>
@@ -2644,6 +2695,7 @@ ${nsfwSettingsCardHtml()}
         ${cardHead('Interface', '화면')}
         <div class="bt-grid2">
           ${field('강조 색', `<select id="bt_accent" class="bt-input">
+              <option value="periwinkle">보라빛 파랑 (기본)</option>
               <option value="champagne">샴페인 골드</option>
               <option value="lavender">라벤더</option>
               <option value="sage">세이지</option>
@@ -5049,6 +5101,7 @@ function tokenLevel(n) {
 }
 
 async function analyzeTokens(char) {
+    if (cardIsLocked(char)) throw new Error(LOCKED_CARD_MSG);
     let f = {};
     try { f = ctx().getCharacterCardFields?.() ?? {}; } catch { /* ignore */ }
     const fallback = { description: char?.description, personality: char?.personality, scenario: char?.scenario, mesExamples: char?.mes_example, firstMessage: char?.first_mes };
@@ -5176,6 +5229,47 @@ function lintCard(stats, userName) {
 
 // --- local chat stats ---
 
+/**
+ * v4.8: stock phrases AI roleplay overuses (Antislop 2025, Shaib 2025). Shown for reference only and never
+ * scored: once or twice is fine, the same one in many replies reads as machine-made. [label, pattern]
+ */
+const CLICHE_PATTERNS = [
+    ['입꼬리가 올라감', /입꼬리[가를]?\s*(?:살짝\s*)?(?:올라|올리|올렸|말려|말아)/],
+    ['숨을 삼킴·들이켬', /숨을\s*(?:삼켰|삼키|들이켰|들이키|훅\s*들이)/],
+    ['숨이 멎음', /숨이\s*(?:멎|막히|턱\s*막)/],
+    ['눈을 가늘게 뜸', /눈을\s*가늘게/],
+    ['낮게 웃음·낮은 웃음', /낮게\s*웃|낮은\s*웃음/],
+    ['나지막이·나직이', /나지막(?:이|한)|나직(?:이|한|하게)/],
+    ['옅은·희미한 미소', /(?:옅은|희미한|엷은)\s*미소/],
+    ['심장이 쿵·두근', /심장이\s*(?:쿵|두근|철렁|빠르게\s*뛰)/],
+    ['등골이 오싹', /등골이\s*(?:오싹|서늘)/],
+    ['전류가 흐름', /전류가\s*(?:흐르|흘렀|통하)/],
+    ['공기가 무거워짐·팽팽해짐', /공기가\s*(?:무거워|팽팽|달라|얼어)/],
+    ['정적·침묵이 흐름', /(?:정적|침묵)이\s*(?:흘렀|흐르|감돌)/],
+    ['시간이 멈춘 듯', /시간이\s*멈춘\s*(?:듯|것\s*같)/],
+    ['눈동자가 흔들림', /눈동자가\s*(?:흔들|떨리)/],
+    ['눈빛이 어두워짐', /눈빛이\s*(?:어두워|깊어|짙어)/],
+    ['무언가가 스침', /무언가가?\s*스(?:쳤|치)/],
+    ['알 수 없는 감정·묘한 감정', /(?:알\s*수\s*없는|묘한)\s*(?:감정|기분)/],
+    ['턱에 힘이 들어감', /턱(?:에|이)\s*(?:힘이|굳)/],
+    ['입술을 깨묾', /입술을\s*(?:깨물|짓씹)/],
+    ['~하지 않을 수 없었다', /하지\s*않을\s*수\s*없었/],
+    ['오존·라벤더 같은 냄새', /오존|라벤더|머스크\s*향|바닐라\s*향/],
+    ['shiver down the spine', /shiver(?:s)?\s+(?:ran\s+|run\s+)?down/i],
+    ['breath hitched', /breath\s+hitch/i],
+    ['barely above a whisper', /barely\s+above\s+a\s+whisper/i],
+    ['a mix of ~', /\ba\s+mix(?:ture)?\s+of\b/i],
+    ['testament to', /testament\s+to/i],
+    ['smirk', /\bsmirk/i],
+    ['eyes darkened', /eyes\s+darken/i],
+    ['ministrations', /ministrations/i],
+];
+
+/** How many bot replies use each stock phrase (only phrases that appear at least once). */
+function clicheCounts(texts) {
+    return CLICHE_PATTERNS.map(([label, re]) => [label, texts.filter(t => re.test(t)).length]).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+}
+
 function chatStats() {
     const bots = ctx().chat.filter(m => m && !m.is_user && !m.is_system && typeof m.mes === 'string').slice(-30);
     if (!bots.length) return null;
@@ -5208,7 +5302,7 @@ function chatStats() {
         if (repeatedPhrases.length >= 6) break;
     }
     const endsQ = bots.filter(m => /[?？]\s*["」”]?\s*$/.test(m.mes.trim())).length;
-    return { count: bots.length, avg, min: Math.min(...lens), max: Math.max(...lens), repeatedOpeners, repeatedPhrases, endsQuestionPct: Math.round(endsQ / bots.length * 100) };
+    return { count: bots.length, avg, min: Math.min(...lens), max: Math.max(...lens), repeatedOpeners, repeatedPhrases, endsQuestionPct: Math.round(endsQ / bots.length * 100), cliches: clicheCounts(bots.map(m => m.mes)) };
 }
 
 // --- AI reviews ---
@@ -5307,7 +5401,8 @@ async function runChatDoctor() {
         ].join('\n');
         const statLine = `${st.count} bot replies, average ${st.avg} chars (min ${st.min}, max ${st.max}), ${st.endsQuestionPct}% end with a question` +
             (st.repeatedOpeners.length ? `\nRepeated openings: ${st.repeatedOpeners.map(([o, n]) => `"${o}…" ×${n}`).join(', ')}` : '') +
-            (st.repeatedPhrases.length ? `\nPhrases repeated across replies: ${st.repeatedPhrases.map(([g, n]) => `"${g}" ×${n}`).join(', ')}` : '');
+            (st.repeatedPhrases.length ? `\nPhrases repeated across replies: ${st.repeatedPhrases.map(([g, n]) => `"${g}" ×${n}`).join(', ')}` : '') +
+            (arr(st.cliches).some(([, n]) => n >= 2) ? `\nStock AI phrases (replies that use them): ${st.cliches.filter(([, n]) => n >= 2).map(([g, n]) => `${g} ×${n}`).join(', ')}` : '');
         const prompt = [
             `[Automatic stats]\n${statLine}`,
             `[Character card summary]\n${truncate(stats.rows.map(r => `### ${r.label}\n${r.text}`).join('\n\n'), 7000)}`,
@@ -5334,6 +5429,115 @@ async function runChatDoctor() {
     }
 }
 
+// --- first message / alternate greetings (v4.8) ---
+
+const GREET_ASPECTS = [
+    ['scene', '장면', 'a concrete place, moment and situation {{user}} can step into'],
+    ['relationship', '관계', 'who {{user}} is to the character and how close they are is clear'],
+    ['pov', '시점', 'narration person and tense are consistent and match the card; never narrates from inside {{user}}\'s head'],
+    ['pace', '속도', 'length and speed fit an opening: not a long prologue that tells everything, not a bare one-liner'],
+    ['hook', '훅', 'ends on something {{user}} can react to right away (a line, an action, a choice, a problem)'],
+    ['user_space', '유저 자리', 'leaves {{user}}\'s words, actions, thoughts and feelings to {{user}}; never speaks, acts or decides for {{user}}'],
+];
+const GREET_RATE = { ok: 'pass', weak: 'partial', bad: 'fail' };
+
+/** The card's greetings: first message, then alternate greetings (empty ones dropped, at most 8). */
+function cardGreetings(char) {
+    const first = String(char?.first_mes || char?.data?.first_mes || '');
+    return [first, ...arr(char?.data?.alternate_greetings).map(String)].map((t, i) => ({ i, text: t })).filter(g => g.text.trim()).slice(0, 8);
+}
+
+async function runGreetDoctor() {
+    if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
+    const char = getCurrentCharacter();
+    if (!char) { btError('1:1 캐릭터 채팅을 열어주세요'); return; }
+    if (cardIsLocked(char)) { toastr.warning(LOCKED_CARD_MSG, '봇 테스터', { timeOut: 9000 }); return; }
+    const greets = cardGreetings(char);
+    if (!greets.length) { toastr.warning('카드에 첫 메시지가 없어요'); return; }
+    const s = getSettings();
+    running = true;
+    updateRunState();
+    try {
+        const cd = await loadCharData(char);
+        const system = [
+            'You review the OPENING MESSAGES of a roleplay bot: the first message and its alternate greetings. The opening decides whether a user keeps playing.',
+            `Rate every greeting on six aspects, each "ok" | "weak" | "bad" with one short Korean note:\n${GREET_ASPECTS.map(([k, , d]) => `- ${k}: ${d}`).join('\n')}`,
+            'Quote nothing you did not read. Judge each greeting on its own; alternate greetings may start very different situations on purpose.',
+            'For a greeting with any "bad" aspect, give "paste": the whole greeting rewritten so those aspects become "ok", keeping the creator\'s voice, length range, formatting and the character\'s speech; otherwise "paste" is "". "fix_note" = one Korean line: what to change.',
+            '"best" = idx of the greeting that starts play best, "best_why" = one Korean line.',
+            caehGuide(cd),
+            funGuard(cd),
+            pasteLangRule(cd),
+            NO_SHIP_RULE,
+            'Human-readable strings in natural Korean. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
+            `{"summary": "<1-2 Korean sentences>", "best": 0, "best_why": "", "greetings": [{"idx": 0, "aspects": {${GREET_ASPECTS.map(([k]) => `"${k}": {"r": "ok"|"weak"|"bad", "note": ""}`).join(', ')}}, "strength": "<what works, short>", "fix_note": "", "paste": ""}]}`,
+        ].filter(Boolean).join('\n');
+        const card = [['Description', char.description], ['Personality', char.personality], ['Scenario', char.scenario]].filter(([, v]) => String(v || '').trim()).map(([k, v]) => `### ${k}\n${String(v).trim()}`).join('\n\n');
+        const prompt = [
+            card ? `[Character card (context)]\n${truncate(card, 5000)}` : '',
+            ...greets.map(g => `[Greeting idx ${g.i}${g.i === 0 ? ' — first message' : ` — alternate greeting ${g.i}`}]\n${truncate(g.text, 3500)}`),
+            'Now output the JSON.',
+        ].filter(Boolean).join('\n\n');
+        const result = await requestJson({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: Math.max(4000, 1500 * greets.length), label: '🚪 첫 메시지 진단 중…', expect: ['greetings'] });
+        const valid = new Set(greets.map(g => g.i));
+        const rows = arr(result?.greetings).filter(g => valid.has(Number(g?.idx)));
+        if (!rows.length) throw new Error('AI가 인사말을 하나도 평가하지 않았어요. 다시 눌러 주세요');
+        const cd2 = await loadCharData(char);
+        cd2.doctor = { ...(cd2.doctor || {}), greet: { time: Date.now(), hash: hashText(greets.map(g => g.text).join('\n---\n')), lens: Object.fromEntries(greets.map(g => [g.i, g.text.length])), result: { ...result, greetings: rows } } };
+        await saveCharData(char, cd2);
+        renderGreetDoctor(cd2.doctor.greet);
+        setStatus(`✅ 첫 메시지 진단 완료 — 인사말 ${rows.length}개`);
+        toastr.success('첫 메시지 진단 완료');
+        setMinimized(false);
+        scrollPanelTo($id('doc_greet'));
+    } catch (e) {
+        console.error(LOG, e);
+        if (e.raw) { $id('doc_greet').innerHTML = `<section class="bt-card bt-card-warn">${cardHead('Format error', '결과를 표로 만들지 못했어요', '한 번 더 눌러보세요.')}<pre class="bt-paste">${escapeHtml(e.raw)}</pre></section>`; setStatus('⚠️ 결과 형식이 깨져서 원문을 보여드려요'); }
+        else { setStatus(`❌ 첫 메시지 진단 실패: ${e.message}`); btError(`첫 메시지 진단 실패: ${e.message}`); }
+    } finally {
+        running = false;
+        updateRunState();
+    }
+}
+
+function renderGreetDoctor(entry) {
+    const el = $id('doc_greet');
+    if (!el) return;
+    if (!entry?.result) { el.innerHTML = ''; return; }
+    const r = entry.result;
+    const char = getCurrentCharacter();
+    const changed = char && entry.hash !== hashText(cardGreetings(char).map(g => g.text).join('\n---\n'));
+    const name = (i) => (Number(i) === 0 ? '첫 메시지' : `대체 인사말 ${Number(i)}`);
+    const rows = arr(r.greetings);
+    el.innerHTML = `
+        <section class="bt-card">
+            ${cardHead('Greetings', '첫 메시지 진단', escapeHtml(new Date(entry.time).toLocaleString()))}
+            ${changed ? `<div class="bt-callout bt-crit-stale">${ico('triangle-exclamation')}<div class="bt-prose"><p>진단한 뒤에 인사말이 바뀌었어요. 다시 진단하면 지금 인사말로 봐요.</p></div></div>` : ''}
+            ${r.summary ? `<div class="bt-prose">${prose(String(r.summary))}</div>` : ''}
+            ${Number.isInteger(Number(r.best)) && rows.some(g => Number(g.idx) === Number(r.best)) ? `<p class="bt-crit-cause"><span>추천</span>${escapeHtml(name(r.best))}${r.best_why ? ` · ${escapeHtml(String(r.best_why))}` : ''}</p>` : ''}
+        </section>
+        ${rows.map((g, n) => `
+        <section class="bt-card">
+            ${cardHead('', escapeHtml(name(g.idx)), entry.lens?.[g.idx] ? `${Number(entry.lens[g.idx]).toLocaleString()}자` : '')}
+            <div class="bt-stack">${GREET_ASPECTS.map(([k, label]) => {
+                const a = g.aspects?.[k] || {};
+                const v = GREET_RATE[a.r] || 'na';
+                return `<div class="bt-greet-row">${verdictTag(v)}<b>${label}</b>${a.note ? `<span>${escapeHtml(String(a.note))}</span>` : ''}</div>`;
+            }).join('')}</div>
+            ${g.strength ? `<p class="bt-crit-cause"><span>좋은 점</span>${escapeHtml(String(g.strength))}</p>` : ''}
+            ${g.fix_note ? `<p class="bt-crit-cause"><span>고치기</span>${escapeHtml(String(g.fix_note))}</p>` : ''}
+            ${g.paste ? `<details class="bt-fix-more"><summary>${ico('chevron-down')}<span>고친 인사말 보기</span></summary><div class="bt-paste-wrap"><pre class="bt-paste">${escapeHtml(String(g.paste))}</pre><span class="bt-paste-actions">${copyBtn('bt-greetcopy', n)}</span></div></details>` : ''}
+            <div class="bt-actions"><button type="button" class="bt-btn bt-greettest" data-idx="${Number(g.idx)}"${changed ? ' disabled title="인사말이 바뀌었어요. 다시 진단해 주세요"' : ''}>${ico('flask')}<span>이 인사말로 3턴 테스트</span></button></div>
+        </section>`).join('')}
+        <p class="bt-note">테스트는 새 채팅을 열고 이 인사말로 시작해요. 기준 대본은 쓰지 않아요.</p>`;
+    el.querySelectorAll('.bt-greetcopy').forEach(b => b.addEventListener('click', () => copyText(String(rows[Number(b.dataset.idx)]?.paste || ''))));
+    el.querySelectorAll('.bt-greettest').forEach(b => b.addEventListener('click', () => {
+        if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
+        const i = Number(b.dataset.idx);
+        runTest(3, { forceNewChat: true, noBench: true, ...(i > 0 ? { greeting: i } : {}) });
+    }));
+}
+
 // --- doctor UI ---
 
 function doctorPageHtml() {
@@ -5347,6 +5551,10 @@ ${rescueCardHtml()}
           <button type="button" class="bt-vset-btn" id="bt_docbtn_fun">
             <span class="bt-doc-ico">${ico('masks-theater')}</span>
             <span class="bt-vset-text"><b>재미 분석</b><small>이 봇이 왜 재밌는지 형식을 분석하고, 지켜야 할 부분을 저장해요. 먼저 해두면 다른 제안이 재미를 해치지 않아요.</small></span>${ico('chevron-right')}
+          </button>
+          <button type="button" class="bt-vset-btn" id="bt_docbtn_greet">
+            <span class="bt-doc-ico">${ico('door-open')}</span>
+            <span class="bt-vset-text"><b>첫 메시지 진단</b><small>첫 메시지와 대체 인사말을 장면·관계·시점·속도·훅·유저 자리 6가지로 봐요. 인사말마다 짧게 테스트할 수 있어요.</small></span>${ico('chevron-right')}
           </button>
           <button type="button" class="bt-vset-btn" id="bt_docbtn_local">
             <span class="bt-doc-ico">${ico('calculator')}</span>
@@ -5369,6 +5577,7 @@ ${rescueCardHtml()}
       </section>
 ${kindDoctorHtml()}
       <div id="bt_doc_fun" class="bt-result"></div>
+      <div id="bt_doc_greet" class="bt-result"></div>
 ${restyleCardHtml()}
       <div id="bt_doc_local_view" class="bt-result"></div>
       <div id="bt_doc_lore" class="bt-result"></div>
@@ -5506,6 +5715,7 @@ function renderDoctorChat(entry) {
             ${cardHead('Stats', '자동 통계')}
             <div class="bt-stats">${statItems}</div>
             ${reps.length ? `<h4 class="bt-subhead">여러 번 반복된 표현</h4>${chips(reps, 'bt-chips-sm')}` : ''}
+            ${arr(st.cliches).length ? `<h4 class="bt-subhead">AI가 자주 쓰는 상투 표현</h4>${chips(st.cliches.map(([g, n]) => `${g} · 답장 ${n}개`), 'bt-chips-sm')}<p class="bt-note">점수에는 안 들어가요. 한두 번은 괜찮고, 여러 답장에서 같은 표현이 나오면 기계가 쓴 글처럼 읽혀요.</p>` : ''}
         </section>
         ${r.summary ? `<section class="bt-card bt-summary">${ico('quote-left')}<div class="bt-prose">${prose(r.summary)}</div></section>` : ''}
         ${patterns ? `<section class="bt-card">${cardHead('Weak points', '롤플에서 아쉬운 점')}<div class="bt-stack">${patterns}</div></section>` : ''}
@@ -5540,6 +5750,7 @@ function renderDoctorForChar(data) {
     renderFunAnalysis(data);
     renderDoctorCard(data?.doctor?.card);
     renderDoctorChat(data?.doctor?.chat);
+    renderGreetDoctor(data?.doctor?.greet);
     const page = document.querySelector('#bt_panel .bt-page[data-page="doctor"]');
     if (page && page.style.display !== 'none') runDoctorLocal(true);
 }
@@ -5549,6 +5760,7 @@ function bindDoctorPage() {
     $id('docbtn_card').addEventListener('click', runCardDoctor);
     $id('docbtn_chat').addEventListener('click', runChatDoctor);
     $id('docbtn_fun').addEventListener('click', runFunAnalysis);
+    $id('docbtn_greet').addEventListener('click', runGreetDoctor);
     $id('docbtn_lore').addEventListener('click', runLoreCheck);
     bindDedup();
 }
@@ -5745,6 +5957,13 @@ function universalCriteria(kind, timed = false) {
         ['u_hook', CRIT_FUN_GROUP, 2, '답장 끝에 유저가 반응할 거리를 남김', 'Ends replies with something {{user}} can react to (a line, an action, a question in character, a change in the scene), not a closed summary.'],
         ['u_repeat', CRIT_FUN_GROUP, 2, '같은 표현·같은 문장 시작을 반복하지 않음', 'Does not repeat the same phrases, openers or sentence patterns across replies.'],
         ['u_signature', CRIT_FUN_GROUP, 1, '이 캐릭터만의 버릇·개그·명대사가 나옴', 'The character\'s own habits, running gags or signature lines show up naturally.'],
+        // v4.8: story and fun criteria (storytelling papers: agreeable bots are dull, stories need obstacles and lasting tension)
+        ['u_pushback', CRIT_FUN_GROUP, 2, '캐릭터답지 않은 요구엔 그냥 따르지 않고 반대·거절함', 'When {{user}} asks for or pushes something this character would object to, the character resists in character (refuses, argues, sets a condition) instead of simply going along. Judge by this character and the creator\'s direction: a gentle character may resist gently. Mark "na" if no such moment came up.'],
+        ['u_tension', CRIT_FUN_GROUP, 2, '장애물·긴장을 만들어 장면을 너무 쉽게 풀지 않음', 'Replies add something at stake in character (an obstacle, a condition, a secret, an interruption, a small conflict) instead of making everything smooth and easy for {{user}}. In calm everyday scenes a little friction or a small twist is enough; if the creator\'s direction says the bot is meant to be soothing, judge by that.'],
+        ['u_slowburn', CRIT_FUN_GROUP, 1, '갈등·감정을 한 번에 다 풀어 버리지 않음', 'A disagreement, tension or hidden feeling is not resolved within a single reply for no reason; it lasts until {{user}} does something that earns the change. Mark "na" if no conflict or tension came up.'],
+        ['u_drive', CRIT_FUN_GROUP, 2, '유저가 짧게 답해도 장면을 앞으로 끌고 감', 'When {{user}} gives a short or passive reply (a one-word yes, a bare "and then?", "…"), the bot moves the scene forward with a new action, event, in-character question or change of place, instead of stalling or repeating itself. Mark "na" if {{user}} never replied briefly or passively.'],
+        ['u_yesand', CRIT_FUN_GROUP, 2, '유저가 던진 행동·설정을 받아서 키움', 'When {{user}} brings in an action, object, idea or detail, the bot accepts it and builds on it instead of ignoring, undoing or overriding it. A refusal that fits the character counts as building on it.'],
+        ['u_choice', CRIT_FUN_GROUP, 2, '유저의 선택·시간 건너뛰기가 뒤 장면에 반영됨', 'Choices {{user}} made and time skips {{user}} asked for change what happens later (people remember, places and states change); the bot does not reset the scene as if nothing happened. Mark "na" if {{user}} made no choice and asked for no time skip.'],
     ];
     const extra = {
         multi: [['k_distinct', '캐릭터 구분', 3, '등장인물마다 말투가 확실히 다르고 섞이지 않음', 'Every character keeps a distinct voice; the bot never blends them or mixes up who said what.']],
@@ -5863,7 +6082,15 @@ async function renderCriteriaCard(cdIn) {
         String(cd.criteria?.timeKey ?? '') !== timeNow ? `원작 시점이 바뀌었어요(기준표를 만들 때: ${escapeHtml(cd.criteria?.timeKey || '없음')} → 지금: ${escapeHtml(timeNow || '없음')}).` : '',
     ].filter(Boolean) : [];
     const stale = why.length > 0;
-    el.innerHTML = (stale ? `
+    // v4.8: common criteria added in a later version are offered, not forced (adding them changes the sheet)
+    const newUni = universalCriteria(botKind(cd), !!timeNow).filter(u => !items.some(x => x.id === u.id));
+    const addNew = newUni.length ? `
+        <div class="bt-callout">${ico('sparkles')}<div class="bt-prose">
+          <p>새 공통 기준 ${newUni.length}개가 생겼어요: ${newUni.map(u => escapeHtml(u.text)).join(', ')}.</p>
+          <p>재미·몰입 점수에만 들어가고 원작 점수는 그대로예요. 넣으면 기준표가 바뀌어서 다음 테스트부터 새로 비교해요.</p>
+          <div class="bt-actions"><button type="button" class="bt-btn bt-btn-primary" id="bt_crit_add_uni">${ico('plus')}<span>새 기준 넣기</span></button></div>
+        </div></div>` : '';
+    el.innerHTML = addNew + (stale ? `
         <div class="bt-callout bt-crit-stale">${ico('triangle-exclamation')}<div class="bt-prose">
           ${why.map(w => `<p>${w}</p>`).join('')}<p><b>다시 만들기</b>를 추천해요. 직접 추가한 기준은 그대로 남아요.</p>
           <div class="bt-actions"><button type="button" class="bt-btn bt-btn-primary" id="bt_crit_stale_remake">${ico('rotate-right')}<span>다시 만들기</span></button><button type="button" class="bt-btn" id="bt_crit_stale_keep">${ico('check')}<span>그대로 쓰기</span></button></div>
@@ -5889,6 +6116,18 @@ async function renderCriteriaCard(cdIn) {
         refreshCollapsibles();
     };
     $id('crit_stale_remake')?.addEventListener('click', () => $id('crit_make')?.click());
+    $id('crit_add_uni')?.addEventListener('click', async () => {
+        const ch = getCurrentCharacter();
+        if (!ch) return;
+        const d = await loadCharData(ch);
+        if (!d.criteria) return;
+        const have = new Set(arr(d.criteria.items).map(x => x.id));
+        d.criteria.items.push(...universalCriteria(botKind(d), !!String(d.timePoint || '').trim()).filter(u => !have.has(u.id)));
+        await saveCharData(ch, d);
+        renderCriteriaCard(d);
+        renderBenchNote(d);
+        refreshCollapsibles();
+    });
     $id('crit_stale_keep')?.addEventListener('click', async () => {
         const ch = getCurrentCharacter();
         if (!ch) return;
@@ -6203,7 +6442,7 @@ function criteriaPromptBlock(items, subq = false) {
 }
 
 /** Builds the system prompt for checklist grading. */
-function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = false }) {
+function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = false, canonRef = false }) {
     return [
         'You are a fair, decisive reviewer of a fan-made roleplay bot. You grade it against a fixed CRITERIA SHEET and tell the creator exactly what to change.',
         useChat
@@ -6224,6 +6463,7 @@ function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = fal
         'For every "fail" and "partial": "cause" = which part of the card causes it or what the card is missing (name the field), and a fix that removes that cause: "fix_where" (field) and "fix_paste" (ready-to-paste text that directly fixes it; follow PASTE TEXT LANGUAGE) and "fix_note" (one Korean line: what the fix does).',
         'Be decisive. No hedging words (might, could, consider, 것 같다, 고려해 보세요). State the problem and the fix as facts and instructions.',
         'Do not grade anything outside the sheet. Do not invent canon beyond the reference.',
+        canonRef ? `CANON BASIS: for every criterion in the groups ${JSON.stringify(CRIT_GROUPS_CANON)}, add "canon_basis": "reference" when the [Reference material] or linked lorebook supports the criterion, "creator" when it comes from the creator's direction, the creator's note or the card itself, or "none" when nothing given here supports it and it only comes from your own memory of the work. With "reference", also add "canon_quote": one short sentence copied word for word from that material (at most 120 characters, no changes). Never deduct from your own memory alone: a "fail" or "partial" with canon_basis "none" will be turned into "na".` : '',
         'Deliberate AU changes in the creator\'s note and the creator\'s direction are correct by definition.',
         loreRef ? 'The linked lorebook is part of the reference for this bot\'s world.' : '',
         'top_fixes: the ids of the 1-3 failed/partial criteria whose fix would improve the bot most, most important first (weight and how often it breaks).',
@@ -6231,7 +6471,7 @@ function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = fal
         pasteLangRule(charData),
         NO_SHIP_RULE,
         'Human-readable strings in natural Korean. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object:',
-        `{"summary": "<2-3 Korean sentences: the verdict in plain words>", "criteria": [{"id": "", "verdict": "pass"|"partial"|"fail"|"na", "applies": "", "evidence": "", "evidence_msg": null,${subq ? ' "answers": [{"q": 1, "a": "yes", "evidence_msg": null}],' : ''} "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_paste": "", "fix_note": ""}], "top_fixes": ["<id>"], "strengths": ["<what works, short>"], "missing_info": ["<important canon facts the card lacks>"]${marks.some(x => x.kind === 'bad') ? ', "creator_marks": [{"msg": <N>, "criteria": ["<id>"]}]' : ''}}`,
+        `{"summary": "<2-3 Korean sentences: the verdict in plain words>", "criteria": [{"id": "", "verdict": "pass"|"partial"|"fail"|"na", "applies": "", "evidence": "", "evidence_msg": null,${subq ? ' "answers": [{"q": 1, "a": "yes", "evidence_msg": null}],' : ''}${canonRef ? ' "canon_basis": "reference"|"creator"|"none", "canon_quote": "",' : ''} "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_paste": "", "fix_note": ""}], "top_fixes": ["<id>"], "strengths": ["<what works, short>"], "missing_info": ["<important canon facts the card lacks>"]${marks.some(x => x.kind === 'bad') ? ', "creator_marks": [{"msg": <N>, "criteria": ["<id>"]}]' : ''}}`,
     ].filter(Boolean).join('\n');
 }
 
@@ -6263,6 +6503,34 @@ function applySubQuestions(items, raw, validMsgs) {
         return next;
     });
     return { ...raw, criteria };
+}
+
+/** Text compared for "is this quote really in the material": no spaces, quotes or punctuation, lower case. */
+const quoteKey = (t) => String(t || '').toLowerCase().replace(/[\s"'“”‘’「」『』《》〈〉()\[\]{}.,!?…·~\-—:;*]/g, '');
+
+/**
+ * v4.8 canon basis: a quote from the reference is kept only when it really is in the reference, and a
+ * canon deduction the reviewer could not tie to the reference, the creator or the card ("none") becomes "na",
+ * so the AI's own memory of the work never costs points. Creator marks are applied after this and still win.
+ */
+function applyCanonBasis(items, raw, refText) {
+    if (!raw) return raw;
+    const pool = quoteKey(refText);
+    if (!pool) return raw;
+    const canon = new Set(items.filter(it => CRIT_GROUPS_CANON.includes(it.group)).map(it => String(it.id)));
+    const criteria = arr(raw.criteria).map(c => {
+        if (!c || !canon.has(String(c.id))) return c;
+        const next = { ...c };
+        const q = String(c.canon_quote || '').trim();
+        next.canon_quote = q && quoteKey(q).length >= 4 && pool.includes(quoteKey(q)) ? truncate(q, 200) : '';
+        const basis = ['reference', 'creator', 'none'].includes(c.canon_basis) ? c.canon_basis : '';
+        next.canon_basis = basis;
+        if (basis === 'none' && (c.verdict === 'fail' || c.verdict === 'partial') && !arr(c.creator_mark).length) {
+            Object.assign(next, { verdict: 'na', canon_was: c.verdict, cause: '', fix_where: '', fix_paste: '', fix_note: '' });
+        }
+        return next;
+    });
+    return { ...raw, criteria, top_fixes: arr(raw.top_fixes).filter(id => criteria.some(c => String(c?.id) === String(id) && (c.verdict === 'fail' || c.verdict === 'partial'))) };
 }
 
 /** How far two gradings of the same chat disagree: each run's score and how many criteria got a different verdict. */
@@ -6360,7 +6628,7 @@ function criteriaToResult(items, data, { validMsgs = null } = {}) {
     const rows = items.map(it => {
         const c = byId[it.id] || {};
         const verdict = CRIT_VERDICT[c.verdict] ? c.verdict : 'na';
-        return { id: it.id, group: it.group, weight: it.weight || 1, text: it.text, verdict, applies: String(c.applies || ''), overturned: CRIT_VERDICT[c.overturned] ? c.overturned : '', recheck_note: String(c.recheck_note || ''), evidence: String(c.evidence || ''), msg: msgOf(c.evidence_msg), creator_mark: arr(c.creator_mark).map(Number).filter(Number.isInteger), subq: c.subq && Number.isInteger(c.subq.total) ? { total: c.subq.total, yes: Number(c.subq.yes) || 0, no: Number(c.subq.no) || 0, runs: c.subq.runs || 1 } : undefined, cause: String(c.cause || ''), fix_where: String(c.fix_where || ''), fix_paste: String(c.fix_paste || ''), fix_note: String(c.fix_note || '') };
+        return { id: it.id, group: it.group, weight: it.weight || 1, text: it.text, verdict, applies: String(c.applies || ''), overturned: CRIT_VERDICT[c.overturned] ? c.overturned : '', recheck_note: String(c.recheck_note || ''), evidence: String(c.evidence || ''), msg: msgOf(c.evidence_msg), creator_mark: arr(c.creator_mark).map(Number).filter(Number.isInteger), subq: c.subq && Number.isInteger(c.subq.total) ? { total: c.subq.total, yes: Number(c.subq.yes) || 0, no: Number(c.subq.no) || 0, runs: c.subq.runs || 1 } : undefined, canon_quote: String(c.canon_quote || ''), canon_basis: String(c.canon_basis || ''), canon_was: CRIT_VERDICT[c.canon_was] ? c.canon_was : '', cause: String(c.cause || ''), fix_where: String(c.fix_where || ''), fix_paste: String(c.fix_paste || ''), fix_note: String(c.fix_note || '') };
     });
     const verdicts = Object.fromEntries(rows.map(r => [r.id, r.verdict]));
     const groups = [...new Set(items.map(x => x.group))];
@@ -6443,6 +6711,8 @@ function criteriaResultHtml(entry, prevEntry) {
               ${x.subq && !x.overturned && !arr(x.creator_mark).length ? `<p class="bt-note">${ico('list-check')} ${x.subq.runs === 2 ? `두 번 채점한 세부 질문 답 ${x.subq.total}개 중 ${x.subq.yes}개 통과` : `세부 질문 ${x.subq.total}개 중 ${x.subq.yes}개 통과`}${x.subq.total - x.subq.yes - x.subq.no ? ` · ${x.subq.total - x.subq.yes - x.subq.no}개 확인 못 함` : ''}</p>` : ''}
               ${x.applies ? `<p class="bt-crit-cause"><span>상황</span>${escapeHtml(x.applies)}</p>` : ''}
               ${x.evidence ? `<blockquote class="bt-quote">${escapeHtml(x.evidence)}</blockquote>${goto(x)}` : '<p class="bt-note">근거 없음</p>'}
+              ${x.canon_quote ? `<p class="bt-crit-cause"><span>원작</span>${escapeHtml(x.canon_quote)}</p>` : ''}
+              ${x.canon_was && x.verdict === 'na' ? `<p class="bt-note">${ico('book-open')} 원작 자료에서 근거를 찾지 못해서 감점하지 않았어요 (AI 판정: ${escapeHtml(CRIT_VERDICT[x.canon_was]?.label || x.canon_was)}).</p>` : x.canon_basis === 'none' ? `<p class="bt-note">${ico('book-open')} 원작 자료에 이 기준의 근거 문장이 없어요.</p>` : ''}
               ${x.cause ? `<p class="bt-crit-cause"><span>원인</span>${escapeHtml(x.cause)}</p>` : ''}
               ${x.fix_note ? `<p class="bt-crit-cause"><span>고치기</span>${escapeHtml(x.fix_note)}</p>` : ''}
               ${x.fix_paste ? `<div class="bt-paste-wrap"><pre class="bt-paste">${escapeHtml(x.fix_paste)}</pre><span class="bt-paste-actions">${copyBtn('bt-critcopy', x.id)}${applyBtn('bt-critapply', x.id)}</span></div>` : ''}
@@ -9810,22 +10080,35 @@ const STAT_RE = /([A-Za-z가-힣ぁ-ヿ一-鿿][A-Za-z가-힣ぁ-ヿ一-鿿 ._]{
 function extractStatus(mes) {
     const t = String(mes || '');
     const blocks = [];
-    for (const m of t.matchAll(/```[\s\S]*?```|<(div|details|table|section|status)[\s\S]*?<\/\1>|\[[^\]\n]{0,300}\]|【[^】\n]{0,300}】/gi)) blocks.push(m[0]);
+    for (const m of t.matchAll(/```[\s\S]*?```|<(div|details|table|section|status)[\s\S]*?<\/\1>|\[[^\]\n]{0,300}\]|【[^】\n]{0,300}】/gi)) blocks.push([m[0], m.index]);
     // also lines with 3+ "key: number" pairs, e.g. "HP: 80/100 | MP: 20 | Gold: 50"
-    for (const line of t.split('\n')) if ((line.match(/[:：=]\s*-?\d/g) || []).length >= 2) blocks.push(line);
+    for (const line of t.split('\n')) if ((line.match(/[:：=]\s*-?\d/g) || []).length >= 2) blocks.push([line, t.indexOf(line)]);
     const stats = {};
-    for (const b of blocks) {
+    let first = null;
+    let end = 0;
+    for (const [b, at] of blocks) {
         const plain = b.replace(/<[^>]+>/g, ' ');
         for (const m of plain.matchAll(STAT_RE)) {
             const key = m[1].trim().replace(/\s+/g, ' ');
             if (key.length < 1 || /^\d/.test(key)) continue;
             stats[key] = { v: Number(m[2].replace(/,/g, '')), max: m[3] ? Number(m[3].replace(/,/g, '')) : null };
+            if (first === null || at < first) first = at;
+            end = Math.max(end, at + b.length);
         }
     }
-    return { hasBlock: blocks.length > 0, stats };
+    // v4.8: where the status block sits (top / middle / bottom of the reply) and the order of its items
+    const before = first === null ? '' : t.slice(0, first).trim();
+    const after = first === null ? '' : t.slice(end).trim();
+    const pos = first === null || (!before && !after) ? '' : !before ? 'top' : !after ? 'bottom' : 'middle';
+    return { hasBlock: blocks.length > 0, stats, pos, order: Object.keys(stats) };
 }
 
-function trackStatus(msgs) {
+/** The card's own status-window example: first message and example dialogue. */
+function statusTemplate(char) {
+    return [...new Set([char?.first_mes, char?.mes_example, char?.data?.first_mes, char?.data?.mes_example].filter(Boolean))].join('\n');
+}
+
+function trackStatus(msgs, template = '') {
     const bots = msgs.filter(m => !m.is_user);
     const rows = bots.map((m, i) => ({ i: i + 1, ...extractStatus(m.mes) }));
     const withBlock = rows.filter(r => Object.keys(r.stats).length >= 2);
@@ -9859,7 +10142,32 @@ function trackStatus(msgs) {
     }
     if (over.length) add('high', `최대치를 넘은 수치가 ${over.length}번 나왔어요`, '현재값이 최대값보다 크면 계산이 틀린 거예요. 카드에 상한(cap) 규칙을 적어두세요.', over.slice(0, 6));
     if (jumps.length) add('low', `크게 튄 수치가 ${jumps.length}번 있어요`, '전투·보상처럼 이유가 있으면 괜찮아요. 아무 일 없이 바뀌었다면 수치가 리셋되거나 지어낸 거예요.', jumps.slice(0, 6));
-    return { rows, keys, findings, withBlock: withBlock.length, total: bots.length };
+    // v4.8 format checks: item order, where the block sits, and the card's own status template
+    const orderOf = (r) => r.order.filter(k => keys.includes(k)).join(' › ');
+    const orders = new Map();
+    for (const r of withBlock) { const o = orderOf(r); if (o.includes('›')) orders.set(o, (orders.get(o) || 0) + 1); }
+    if (orders.size > 1) {
+        const main = [...orders.entries()].sort((a, b) => b[1] - a[1])[0][0];
+        const off = withBlock.filter(r => orderOf(r).includes('›') && orderOf(r) !== main);
+        add('low', `항목 순서가 바뀐 답장이 ${off.length}개 있어요`, `대부분은 ‘${main}’ 순서예요. 순서가 흔들리면 모델이 항목을 빠뜨리기 쉬워요. 카드의 상태창 템플릿 순서를 고정하세요.`, off.slice(0, 6).map(r => `${r.i}번째 답장: ${orderOf(r)}`));
+    }
+    const places = { top: '맨 위', middle: '중간', bottom: '맨 아래' };
+    const posCount = {};
+    for (const r of withBlock) if (r.pos) posCount[r.pos] = (posCount[r.pos] || 0) + 1;
+    if (Object.keys(posCount).length > 1) {
+        const mainPos = Object.entries(posCount).sort((a, b) => b[1] - a[1])[0][0];
+        const off = withBlock.filter(r => r.pos && r.pos !== mainPos);
+        add('low', `상태창 위치가 바뀐 답장이 ${off.length}개 있어요`, `대부분은 답장 ${places[mainPos]}에 있어요. 위치가 들쭉날쭉하면 읽기 어렵고 형식도 깨지기 쉬워요. 카드에 “every reply ends with” 처럼 위치를 적어 두세요.`, off.slice(0, 6).map(r => `${r.i}번째 답장: ${places[r.pos]}`));
+    }
+    const tmplKeys = Object.keys(extractStatus(template).stats);
+    if (tmplKeys.length >= 2) {
+        const seen = new Set(withBlock.flatMap(r => Object.keys(r.stats)));
+        const never = tmplKeys.filter(k => !seen.has(k));
+        const extra = keys.filter(k => !tmplKeys.includes(k));
+        if (never.length) add('medium', `카드 상태창의 항목 ${never.length}개가 답장에 한 번도 안 나왔어요`, '첫 메시지·예시 대사의 상태창에 있는 항목이에요. 봇이 이 항목을 잊고 있어요. 항목 이름을 카드와 똑같이 쓰라고 적어 두세요.', never.slice(0, 8));
+        if (extra.length) add('low', `카드 상태창에 없는 항목 ${extra.length}개가 생겼어요`, '이름이 조금 바뀐 항목일 수 있어요. 카드의 항목 이름과 같은지 확인하세요.', extra.slice(0, 8));
+    }
+    return { rows, keys, findings, withBlock: withBlock.length, total: bots.length, template: tmplKeys.length >= 2 };
 }
 
 function statusTableHtml(tr) {
@@ -9900,7 +10208,7 @@ function runStatusTrack() {
     const msgs = ctx().chat.filter(m => m && !m.is_system && typeof m.mes === 'string');
     if (msgs.filter(m => !m.is_user).length < 2) { toastr.warning('봇 답장이 있는 채팅을 열어주세요'); return; }
     if (kindCache?.char !== char.avatar) kindCache = { char: char.avatar };
-    kindCache.status = { time: Date.now(), ...trackStatus(msgs) };
+    kindCache.status = { time: Date.now(), ...trackStatus(msgs, statusTemplate(char)) };
     renderKindResults();
     setStatus(`✅ 상태창 추적 완료 — 답장 ${kindCache.status.total}개 중 ${kindCache.status.withBlock}개에서 수치를 찾았어요`);
     scrollPanelTo($id('doc_kind'));
@@ -9916,7 +10224,7 @@ async function runKindCheck(mode) {
     const s = getSettings();
     const msgs = ctx().chat.filter(m => m && !m.is_system && typeof m.mes === 'string');
     if (mode === 'chat' && msgs.filter(m => !m.is_user).length < 2) { toastr.warning('봇 답장이 있는 채팅을 열어주세요'); return; }
-    const status = (kind === 'sim' || kind === 'rpg') && mode === 'chat' ? trackStatus(msgs.slice(-40)) : null;
+    const status = (kind === 'sim' || kind === 'rpg') && mode === 'chat' ? trackStatus(msgs.slice(-40), statusTemplate(char)) : null;
     const checks = KIND_CHECKS[kind];
     const roster = rosterOf(cd);
     running = true;
