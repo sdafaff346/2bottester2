@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.10.0';
+const BT_VERSION = '4.11.0';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -380,13 +380,23 @@ async function waitIdle(timeoutMs = 300000) {
 /** Shows a live elapsed-seconds counter in the status line while `promise` runs. */
 async function withTimer(label, promise) {
     const start = Date.now();
-    setStatus(`${label} (0초)`);
-    const iv = setInterval(() => setStatus(`${label} (${Math.round((Date.now() - start) / 1000)}초)`), 1000);
+    let shown = `${label} (0초)`;
+    setStatus(shown);
+    const iv = setInterval(() => { shown = `${label} (${Math.round((Date.now() - start) / 1000)}초)`; setStatus(shown); }, 1000);
     try {
         return await promise;
     } finally {
         clearInterval(iv);
+        endProgress(shown);
     }
+}
+
+/**
+ * A progress line ("…중 (N초)") must not outlive its work. When the line is still showing and no job
+ * is running, clear it. A running job sets its own ✅/❌ line, and afterRunEnded catches the rest.
+ */
+function endProgress(text) {
+    if (!running && statusRaw === text) setStatus('');
 }
 
 /** True when a roleplay line looks cut off (unclosed *action* or quote). */
@@ -953,6 +963,7 @@ function waitWithSkip(sec, text) {
         }, 1000);
         function finish(err) {
             clearInterval(iv);
+            endProgress(`${text} ${left}초 뒤에 다시 보내요 · ‘다시 요청’을 누르면 바로 보내요`);
             if (currentReroll === me) { currentReroll = null; showRerollUI(false); }
             err ? reject(err) : resolve();
         }
@@ -1321,8 +1332,17 @@ function macroNameRule() {
     return `MACROS IN CARD TEXT (overrides every proper-noun and language rule): in ready-to-paste card/lorebook text, refer to the user ONLY as {{user}}${named ? ` — never by the persona name${names.length > 1 ? 's' : ''} ${names.map(x => `"${x}"`).join(', ')} that the chat log shows, in any script, spelling or translation, and never by its surname or given name alone. The persona is not a canon name to keep or translate` : ''}. Refer to the character this card plays as {{char}} (in a multi-character card, other characters keep their own names). Keep existing macros exactly: {{char}}, {{user}}, <START>.`;
 }
 
-function pasteLangRule(cd, { keys = false } = {}) {
+/** How every fix the extension suggests is phrased: card-description style positive directives. */
+const FIX_STYLE_RULE = [
+    'FIX WRITING STYLE — every ready-to-paste fix ("paste", "fix_paste", "card_paste", "text", "content", "rewrite", "after") is written like a card description: positive directives that state what {{char}} does, how {{char}} talks and how {{char}} reacts (Korean: "~해라" / "~한다"; English: "{{char}} does X" or "Do X").',
+    '- Describe the wanted behavior instead of banning the unwanted one. Instead of "Don\'t be too polite to {{user}}." write "{{char}} talks bluntly in short sentences and uses casual speech with {{user}}."',
+    '- Use a negative directive (Don\'t / never / ~하지 마라) ONLY for a real character break: something that contradicts who {{char}} is in canon or in the creator\'s intent. Even then, follow it with what {{char}} does instead.',
+    '- Korean explanations of a fix ("fix", "how", "fix_note") also say what to write or add, not only what to remove.',
+].join('\n');
+
+function pasteLangRule(cd, { keys = false, fixStyle = true } = {}) {
     const s = getSettings();
+    const fixRule = fixStyle ? FIX_STYLE_RULE : '';
     const origin = sourceOrigin(cd);
     const orig = {
         ja: 'This is a Japanese work: the first time each proper noun appears in a paste, write Korean followed by the Japanese original in parentheses, e.g. 무라사키바라 아츠시(紫原敦), 요센(陽泉); afterwards Korean only.',
@@ -1341,9 +1361,10 @@ function pasteLangRule(cd, { keys = false } = {}) {
             `PASTE TEXT LANGUAGE: ready-to-paste card/lorebook text ("paste", "text", "content", "rewrite") is written in the SAME language and style as the card${lang ? ` (this card is written mainly in ${lang})` : ''}. When a paste goes into one specific field, match that field's language and formatting. Do not translate the card. Explanations stay in Korean.`,
             `- ${macroNameRule()}`,
             keyLine,
+            fixRule,
         ].filter(Boolean).join('\n');
     }
-    if (s.pasteLang === 'ko') return ['PASTE TEXT LANGUAGE: ready-to-paste card/lorebook text ("paste", "text", "content", "rewrite") is written in Korean. Explanations stay in Korean.', orig, `- ${macroNameRule()}`, keyLine].filter(Boolean).join('\n');
+    if (s.pasteLang === 'ko') return ['PASTE TEXT LANGUAGE: ready-to-paste card/lorebook text ("paste", "text", "content", "rewrite") is written in Korean. Explanations stay in Korean.', orig, `- ${macroNameRule()}`, keyLine, fixRule].filter(Boolean).join('\n');
     return [
         'PASTE TEXT LANGUAGE — overrides any other instruction about the language of ready-to-paste text ("paste", "text", "content", "rewrite", new lore entries):',
         '- Write it in concise English to save tokens: compact descriptive or imperative sentences, no filler, no Korean grammar. Explanations, problems and reasons stay in Korean.',
@@ -1352,6 +1373,7 @@ function pasteLangRule(cd, { keys = false } = {}) {
         `- ${lines}`,
         `- ${macroNameRule()}`,
         keyLine ? `- ${keyLine}` : '',
+        fixRule,
     ].filter(Boolean).join('\n');
 }
 
@@ -3191,6 +3213,7 @@ function notifyFinish(kind, text) {
 let wasRunning = false;
 let runStartedAt = 0;
 let lastStatus = { kind: '', text: '' };
+let statusRaw = ''; // the exact text last passed to setStatus
 
 /** Called from updateRunState: plays the sound when a long task finishes. */
 let lastJobButton = null; // the panel button that started the current job (for 다시 하기)
@@ -3220,12 +3243,13 @@ function trackRunForSound() {
 }
 
 const STATUS_ICONS = [
-    [/^✅\s*/, 'ok'], [/^(?:❌|⛔)\s*/, 'error'], [/^⚠️?\s*/, 'warn'], [/^⏹\s*/, 'stop'],
-    [/^(?:🧪|💬|📝|🔎|📥|🌐|🧠|🗣|✨|🧩|🤖|🧮|🩺|🎭|🔞|✂️?)\s*/u, 'busy'],
+    [/^(?:✅|↩️?)\s*/u, 'ok'], [/^(?:❌|⛔)\s*/, 'error'], [/^⚠️?\s*/, 'warn'], [/^⏹\s*/, 'stop'],
+    [/^(?:🧪|💬|📝|🔎|📥|🌐|🧠|🗣|✨|🧩|🤖|🧮|🩺|🎭|🔞|✂️?|🧹|📚|📋|🔗|🪄|⚖️?|🚪|🗂️?|💾|👥|✍️?|🧭)\s*/u, 'busy'],
 ];
 
 function setStatus(text) {
-    let t = String(text || '');
+    statusRaw = String(text || '');
+    let t = statusRaw;
     if (/^(?:❌|⚠️?|⛔)?\s*[^\n]*(?:실패|오류):\s*중단됨/.test(t)) t = '⏹ 중단했어요';
     let state = running ? 'busy' : 'idle';
     for (const [re, st] of STATUS_ICONS) {
@@ -4207,6 +4231,7 @@ const SPEECH_KEYS_DOC = `{
   "catchphrases": ["<signature lines in this language>"],
   "sample_lines": ["<3-5 short representative lines in this language>"],
   "dont": ["<things this character would NOT say / common mistakes>"],
+  "by_context": [{"listener": "<who {{char}} talks to: {{user}}, a senior, a rival, a stranger, family…>", "situation": "<calm|angry|flustered|serious|in public…>", "first_person": "", "address": "<how {{char}} calls that listener>", "endings": "<register and endings with that listener>", "example": "<one short line in this language>"}],
   "confidence": "high"|"medium"|"low"
 }`;
 
@@ -4232,6 +4257,7 @@ async function buildVoiceProfile() {
         }
 
         const versions = Object.keys(VOICE_VERSIONS);
+        const locks = charData.voiceProfile?.locks || {};
         const system = [
             'You are a localization expert and fandom analyst for anime/manga/game characters.',
             'Build a reference sheet of HOW a character talks in each language version and WHAT their personality is, both canon and fanon (fan interpretation).',
@@ -4240,6 +4266,7 @@ async function buildVoiceProfile() {
             'For en_gb: if there is no separate UK localization, say so in "dialect"/"register" and describe how the character should sound in natural British English (vocabulary, spelling), keeping the same personality.',
             'Fanon = how fans on X/Twitter, Reddit, pixiv etc. commonly interpret the character\'s PERSONALITY (popular headcanons about temperament, habits, attitude, memes, exaggerations). Separate it clearly from canon and list where fanon diverges from canon.',
             NO_SHIP_RULE + ' Ignore any search snippet about couplings. For canon relationships describe only the in-story bond (teammate, senior, rival, family), never romance between fans\' pairings.',
+            'by_context: canon differences in how the character talks depending on WHO they talk to and the SITUATION (e.g. polite to seniors, rough with rivals, softer when flustered). 2-6 rows per version; listener "{{user}}" means the roleplay partner; empty list if the speech never changes.',
             'Write explanations in Korean; keep sample lines / catchphrases in their own language.',
             'Output ONE JSON object only (no markdown fences):',
             '{',
@@ -4261,6 +4288,7 @@ async function buildVoiceProfile() {
             `[Series] 日: ${n.seriesJa} / EN: ${n.seriesEn} / KO: ${n.seriesKo}`,
             charData.refText ? `[Reference material (wiki)]\n${truncate(charData.refText, 10000)}` : '[No reference material]',
             research.text ? `[Web search snippets (JA / EN / KO)]\n${research.text}` : '[No web results — use your own knowledge and lower the confidence]',
+            Object.keys(locks).length ? `[Creator-fixed fields — the creator set these by hand; keep these exact values and build the rest around them]\n${JSON.stringify(locks, null, 1)}` : '',
             'Now output the JSON reference sheet.',
         ].join('\n\n');
 
@@ -4271,9 +4299,11 @@ async function buildVoiceProfile() {
             if (!e.raw) throw e;
             throw new Error('프로필 결과 형식이 깨졌어요. 평가용 연결을 더 큰 모델로 바꿔보세요.');
         }
+        if (Object.keys(locks).length) profile = applyProfileLocks(profile, locks);
         charData.voiceProfile = {
             time: Date.now(),
             profile,
+            ...(Object.keys(locks).length ? { locks } : {}),
             sources: research.sources.slice(0, 40),
             searchStat: research.total ? `${research.okCount}/${research.total}` : '검색 안 함',
         };
@@ -4396,7 +4426,223 @@ function sanitizeProfile(p) {
         c.behaviors = noShipList(c.behaviors);
     }
     if (p.notes) p.notes = stripShipping(p.notes);
+    for (const sp of Object.values(p.speech || {})) {
+        if (sp && typeof sp === 'object') sp.by_context = arr(sp.by_context).filter(r => r && typeof r === 'object' && (r.listener || r.situation)).slice(0, 8);
+    }
     return p;
+}
+
+// v4.11.0: fields the creator edits by hand; locked ones survive a rebuild
+const VOICE_EDIT_FIELDS = {
+    speech: [['first_person', '1인칭'], ['second_person', '호칭'], ['register', '격식'], ['sentence_endings', '어미·문법'], ['dialect', '사투리'], ['verbal_tics', '말버릇', 'list'], ['catchphrases', '명대사', 'list'], ['dont', '금지', 'list']],
+    canon: [['core_traits', '핵심 성격', 'list'], ['emotional_expression', '감정 표현'], ['behaviors', '행동 패턴', 'list']],
+};
+
+function profileNode(profile, path, make = false) {
+    if (!profile) return null;
+    if (path === 'canon') {
+        if (make) { profile.personality = profile.personality || {}; profile.personality.canon = profile.personality.canon || {}; }
+        return profile.personality?.canon || null;
+    }
+    const v = String(path).replace(/^speech\./, '');
+    if (make) { profile.speech = profile.speech || {}; profile.speech[v] = profile.speech[v] || {}; }
+    return profile.speech?.[v] || null;
+}
+
+function applyProfileLocks(profile, locks) {
+    for (const [path, fields] of Object.entries(locks || {})) {
+        const node = profileNode(profile, path, true);
+        for (const [f, val] of Object.entries(fields || {})) node[f] = structuredClone(val);
+    }
+    return profile;
+}
+
+/** Traits the per-trait verdict table judges: core traits first, then behaviours, up to 8. */
+function traitList(prof) {
+    const c = prof?.personality?.canon || {};
+    const out = [];
+    for (const t of [...arr(c.core_traits), ...arr(c.behaviors)]) {
+        const x = String(t || '').trim();
+        if (x && !out.includes(x)) out.push(x);
+        if (out.length >= 8) break;
+    }
+    return out;
+}
+
+const TRAIT_VERDICT = {
+    kept: { label: '지킴', pts: 1, cls: 'ok' },
+    partial: { label: '부분', pts: 0.5, cls: 'warn' },
+    broken: { label: '어김', pts: 0, cls: 'bad' },
+    na: { label: '판단 못 함', pts: null, cls: 'na' },
+};
+
+/** The AI only gives verdicts; the score is computed here (kept 1, partial 0.5, broken 0, na left out). */
+function scoreTraits(list, raw, sourceText) {
+    raw = arr(raw);
+    const byName = new Map(raw.map(t => [String(t?.trait || '').trim(), t]));
+    const names = new Set(list);
+    const src = quoteKey(sourceText);
+    const rows = list.map((trait, i) => {
+        const t = byName.get(trait) || (raw[i] && !names.has(String(raw[i].trait || '').trim()) ? raw[i] : {});
+        const verdict = TRAIT_VERDICT[t.verdict] ? t.verdict : 'na';
+        const evidence = verdict === 'na' ? '' : stripShipping(String(t.evidence || '')).trim();
+        const k = quoteKey(evidence);
+        return { trait, verdict, evidence, ...(evidence && k.length >= 4 && !src.includes(k) ? { unverified: true } : {}) };
+    });
+    const judged = rows.filter(r => TRAIT_VERDICT[r.verdict].pts !== null);
+    const score = judged.length ? Math.round(judged.reduce((a, r) => a + TRAIT_VERDICT[r.verdict].pts, 0) / judged.length * 100) : null;
+    return { rows, score };
+}
+
+// v4.11.0: count the profile's speech markers in the bot's real replies (no AI)
+const OTHER_FIRST_PERSON = {
+    ko: [['나', '내가', '난'], ['저', '제가', '전']],
+    ja: [['俺', 'オレ'], ['僕', 'ボク'], ['私', 'わたし'], ['あたし'], ['わし'], ['自分'], ['うち'], ['おいら'], ['拙者']],
+    en: [['I', 'me', 'my']],
+};
+
+function chatLangOf(text) {
+    const h = (text.match(/[가-힣]/g) || []).length;
+    const k = (text.match(/[぀-ヿ]/g) || []).length;
+    const l = (text.match(/[A-Za-z]/g) || []).length;
+    if (h > 0 && h >= k && h * 3 >= l) return 'ko';
+    if (k > 0 && k >= h) return 'ja';
+    return l > 0 ? 'en' : '';
+}
+
+/** Spoken lines only when the reply quotes them; otherwise the whole reply. */
+function dialogueOf(mes) {
+    const t = String(mes || '').replace(/<[^>]+>/g, ' ');
+    const parts = [...t.matchAll(/“([^”]+)”|"([^"\n]+)"|「([^」]+)」|『([^』]+)』/g)].map(m => m[1] || m[2] || m[3] || m[4]);
+    return parts.length ? parts.join('\n') : t;
+}
+
+function profileTokens(v, lang, maxLen = 12) {
+    const out = [];
+    for (const x of (Array.isArray(v) ? v : [v])) {
+        // words in brackets are notes ("나 (반말)", "俺 (ore)"), and long phrases with spaces are descriptions
+        for (let t of String(x || '').replace(/[(（[][^)）\]]*[)）\]]/g, ' ').split(/[\/,、，・;|“”"「」]+|\s+or\s+|\s+또는\s+/)) {
+            t = t.trim().replace(/[.!?…~。！？]+$/, '');
+            if (!t || t.length > maxLen || t.includes('{{') || (maxLen <= 12 && /\s/.test(t) && t.length > 5)) continue;
+            if (lang !== 'en' && /^[\x00-\x7f]+$/.test(t)) continue;
+            if (!out.includes(t)) out.push(t);
+        }
+    }
+    return out;
+}
+
+function countToken(text, tok, loose = false) {
+    const esc = escRe(tok);
+    let re;
+    if (/^[A-Za-z' ]+$/.test(tok)) re = new RegExp(`\\b${esc}\\b`, tok === 'I' ? 'g' : 'gi');
+    else if (!loose && /^[가-힣 ]+$/.test(tok)) re = new RegExp(`(?<![가-힣])${esc}(?=$|[^가-힣]|(?:는|도|를|랑|만|한테|에게|의|가|이|은|야|아)(?![가-힣]))`, 'g');
+    else re = new RegExp(esc, 'g');
+    return (String(text).match(re) || []).length;
+}
+
+function countVoiceInChat(vp) {
+    const bots = arr(ctx().chat).filter(m => m && !m.is_user && !m.is_system && typeof m.mes === 'string' && m.mes.trim());
+    if (bots.length < 2) return { error: '봇 답이 2개 이상 있어야 셀 수 있어요.' };
+    const texts = bots.map(m => dialogueOf(m.mes));
+    const lang = chatLangOf(texts.join('\n'));
+    const ver = { ko: 'ko_official', ja: 'ja', en: vp.profile?.speech?.en_us ? 'en_us' : 'en_gb' }[lang];
+    const sp = vp.profile?.speech?.[ver];
+    if (!sp) return { error: '채팅 언어에 맞는 언어판 말투가 프로필에 없어요.' };
+    const half = Math.ceil(texts.length / 2);
+    const early = texts.slice(0, half).join('\n');
+    const late = texts.slice(half).join('\n');
+    const rows = [];
+    const add = (kind, tok, loose = false) => rows.push({ kind, tok, a: countToken(early, tok, loose), b: countToken(late, tok, loose) });
+    const first = profileTokens(sp.first_person, lang);
+    const groups = OTHER_FIRST_PERSON[lang] || [];
+    const mine = new Set(first);
+    for (const g of groups) if (g.some(t => mine.has(t))) g.forEach(t => mine.add(t));
+    mine.forEach(t => add('first', t));
+    for (const g of groups) for (const t of g) if (!mine.has(t)) add('other', t);
+    profileTokens(sp.second_person, lang).forEach(t => add('second', t));
+    const persona = personaNames().filter(x => x.length >= 2);
+    if (persona.length) rows.push({ kind: 'second', tok: '{{user}} 이름', a: persona.reduce((n, x) => n + countToken(early, x, true), 0), b: persona.reduce((n, x) => n + countToken(late, x, true), 0) });
+    profileTokens(sp.verbal_tics, lang, 20).forEach(t => add('tic', t, true));
+    profileTokens(sp.catchphrases, lang, 30).forEach(t => add('catch', t, true));
+    const shown = rows.filter(r => r.kind !== 'other' || r.a + r.b > 0);
+    const n1 = half, n2 = texts.length - half;
+    const sum = (k) => rows.filter(r => r.kind === k).reduce((n, r) => n + r.a + r.b, 0);
+    const notes = [];
+    const fp = sum('first'), op = sum('other');
+    if (op >= 2 && op > fp) notes.push(`프로필 1인칭보다 다른 1인칭이 더 많이 나왔어요 (프로필 ${fp}번, 다른 것 ${op}번).`);
+    else if (op >= 2) notes.push(`프로필과 다른 1인칭이 ${op}번 섞였어요.`);
+    for (const r of rows) {
+        if (r.kind === 'other' || !n2) continue;
+        const ra = r.a / n1, rb = r.b / n2;
+        if (r.a >= 2 && rb < ra * 0.5) notes.push(`‘${r.tok}’ 사용이 뒤쪽 답에서 줄었어요 (앞 ${r.a}번 → 뒤 ${r.b}번).`);
+    }
+    if (rows.some(r => r.kind === 'tic') && !sum('tic')) notes.push('프로필의 말버릇이 한 번도 안 나왔어요.');
+    return { lang, ver, total: texts.length, n1, n2, rows: shown, notes };
+}
+
+function voiceCountHtml(c) {
+    if (c.error) return `<p class="bt-note">${escapeHtml(c.error)}</p>`;
+    const KL = { first: '1인칭', other: '다른 1인칭', second: '호칭', tic: '말버릇', catch: '명대사' };
+    const body = c.rows.map(r => `<tr><td>${KL[r.kind]}</td><td>${escapeHtml(r.tok)}</td><td class="num">${r.a}</td><td class="num">${r.b}</td></tr>`).join('');
+    return `<p class="bt-note">${versionTitle(c.ver)} 프로필 기준이에요. 봇 답 ${c.total}개를 앞 ${c.n1}개와 뒤 ${c.n2}개로 나눠서 셌어요. 따옴표 안 대사가 있으면 그 대사만 셌어요.</p>
+        ${c.notes.length ? renderList(c.notes) : `<p class="bt-note">${ico('circle-check')} 프로필과 크게 어긋난 점이 없어요.</p>`}
+        ${body ? `<div class="bt-stat-table-wrap"><table class="bt-stat-table bt-text-table"><thead><tr><th>항목</th><th>말</th><th class="num">앞</th><th class="num">뒤</th></tr></thead><tbody>${body}</tbody></table></div>` : ''}
+        <p class="bt-note">대략 센 값이에요. 프로필 칸이 설명으로 적혀 있으면(예: 이름을 막 부름) 0번으로 나올 수 있어요.</p>`;
+}
+
+function contextTableHtml(rows) {
+    rows = arr(rows);
+    if (!rows.length) return '';
+    return `<div class="bt-vctx"><span class="bt-explain-label">상대·상황별 말투</span><div class="bt-stat-table-wrap"><table class="bt-stat-table bt-text-table"><thead><tr><th>상대</th><th>상황</th><th>1인칭</th><th>호칭</th><th>어미·격식</th></tr></thead><tbody>${rows.map(r => `<tr><td>${escapeHtml(r.listener || '')}</td><td>${escapeHtml(r.situation || '')}</td><td>${escapeHtml(r.first_person || '')}</td><td>${escapeHtml(r.address || '')}</td><td>${escapeHtml(r.endings || '')}${r.example ? `<small>${escapeHtml(r.example)}</small>` : ''}</td></tr>`).join('')}</tbody></table></div></div>`;
+}
+
+function openProfileEditor(article, path, vp) {
+    if (!article) return;
+    const fields = VOICE_EDIT_FIELDS[path === 'canon' ? 'canon' : 'speech'];
+    const node = profileNode(vp.profile, path) || {};
+    const locks = vp.locks?.[path] || {};
+    const title = path === 'canon' ? '원작 성격' : versionTitle(path.replace(/^speech\./, ''));
+    const base = `bt_vedit_${path.replace(/\W/g, '_')}`;
+    article.innerHTML = `
+        <div class="bt-vcard-head"><h4>${title} 고치기</h4></div>
+        <p class="bt-note">목록은 한 줄에 하나씩 적어요. 잠근 칸은 프로필을 다시 만들어도 그대로 남아요. 검증은 고친 값으로 해요.</p>
+        <div class="bt-stack">${fields.map(([f, label, kind], i) => {
+            const val = node[f];
+            const text = kind === 'list' ? arr(val).join('\n') : String(val ?? '');
+            const id = `${base}_${i}`;
+            const control = kind === 'list'
+                ? `<textarea id="${id}" class="bt-input" rows="3" data-f="${f}">${escapeHtml(text)}</textarea>`
+                : `<input id="${id}" class="bt-input" type="text" data-f="${f}" value="${escapeHtml(text)}">`;
+            return `<div class="bt-vedit-row"><label class="bt-field-label" for="${id}">${label}</label>${control}
+                <label class="bt-fixcheck bt-vlock"><input type="checkbox" data-lock="${f}" ${locks[f] !== undefined ? 'checked' : ''}><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span><span>잠금</span></label></div>`;
+        }).join('')}</div>
+        <div class="bt-actions bt-actions-end"><button type="button" class="bt-btn bt-vedit-cancel"><span>취소</span></button><button type="button" class="bt-btn bt-btn-primary bt-vedit-save">${ico('floppy-disk')}<span>저장</span></button></div>`;
+    article.querySelector('.bt-vedit-cancel').addEventListener('click', () => renderVoiceProfile(vp));
+    article.querySelector('.bt-vedit-save').addEventListener('click', () => saveProfileEdit(article, path, fields).catch(e => btError(`저장 실패: ${e.message}`)));
+}
+
+async function saveProfileEdit(article, path, fields) {
+    if (running) { toastr.warning('다른 작업이 끝난 뒤에 저장해 주세요'); return; }
+    const char = getCurrentCharacter();
+    if (!char) { btError('1:1 캐릭터 채팅을 열어주세요'); return; }
+    const cd = await loadVoiceData(char);
+    const vp = cd.voiceProfile;
+    if (!vp?.profile) { btError('프로필이 없어요. 먼저 만들어 주세요.'); return; }
+    const node = profileNode(vp.profile, path, true);
+    const locks = { ...(vp.locks?.[path] || {}) };
+    const macro = (t) => userNameToMacro(t, char).text;
+    for (const [f, , kind] of fields) {
+        const raw = article.querySelector(`[data-f="${f}"]`)?.value ?? '';
+        const val = kind === 'list' ? raw.split('\n').map(x => macro(x.trim())).filter(Boolean) : macro(raw.trim());
+        node[f] = val;
+        if (article.querySelector(`[data-lock="${f}"]`)?.checked) locks[f] = val; else delete locks[f];
+    }
+    vp.locks = { ...(vp.locks || {}), [path]: locks };
+    if (!Object.keys(locks).length) delete vp.locks[path];
+    vp.edited = Date.now();
+    await saveVoiceData(char, cd);
+    renderVoiceProfile(vp);
+    toastr.success('프로필을 고쳤어요. 다음 검증부터 고친 값으로 봐요.');
 }
 
 function sanitizeVoiceResult(r) {
@@ -4489,6 +4735,8 @@ async function runVoiceCheck(setKey = 'ja_ko') {
         }
 
         const prof = sanitizeProfile(structuredClone(charData.voiceProfile.profile || {}));
+        const locks = charData.voiceProfile.locks || {};
+        const traits = traitList(prof);
         const fanon = prof.personality?.fanon || {};
         const card = truncate(collectCard(char), 6000);
         const note = charData.authorNote ? `[Creator's note — intentional AU / setting changes (do not deduct)]\n${charData.authorNote}` : '';
@@ -4512,6 +4760,8 @@ async function runVoiceCheck(setKey = 'ja_ko') {
                 `Review ONLY the ${VOICE_VERSIONS[v].desc} version of the character's speech.`,
                 set.focus,
                 'Judge first-person pronoun, how they address others, register/politeness, sentence endings, dialect/accent, verbal tics and catchphrases. Dialect matters a lot: missing, wrong or over-exaggerated dialect is a major problem.',
+                'LISTENER AND SITUATION: if the reference has "by_context", first work out who {{char}} is talking to and the situation of each line, then judge the line against the matching row (fall back to the default fields when no row matches). Speech that follows the matching row is correct, never a register or address error. checks.context = "ok" when lines follow the matching rows, "bad" when they use the wrong speech for that listener or situation, "n/a" when there is no by_context or no matching scene.',
+                'CREATOR-FIXED FIELDS: values the creator set by hand are ground truth for this check.',
                 'Quote the exact bot line for every problem and give a corrected rewrite IN THAT LANGUAGE.',
                 `If there are no bot lines in ${VOICE_VERSIONS[v].lang} (neither chat nor sample), set status "no_sample" and score null, but still fill style_ko and personality_ko from the reference.`,
                 'BOT FIXES: what the creator should change in the CURRENT bot (card, example dialogue, system prompt, lorebook) so these speech problems go away. Concrete and actionable, most important first. Empty list if fine.',
@@ -4522,13 +4772,14 @@ async function runVoiceCheck(setKey = 'ja_ko') {
                 ' "style_ko": "<how the character originally talks in this version (example expressions + meaning)>",',
                 ' "personality_ko": "<how the personality comes across in this version>",',
                 ' "bot_style_ko": "<how the bot actually talked in this version; empty if no sample>",',
-                ' "checks": {"first_person": "ok|bad|n/a", "address": "ok|bad|n/a", "register": "ok|bad|n/a", "dialect": "ok|bad|n/a", "tics": "ok|bad|n/a"},',
+                ' "checks": {"first_person": "ok|bad|n/a", "address": "ok|bad|n/a", "register": "ok|bad|n/a", "dialect": "ok|bad|n/a", "tics": "ok|bad|n/a", "context": "ok|bad|n/a"},',
                 ' "comment": "",',
                 ' "flagged": [{"line": "", "problem": "", "rewrite": "", "rewrite_ko": "<Korean meaning of the rewrite; empty for the Korean version>"}],',
                 ` "bot_fixes": [{"priority": "high"|"medium"|"low", "what": "", "where": "description|personality|mes_example|first_mes|system_prompt|post_history|lorebook|author_note", "how": "", "paste": "<ready-to-paste text (PASTE TEXT LANGUAGE rule) — sample lines and directorial cues rather than rule lists>", ${FUN_IMPACT_DOC}}]}`,
             ].join('\n');
             const prompt = [
                 `[Reference — ${v} speech]\n${JSON.stringify(prof.speech?.[v] ?? {}, null, 1)}`,
+                locks[`speech.${v}`] ? `[Creator-fixed fields for ${v} — ground truth]\n${JSON.stringify(locks[`speech.${v}`], null, 1)}` : '',
                 prof.dialect_mapping ? `[Dialect / speech mapping]\n${prof.dialect_mapping}` : '',
                 note,
                 `[Character card]\n${card}`,
@@ -4558,15 +4809,17 @@ async function runVoiceCheck(setKey = 'ja_ko') {
             `Language pair: ${versions.map(v => VOICE_VERSIONS[v].desc).join(' / ')}. ${set.focus}`,
             'PERSONALITY: canon_score = faithful to the original; fanon_score = matches the fan interpretation of the given fandoms. Say which way the bot leans. OOC moments must quote the bot line.',
             'compare_ko: explain in Korean how speech and personality FEEL different between the two versions, with concrete words/expressions and their meaning.',
+            traits.length ? 'TRAIT TABLE: for each trait in [Traits to judge], in the same order and with the same wording, give a verdict: "kept" (the bot clearly showed it), "partial" (shown weakly or mixed), "broken" (the bot acted against it), "na" (no scene gave a chance to show it). "evidence" = a short exact quote of the bot line that decides it (empty for "na"). Give verdicts only; do not compute a score.' : '',
             'Limits: ooc_moments ≤ 3, card_suggestions ≤ 4, summary 2-3 sentences, compare_ko 3-5 sentences.',
             common,
             'Shape:',
             '{"summary": "", "compare_ko": "",',
             ' "personality": {"canon_score": <0-100>, "fanon_score": <0-100>, "leaning": "canon"|"fanon"|"balanced"|"neither", "canon_comment": "", "fanon_comment": "", "ooc_moments": [{"line": "", "problem": "", "fix": ""}]},',
-            ` "card_suggestions": [{"field": "description|personality|mes_example|first_mes|lorebook|system_prompt", "action": "add|edit|remove", "text": "", "reason": "", ${FUN_IMPACT_DOC}}]}`,
-        ].join('\n');
+            ` "card_suggestions": [{"field": "description|personality|mes_example|first_mes|lorebook|system_prompt", "action": "add|edit|remove", "text": "", "reason": "", ${FUN_IMPACT_DOC}}]${traits.length ? ',\n "traits": [{"trait": "", "verdict": "kept"|"partial"|"broken"|"na", "evidence": ""}]' : ''}}`,
+        ].filter(Boolean).join('\n');
         const overviewPrompt = [
             `[Canon personality]\n${JSON.stringify(prof.personality?.canon ?? {}, null, 1)}`,
+            traits.length ? `[Traits to judge]\n${traits.map(t => `- ${t}`).join('\n')}` : '',
             `[Fanon — ${set.fanon.join(', ')} fandoms]\n${JSON.stringify({ ...Object.fromEntries(set.fanon.map(k => [k, fanon[k] ?? null])), divergence_from_canon: fanon.divergence_from_canon }, null, 1)}`,
             `[Speech summary per version]\n${versions.map(v => `${v}: ${prof.speech?.[v]?.style_ko || ''}`).join('\n')}`,
             `[Speech check summary]\n${digest}`,
@@ -4586,6 +4839,11 @@ async function runVoiceCheck(setKey = 'ja_ko') {
             personality: overview.personality || {},
             card_suggestions: overview.card_suggestions || [],
         });
+        if (traits.length) {
+            const ts = scoreTraits(traits, overview.traits, [chatLog, ...Object.values(samples)].join('\n'));
+            result.traits = ts.rows;
+            result.trait_score = ts.score;
+        }
 
         const hasNum = (v) => pctText(v) !== '—';
         if (!speechResults.some(r => hasNum(r.score)) && !hasNum(result.personality?.canon_score) && !hasNum(result.personality?.fanon_score)) {
@@ -4773,19 +5031,22 @@ function renderVoiceProfile(vp) {
         return;
     }
     const p = sanitizeProfile(structuredClone(vp.profile));
-    if (meta) meta.textContent = new Date(vp.time).toLocaleString();
+    if (meta) meta.textContent = `${new Date(vp.time).toLocaleString()}${vp.edited ? ' · 직접 고침' : ''}`;
+    const lk = (path, f, label) => vp.locks?.[path]?.[f] !== undefined ? `${label} ${ico('lock')}` : label;
+    const editBtn = (path) => `<button type="button" class="bt-linkbtn bt-vedit" data-path="${path}">${ico('pen-to-square')} 고치기</button>`;
 
-    const speech = Object.entries(p.speech || {}).filter(([, sp]) => sp).map(([k, sp]) => `
+    const speech = Object.entries(p.speech || {}).filter(([, sp]) => sp && typeof sp === 'object').map(([k, sp]) => `
         <article class="bt-vcard">
-            <div class="bt-vcard-head"><h4>${versionTitle(k)}</h4>${confTag(sp.confidence)}${sp.available === false ? '<span class="bt-tag bt-tag-ghost">공식판 없음</span>' : ''}</div>
+            <div class="bt-vcard-head"><h4>${versionTitle(k)}</h4>${confTag(sp.confidence)}${sp.available === false ? '<span class="bt-tag bt-tag-ghost">공식판 없음</span>' : ''}${editBtn(`speech.${k}`)}</div>
             ${sp.style_ko ? `<div class="bt-explain"><span class="bt-explain-label">말투</span><div class="bt-prose">${prose(sp.style_ko)}</div></div>` : ''}
             ${sp.personality_ko ? `<div class="bt-explain"><span class="bt-explain-label">성격</span><div class="bt-prose">${prose(sp.personality_ko)}</div></div>` : ''}
             ${kvRows([
-                ['1인칭', sp.first_person], ['호칭', sp.second_person], ['격식', sp.register],
-                ['어미·문법', sp.sentence_endings], ['사투리', sp.dialect],
-                ['말버릇', sp.verbal_tics, 'chips'], ['명대사', sp.catchphrases, 'chips'],
-                ['예시', sp.sample_lines, 'list'], ['금지', sp.dont, 'dont'],
+                [lk(`speech.${k}`, 'first_person', '1인칭'), sp.first_person], [lk(`speech.${k}`, 'second_person', '호칭'), sp.second_person], [lk(`speech.${k}`, 'register', '격식'), sp.register],
+                [lk(`speech.${k}`, 'sentence_endings', '어미·문법'), sp.sentence_endings], [lk(`speech.${k}`, 'dialect', '사투리'), sp.dialect],
+                [lk(`speech.${k}`, 'verbal_tics', '말버릇'), sp.verbal_tics, 'chips'], [lk(`speech.${k}`, 'catchphrases', '명대사'), sp.catchphrases, 'chips'],
+                ['예시', sp.sample_lines, 'list'], [lk(`speech.${k}`, 'dont', '금지'), sp.dont, 'dont'],
             ])}
+            ${contextTableHtml(sp.by_context)}
         </article>`).join('');
 
     const c = p.personality?.canon || {};
@@ -4794,16 +5055,19 @@ function renderVoiceProfile(vp) {
         `<dt>${label}</dt><dd>${renderList(f[k].popular_interpretations)}${chips(f[k].tags_memes, 'bt-chips-sm')}</dd>`).join('');
 
     view.innerHTML = `
+        <div class="bt-actions"><button type="button" id="bt_vcount" class="bt-btn bt-btn-sm">${ico('calculator')}<span>채팅 말투 세기</span></button><span class="bt-note">AI를 쓰지 않아요. 지금 채팅의 봇 대사에서 1인칭·호칭·말버릇을 세요.</span></div>
+        <div id="bt_vcount_view"></div>
         <div class="bt-stack">${speech}</div>
         ${p.dialect_mapping ? `<div class="bt-callout">${ico('language')}<div class="bt-prose">${prose(p.dialect_mapping)}</div></div>` : ''}
         <article class="bt-vcard">
-            <div class="bt-vcard-head"><h4>원작 성격</h4>${confTag(c.confidence)}</div>
+            <div class="bt-vcard-head"><h4>원작 성격</h4>${confTag(c.confidence)}${editBtn('canon')}</div>
+            ${vp.locks?.canon?.core_traits !== undefined ? `<p class="bt-note">${ico('lock')} 핵심 성격은 잠겨 있어요.</p>` : ''}
             ${chips(c.core_traits)}
             ${kvRows([
-                ['가치관', c.values], ['감정 표현', c.emotional_expression],
+                ['가치관', c.values], [lk('canon', 'emotional_expression', '감정 표현'), c.emotional_expression],
                 ['좋아함', c.likes, 'chips'], ['싫어함', c.dislikes, 'chips'],
                 ['관계', arr(c.relationships).map(r => `${r.name} — ${r.dynamic}`), 'list'],
-                ['행동 패턴', c.behaviors, 'list'],
+                [lk('canon', 'behaviors', '행동 패턴'), c.behaviors, 'list'],
             ])}
         </article>
         <article class="bt-vcard">
@@ -4813,6 +5077,8 @@ function renderVoiceProfile(vp) {
         </article>
         ${p.notes ? `<p class="bt-note">${ico('circle-info')} ${escapeHtml(p.notes)}</p>` : ''}
 `;
+    view.querySelectorAll('.bt-vedit').forEach(b => b.addEventListener('click', () => openProfileEditor(b.closest('.bt-vcard'), b.dataset.path, vp)));
+    $id('vcount')?.addEventListener('click', () => { const out = $id('vcount_view'); if (out) out.innerHTML = voiceCountHtml(countVoiceInChat(vp)); });
 }
 
 let currentVoiceSet = 'ja_ko';
@@ -4860,7 +5126,7 @@ function renderVoiceResult(entry, prev) {
     // results saved before v4.1.1 could be completely empty (an empty AI answer was stored as {})
     const hollow = pc === null && pf === null && !r.summary && !arr(r.speech).some(sp => sp && (sp.score != null || sp.style_ko || sp.comment || arr(sp.flagged).length));
     const pp = prev?.result?.personality;
-    const checkLabel = { first_person: '1인칭', address: '호칭', register: '격식', dialect: '사투리', tics: '말버릇' };
+    const checkLabel = { first_person: '1인칭', address: '호칭', register: '격식', dialect: '사투리', tics: '말버릇', context: '상대별' };
     const leanLabel = { canon: '원작 캐해에 가까워요', fanon: '2차 캐해에 가까워요', balanced: '원작과 2차 캐해 사이 균형', neither: '둘 다와 거리가 있어요' };
     const leanPos = { canon: 12, balanced: 50, fanon: 88, neither: 50 }[p.leaning] ?? 50;
 
@@ -4923,6 +5189,10 @@ function renderVoiceResult(entry, prev) {
             </dl>
         </div>`).join('');
 
+    const traitRows = arr(r.traits);
+    const traitsHtml = traitRows.length ? `<h4 class="bt-subhead">특성별 판정</h4>
+        <div class="bt-stat-table-wrap"><table class="bt-stat-table bt-text-table"><thead><tr><th>특성</th><th>판정</th><th>근거 대사</th></tr></thead><tbody>${traitRows.map(t => `<tr><td>${escapeHtml(t.trait)}</td><td><span class="bt-check bt-check-${TRAIT_VERDICT[t.verdict]?.cls || 'na'}">${escapeHtml(TRAIT_VERDICT[t.verdict]?.label || '')}</span></td><td>${t.evidence ? escapeHtml(t.evidence) : '<span class="bt-muted">—</span>'}${t.unverified ? '<small>대사에서 그대로 찾지 못한 인용이에요</small>' : ''}</td></tr>`).join('')}</tbody></table></div>
+        <p class="bt-note">점수는 판정으로 계산했어요: 지킴 1, 부분 0.5, 어김 0, 판단 못 함은 빼고 평균.</p>` : '';
     const sugg = arr(r.card_suggestions).map((sg, i) => suggestionHtml(sg, i, 'bt-vcopy', 'bt-vapply')).join('');
     const samples = Object.entries(entry.samples || {}).map(([v, t]) =>
         `<dt>${codeTag(v)}</dt><dd><pre class="bt-paste">${escapeHtml(t)}</pre></dd>`).join('');
@@ -4962,12 +5232,14 @@ function renderVoiceResult(entry, prev) {
             <div class="bt-meters">
                 ${meterHtml('원작 캐해 일치도', pc, { sub: p.canon_comment, delta: deltaHtml(pc, pp?.canon_score) })}
                 ${meterHtml(`2차 캐해 일치도 <small class="bt-muted">${escapeHtml(arr(set.fanon).map(k => FANON_LANGS[k]).join(', '))}</small>`, pf, { sub: p.fanon_comment, delta: deltaHtml(pf, pp?.fanon_score) })}
+                ${r.trait_score != null ? meterHtml('특성 지킴 점수', r.trait_score, { sub: '아래 특성별 판정표로 계산했어요.', delta: deltaHtml(r.trait_score, prev?.result?.trait_score) }) : ''}
             </div>
             <div class="bt-lean">
                 <div class="bt-lean-labels"><span>원작</span><span>2차</span></div>
                 <div class="bt-lean-track"><span class="bt-lean-dot" style="left:${leanPos}%"></span></div>
                 <p class="bt-lean-caption">${escapeHtml(leanLabel[p.leaning] || p.leaning || '')}</p>
             </div>
+            ${traitsHtml}
             ${ooc ? `<h4 class="bt-subhead">캐붕 의심 장면</h4><div class="bt-stack">${ooc}</div>` : ''}
         </section>
 
@@ -6246,6 +6518,7 @@ async function flushCardSaves() {
     if (!pendingCardSaves.size) return true;
     setStatus('💾 카드 저장을 확인하는 중…');
     const ok = (await Promise.all([...pendingCardSaves])).every(Boolean);
+    endProgress('💾 카드 저장을 확인하는 중…');
     if (!ok) toastr.warning('카드 저장이 확인되지 않았어요. 캐릭터 편집 화면에서 저장됐는지 한 번 확인해 주세요.', '봇 테스터', { timeOut: 8000 });
     return ok;
 }
@@ -8492,7 +8765,7 @@ async function compressText({ text, label, kind, level, keepExamples, positive, 
         `Target length: about ${target} tokens (original ≈ ${inTok}). ${L.rule}`,
         isReference ? '' : DIET_PRINCIPLES,
         'Rules:',
-        toEnglish ? `- Rewrite in compact English (big token saving).\n${pasteLangRule(charData)}` : '- Keep the SAME language as the original. Do not translate.',
+        toEnglish ? `- Rewrite in compact English (big token saving).\n${pasteLangRule(charData, { fixStyle: false })}` : '- Keep the SAME language as the original. Do not translate.',
         (!toEnglish && !isReference) ? `- ${macroNameRule()}` : '',
         isReference ? '' : DIET_FORMAT_RULE,
         '- Keep every macro exactly as written ({{char}}, {{user}}, <START>, etc.).',
@@ -8539,7 +8812,7 @@ async function splitToLore({ text, label, level, keepExamples, protectFun = true
         `Target CORE length: about ${target} tokens (original ≈ ${inTok}). ${L.rule}`,
         DIET_PRINCIPLES,
         'Rules:',
-        toEnglish ? `- Rewrite CORE and lore content in compact English (big token saving).\n${pasteLangRule(charData, { keys: true })}` : '- Keep the SAME language as the original. Keep every macro exactly ({{char}}, {{user}}).',
+        toEnglish ? `- Rewrite CORE and lore content in compact English (big token saving).\n${pasteLangRule(charData, { keys: true, fixStyle: false })}` : '- Keep the SAME language as the original. Keep every macro exactly ({{char}}, {{user}}).',
         toEnglish ? '' : `- ${macroNameRule()}`,
         DIET_FORMAT_RULE,
         '- Nothing may be lost: every fact is either in CORE or in a lore entry (or listed in <removed> as a true duplicate).',
@@ -9724,7 +9997,7 @@ async function pinAnchorToChatNote() {
         try {
             const cd = await loadCharData(char);
             const en = stripReasoning(await withTimer('📝 작가 노트를 영어로 줄이는 중…', callLLM({
-                system: ['Convert this roleplay continuity note into a compact English author\'s note for the model. Keep every fact; no preamble, no markdown headers. Start with: "In this chat, keep playing {{char}} like this (overrides the card where they differ):"', pasteLangRule(cd)].join('\n'),
+                system: ['Convert this roleplay continuity note into a compact English author\'s note for the model. Keep every fact; no preamble, no markdown headers. Start with: "In this chat, keep playing {{char}} like this (overrides the card where they differ):"', pasteLangRule(cd, { fixStyle: false })].join('\n'),
                 prompt: body,
                 profileId: getSettings().evalProfile,
                 maxTokens: 3000,
