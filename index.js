@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.8.3';
+const BT_VERSION = '4.9.1';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -56,6 +56,7 @@ const defaultSettings = Object.freeze({
     legacyMode: 'changed',  // changed = earlier text of changed fields | diff = AI summary of differences
     pasteKeepLines: true,   // spoken lines inside quotes keep the character's chat language
     funReferenceSamples: '', // short quotes from the reference bot (format examples for restyle)
+    funReferenceStyle: null, // v4.9.0: per-field rules, layout skeletons and measured shapes of the reference bot
     accent: 'periwinkle',
     panelPos: null,          // {x, y} in px, null = default dock
     panelWidth: null,        // user-resized width (desktop only)
@@ -7965,7 +7966,11 @@ const DIET_LEVELS = {
 const DIET_MODES = {
     compress: { label: '압축', desc: '같은 칸 안에서 짧게 정리해요' },
     split: { label: '로어북으로 나누기', desc: '핵심만 남기고 상황별 설정은 키워드 로어북으로 옮겨요' },
+    pick: { label: '원문 고르기', desc: '문장을 다시 쓰지 않고 남길 원문만 골라요. 말투·대사가 그대로 남는 대신 덜 줄어요' },
 };
+
+/** v4.9.1: rewriting into another notation can shift results between models (He et al. 2024), so keep the card's own format. */
+const DIET_FORMAT_RULE = '- Keep the original formatting style (prose, lists, bracket/W++/PList notation, headers). Do not convert it into JSON, W++ or any other notation.';
 
 /** Research-based principles shared by every diet prompt. */
 const DIET_PRINCIPLES = [
@@ -8015,7 +8020,7 @@ async function dietTargets(char) {
                     id: `l:${e.uid}`, kind: 'lore', world: worldName, uid: e.uid,
                     label: `로어북: ${e.comment || arr(e.key).slice(0, 3).join(', ') || `#${e.uid}`}`,
                     text: String(e.content), tokens: await countTokens(String(e.content)), constant: !!e.constant,
-                    cost: e.constant ? 'lorec' : 'lorek',
+                    cost: e.constant ? 'lorec' : 'lorek', comment: String(e.comment || ''), keys: arr(e.key).map(String),
                 });
             }
         } catch (err) { console.warn(LOG, 'diet lore load failed', err); }
@@ -8098,6 +8103,8 @@ async function compressText({ text, label, kind, level, keepExamples, positive, 
         isReference ? '' : DIET_PRINCIPLES,
         'Rules:',
         toEnglish ? `- Rewrite in compact English (big token saving).\n${pasteLangRule(charData)}` : '- Keep the SAME language as the original. Do not translate.',
+        (!toEnglish && !isReference) ? `- ${macroNameRule()}` : '',
+        isReference ? '' : DIET_FORMAT_RULE,
         '- Keep every macro exactly as written ({{char}}, {{user}}, <START>, etc.).',
         '- Keep names, speech style, first-person pronoun, dialect, catchphrases, relationships, key backstory and anything that changes behaviour.',
         keepExamples ? '- Keep quoted lines / example dialogue VERBATIM (you may drop some examples, but never rewrite a kept line).' : '- You may shorten example lines, but keep the character\'s voice.',
@@ -8143,6 +8150,8 @@ async function splitToLore({ text, label, level, keepExamples, protectFun = true
         DIET_PRINCIPLES,
         'Rules:',
         toEnglish ? `- Rewrite CORE and lore content in compact English (big token saving).\n${pasteLangRule(charData, { keys: true })}` : '- Keep the SAME language as the original. Keep every macro exactly ({{char}}, {{user}}).',
+        toEnglish ? '' : `- ${macroNameRule()}`,
+        DIET_FORMAT_RULE,
         '- Nothing may be lost: every fact is either in CORE or in a lore entry (or listed in <removed> as a true duplicate).',
         '- Never move voice, personality core, relationship to {{user}}, or fun mechanics into lore — those must stay in CORE.',
         keepExamples ? '- Keep quoted lines verbatim.' : '',
@@ -8176,6 +8185,210 @@ async function splitToLore({ text, label, level, keepExamples, protectFun = true
         mode: 'split', compressed: core, lore, removed: tagLines(raw, 'removed'), funRisk: tagLines(raw, 'fun_risk'),
         before: inTok, after: await countTokens(core),
     };
+}
+
+// --- v4.9.1: pick mode, result checks, cache-breaking macros, keyword checks ---
+// Extractive "keep these sentences" beats rewriting for faithfulness (LLMLingua-2; Jha et al. 2024).
+
+/** Cuts a field into units: lines; ``` blocks whole; <START> blocks whole in example dialogue; long lines at sentence ends outside quotes/macros. */
+function dietUnits(text, field = '') {
+    const src = String(text || '').replace(/\r\n?/g, '\n');
+    if (field === 'mes_example') {
+        return src.split(/(?=^<START>)/im).filter(b => b.trim()).map(b => ({ text: b.replace(/\s+$/, ''), sep: '\n', fixed: false }));
+    }
+    const units = [];
+    const lines = src.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const sep = i < lines.length - 1 ? '\n' : '';
+        if (/^\s*```/.test(line)) {
+            let j = i;
+            while (j + 1 < lines.length && !/^\s*```/.test(lines[j + 1])) j++;
+            j = Math.min(j + 1, lines.length - 1);
+            units.push({ text: lines.slice(i, j + 1).join('\n'), sep: j < lines.length - 1 ? '\n' : '', fixed: false });
+            i = j;
+            continue;
+        }
+        if (!line.trim()) { if (units.length) units[units.length - 1].sep += sep; continue; }
+        if (/^\s*<START>\s*$/i.test(line)) { units.push({ text: line, sep, fixed: true }); continue; }
+        const pieces = line.length > 300 ? splitSentencesSafe(line) : [{ text: line, sep: '' }];
+        pieces.forEach((p, k) => units.push({ text: p.text, sep: k === pieces.length - 1 ? p.sep + sep : p.sep, fixed: false }));
+    }
+    return units;
+}
+
+/** Sentence cut after . ! ? 。！？… when not inside quotes, brackets or {{macros}}. */
+function splitSentencesSafe(line) {
+    const open = { '"': '"', '“': '”', '「': '」', '『': '』', '(': ')', '（': '）', '[': ']' };
+    const stack = [];
+    const out = [];
+    let start = 0;
+    for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (line.startsWith('{{', i)) { const end = line.indexOf('}}', i); if (end > 0) { i = end + 1; continue; } }
+        if (stack.length && ch === stack[stack.length - 1]) { stack.pop(); continue; }
+        if (open[ch] && !(ch === '"' && stack[stack.length - 1] === '"')) { stack.push(open[ch]); continue; }
+        if (!stack.length && /[.!?。！？…]/.test(ch) && /\s/.test(line[i + 1] || '')) {
+            let j = i + 1;
+            while (j < line.length && /\s/.test(line[j])) j++;
+            out.push({ text: line.slice(start, i + 1), sep: line.slice(i + 1, j) });
+            start = j;
+            i = j - 1;
+        }
+    }
+    if (start < line.length) out.push({ text: line.slice(start), sep: '' });
+    return out.length ? out : [{ text: line, sep: '' }];
+}
+
+/** "1, 3-5, 99" → Set of valid unit numbers (1-based). */
+function parseKeepList(raw, n) {
+    const keep = new Set();
+    for (const m of String(raw || '').matchAll(/(\d+)\s*[-~–]\s*(\d+)|(\d+)/g)) {
+        const a = Number(m[1] || m[3]);
+        const b = Number(m[2] || m[3]);
+        for (let k = Math.max(1, Math.min(a, b)); k <= Math.min(n, Math.max(a, b)); k++) keep.add(k);
+    }
+    return keep;
+}
+
+/** Joins kept units verbatim; a dropped unit's line break is carried so lines never fuse. */
+function rebuildUnits(units, keep) {
+    let out = '';
+    units.forEach((u, i) => {
+        if (u.fixed || keep.has(i + 1)) { out += u.text + u.sep; return; }
+        if (/\n/.test(u.sep) && out && !out.endsWith('\n')) out = out.replace(/[ \t]+$/, '') + '\n';
+    });
+    return out.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+const PICK_LEVEL_RULE = {
+    light: 'Drop only exact repeats, duplicated facts and decoration with nothing under it.',
+    normal: 'Also drop trivia that never changes a scene.',
+    strong: 'Keep only units that change how the character talks and acts, plus facts a scene really needs.',
+};
+
+/** Keeps chosen original units verbatim — nothing is rewritten. */
+async function pickSentences({ text, label, kind, field = '', level, protectFun = true, charData = null, context = '' }) {
+    const inTok = await countTokens(text);
+    const units = dietUnits(text, field);
+    const free = units.filter(u => !u.fixed).length;
+    if (free < 3) throw new Error('나눌 문장이 너무 적어서 고를 수 없어요. 압축 방식을 써 주세요');
+    const L = DIET_LEVELS[level] || DIET_LEVELS.normal;
+    const target = Math.max(40, Math.round(inTok * L.ratio));
+    const system = [
+        'You shorten a SillyTavern character card field WITHOUT rewriting it: you only choose which numbered units to keep. Kept units are pasted back verbatim, so wording, voice and quoted lines stay exactly as written.',
+        `Keep roughly ${target} of the original ≈ ${inTok} tokens. ${PICK_LEVEL_RULE[level] || PICK_LEVEL_RULE.normal}`,
+        'Rules:',
+        '- The test for every unit: does it change how the character responds in a scene? If never, it can go.',
+        '- Drop exact repeats and facts stated twice (also when another part of the card shown as context already says it), and decoration such as separators or headers left with nothing under them.',
+        '- Keep a header together with the lines under it, and a setup line together with its follow-up.',
+        '- Keep the units that carry the character\'s voice, how they treat {{user}}, and any {{char}}/{{user}} macro rule.',
+        field === 'mes_example' ? '- Each unit is one whole example block. Keep 2-3 strong, distinct examples and drop the weakest or most repetitive.' : '',
+        kind === 'lore' ? '- This is a lorebook entry: keep the units that name its subject so it still makes sense on its own.' : '',
+        protectFun ? funProtectRules(charData) : `${botTypeGuide(charData)}\n${caehGuide(charData)}`,
+        NO_SHIP_RULE,
+        'Output format (no markdown fences):',
+        '<keep>comma-separated unit numbers and ranges, e.g. 1,2,5-9</keep>',
+        '<removed>',
+        '- one line per dropped unit or merged duplicate, in Korean (say what it was)',
+        '</removed>',
+        '<fun_risk>',
+        '- one line per flavor/fun element that became weaker, in Korean (leave empty if none)',
+        '</fun_risk>',
+    ].filter(Boolean).join('\n');
+    const prompt = [
+        context ? `[Other parts of this card — context for spotting duplicates only]\n${truncate(context, 6000)}` : '',
+        `[${label} — numbered units]\n${units.map((u, i) => `[${i + 1}]${u.fixed ? ' (always kept)' : ''} ${u.text}`).join('\n')}`,
+    ].filter(Boolean).join('\n\n');
+    const raw = await requestTagged({ system: withCustom(system, 'diet'), prompt, maxTokens: units.length * 6 + 1500, lastTag: 'keep', label: `🔎 ${label}` });
+    const keepRaw = pickTag(raw, 'keep');
+    if (!/\d/.test(keepRaw)) throw new Error('고른 번호를 읽지 못했어요');
+    const keep = parseKeepList(keepRaw, units.length);
+    if (![...keep].some(k => !units[k - 1].fixed)) throw new Error('남길 문장을 하나도 고르지 않았어요');
+    const compressed = rebuildUnits(units, keep);
+    return { mode: 'pick', compressed, removed: tagLines(raw, 'removed'), funRisk: tagLines(raw, 'fun_risk'), before: inTok, after: await countTokens(compressed) };
+}
+
+const DIET_MACROS = [['{{user}}', /\{\{user\}\}/gi], ['{{char}}', /\{\{char\}\}/gi], ['<START>', /<START>/gi]];
+const DIET_QUOTE_RE = /"[^"\n]{4,400}"|“[^”\n]{4,400}”|「[^」\n]{4,400}」|『[^』\n]{4,400}』/g;
+
+/** Names the result must not lose: the character's name and the lorebook's titles/keywords (no guessing at common nouns). */
+function dietKnownNames(targets, persona = '') {
+    const charName = String(ctx().name2 || '').trim();
+    const raw = [charName];
+    for (const t of targets) if (t.kind === 'lore') raw.push(t.comment, ...(t.keys || []));
+    return [...new Set(raw.map(x => String(x || '').trim()))]
+        .filter(x => [...x].length >= 2 && x.length <= 20 && x !== persona && !/^\/.+\/[a-z]*$/i.test(x) && !/^\{\{.*\}\}$/.test(x));
+}
+
+/** 0-token checks on a diet result: macros, persona name, length, quoted lines, names. Warnings only. */
+function dietChecks(orig, r, { quotesKept = false, names = [], persona = '' } = {}) {
+    const out = [];
+    const src = String(orig || '');
+    const after = [r.compressed || '', ...(r.lore || []).map(e => e.content)].join('\n');
+    const count = (t, re) => (t.match(re) || []).length;
+    for (const [m, re] of DIET_MACROS) {
+        const a = count(src, re);
+        const b = count(after, re);
+        if (b < a) out.push(`${m} 표시가 ${a}개에서 ${b}개로 줄었어요. 빠진 곳이 없는지 보세요.`);
+    }
+    if (persona && !src.includes(persona) && after.includes(persona)) out.push(`유저 이름 “${persona}”이(가) 새로 들어갔어요. 카드 글에서는 {{user}}로 바꿔 주세요.`);
+    if (r.after >= r.before) out.push('원본보다 줄지 않았어요. 적용하지 않아도 돼요.');
+    if (quotesKept) {
+        const changed = [...new Set(String(r.compressed || '').match(DIET_QUOTE_RE) || [])].filter(q => !src.includes(q));
+        if (changed.length) out.push(`원문과 달라진 대사 ${changed.length}개: ${changed.slice(0, 2).map(q => truncate(q, 40)).join(' ')}`);
+    }
+    const lost = names.filter(n => src.includes(n) && !after.includes(n));
+    if (lost.length) out.push(`원본에 있던 이름이 빠졌어요: ${lost.slice(0, 5).join(', ')}`);
+    return out;
+}
+
+function dietCheckNote(r) {
+    return r?.checks?.length ? `적용 전에 확인하세요: ${r.checks.join(' / ')}` : '';
+}
+
+/** Macros whose value changes every turn (SillyTavern macro docs). In always-sent text near the top they break prompt caching. {{pick}} is stable per chat, so it is left out. */
+const VOLATILE_MACRO_RE = /\{\{\s*(?:random|roll|time(?:_UTC)?|date|weekday|isotime|isodate|datetimeformat|idle_?duration|timeDiff|lastMessage(?:Id)?|lastUserMessage|lastCharMessage|lastSwipeId|currentSwipeId|input|summary|getvar|getglobalvar)\b[^}]*\}\}|\{\{[.$][\w-]+\}\}/gi;
+const CACHE_FRONT_FIELDS = ['description', 'personality', 'scenario', 'system_prompt'];
+
+function volatileMacroLines(targets) {
+    const out = [];
+    for (const t of targets) {
+        const front = (t.kind === 'field' && CACHE_FRONT_FIELDS.includes(t.field)) || t.cost === 'lorec';
+        if (!front) continue;
+        const found = String(t.text).match(VOLATILE_MACRO_RE) || [];
+        if (!found.length) continue;
+        const uniq = [...new Set(found.map(m => truncate(m, 28)))];
+        out.push(`${t.label}: ${uniq.slice(0, 3).join(', ')}${found.length > 1 ? ` (${found.length}개)` : ''}`);
+    }
+    return out;
+}
+
+function cacheNoteHtml(targets) {
+    const lines = volatileMacroLines(targets);
+    if (!lines.length) return '';
+    return `<div class="bt-diet-removed bt-diet-cache" role="note"><span>${ico('triangle-exclamation')} 프롬프트 캐시를 쓴다면 확인하세요</span>
+        <p class="bt-note">매번 값이 바뀌는 매크로가 앞쪽 칸에 있어요. 캐시는 앞부분이 똑같아야 맞아서, 비용이 덜 줄 수 있어요. 뒤쪽(Post-History 지시 등)으로 옮기는 방법이 있어요. 캐시를 안 쓰면 신경 쓰지 않아도 돼요.</p>
+        ${renderList(lines)}</div>`;
+}
+
+function recentChatTexts(n = 20) {
+    return arr(ctx().chat).filter(m => m && !m.is_system && typeof m.mes === 'string').slice(-n).map(m => m.mes.toLowerCase());
+}
+
+/** One short note on how a keyword entry will fire (plain substring check, case-insensitive; regex keys are skipped). */
+function dietKeywordNote(keys, { msgs = null, first = '', quietOk = false } = {}) {
+    const ks = arr(keys).map(k => String(k).trim()).filter(k => k && !/^\/.+\/[a-z]*$/i.test(k));
+    if (!ks.length) return '';
+    const short = ks.find(k => [...k].length < 2);
+    if (short) return `키워드 “${short}”는 너무 짧아서 엉뚱한 말에도 켜질 수 있어요`;
+    const list = msgs ?? recentChatTexts(20);
+    if (list.length < 6) return '';
+    const low = ks.map(k => k.toLowerCase());
+    const hits = list.filter(m => low.some(k => m.includes(k))).length;
+    if (hits / list.length >= 0.5) return `최근 채팅 ${list.length}개 중 ${hits}개에서 켜져서 거의 매번 들어가요`;
+    if (!quietOk && list.length >= 10 && !hits && !low.some(k => String(first).toLowerCase().includes(k))) return '최근 채팅에선 한 번도 안 켜졌어요 (필요할 때만 켜지는 건 정상이에요)';
+    return '';
 }
 
 // --- replace-apply with backup ---
@@ -8244,7 +8457,7 @@ async function applySplit(item, r) {
         toastr.warning('이 캐릭터에 연결된 로어북이 없어요. 캐릭터 편집 화면의 🌐 버튼으로 로어북을 연결한 뒤 다시 적용하세요.');
         return false;
     }
-    const note = r.lore.length ? `적용하면 “${worldName}” 로어북에 키워드 항목 ${r.lore.length}개가 새로 생겨요. 적용 기록에서 하나씩 되돌릴 수 있어요.` : '';
+    const note = [r.lore.length ? `적용하면 “${worldName}” 로어북에 키워드 항목 ${r.lore.length}개가 새로 생겨요. 적용 기록에서 하나씩 되돌릴 수 있어요.` : '', dietCheckNote(r)].filter(Boolean).join(' ');
     const ok = await applyReplace(item, r.compressed, { tag: '핵심', note });
     if (!ok) return false;
     let added = 0;
@@ -8318,7 +8531,9 @@ function updateDietModeNote() {
     const world = charWorldName(getCurrentCharacter());
     el.textContent = mode === 'split'
         ? `${DIET_MODES.split.desc}. Description·Personality·Scenario·Character Note에만 쓰여요 (다른 칸은 압축). ${world ? `적용하면 “${world}” 로어북에 항목이 생겨요.` : '⚠️ 연결된 로어북이 없어서 적용하려면 먼저 로어북을 연결해야 해요.'}`
-        : `${DIET_MODES.compress.desc}.`;
+        : mode === 'pick'
+            ? `${DIET_MODES.pick.desc}. 문장이 3개보다 적은 칸은 고를 게 없어서 건너뛰어요. “영어로 바꿔서 더 줄이기”는 이 방식에 쓰이지 않아요.`
+            : `${DIET_MODES.compress.desc}.`;
 }
 
 function isDefaultDietPick(t) {
@@ -8342,17 +8557,19 @@ async function refreshDietList() {
                 <span class="bt-eyebrow">매번 들어가는 토큰</span>
                 <b>${permTok.toLocaleString()}</b>
                 <small>${lvl[1]} · 답장마다 이만큼이 채팅 기억 대신 쓰여요</small>
-            </div>` : '';
+            </div>${cacheNoteHtml(dietCache)}` : '';
     }
     if (!dietCache.length) { list.innerHTML = '<p class="bt-note">줄일 내용이 없어요.</p>'; return; }
     const order = { perm: 0, lorec: 1, once: 2, fade: 3, lorek: 4 };
     const sorted = [...dietCache].sort((a, b) => (order[a.cost] - order[b.cost]) || (b.tokens - a.tokens));
     const max = Math.max(...dietCache.map(t => t.tokens), 1);
+    const msgs = recentChatTexts(20);
+    for (const t of dietCache) if (t.cost === 'lorek') t.kwNote = dietKeywordNote(t.keys, { msgs, first: rawCardValue(char, 'first_mes') });
     list.innerHTML = sorted.map(t => `
         <label class="bt-diet-row">
             <input type="checkbox" class="bt-diet-check" value="${escapeHtml(t.id)}" ${isDefaultDietPick(t) ? 'checked' : ''}>
             <span class="bt-checkmark" aria-hidden="true">${ico('check')}</span>
-            <span class="bt-diet-label"><b>${escapeHtml(t.label)}</b><small class="bt-diet-kind bt-diet-kind-${t.cost}" title="${escapeHtml(DIET_COST[t.cost].desc)}">${DIET_COST[t.cost].label}</small></span>
+            <span class="bt-diet-label"><b>${escapeHtml(t.label)}</b><small class="bt-diet-kind bt-diet-kind-${t.cost}" title="${escapeHtml(DIET_COST[t.cost].desc)}">${DIET_COST[t.cost].label}</small>${t.kwNote ? `<small class="bt-diet-kwnote">${escapeHtml(t.kwNote)}</small>` : ''}</span>
             <span class="bt-tokrow-bar"><i style="width:${Math.max(2, t.tokens / max * 100)}%"></i></span>
             <span class="bt-tokrow-n">${t.tokens.toLocaleString()}</span>
         </label>`).join('');
@@ -8381,10 +8598,11 @@ function renderDietResults() {
             const lore = r.mode === 'split' && r.lore?.length ? `
                 <div class="bt-diet-lore">
                     <span>${ico('book')} 키워드 로어북으로 옮길 항목 ${r.lore.length}개 <small>키워드가 나올 때만 들어가요</small></span>
-                    ${r.lore.map(e => `<details class="bt-disclosure bt-disclosure-sm"><summary><span><b>${escapeHtml(e.name)}</b> <small class="bt-muted">${escapeHtml(e.keys.join(', '))} · ${e.tokens ?? ''} 토큰</small></span>${ico('chevron-down')}</summary><pre class="bt-paste">${escapeHtml(e.content)}</pre></details>`).join('')}
+                    ${r.lore.map(e => `<details class="bt-disclosure bt-disclosure-sm"><summary><span><b>${escapeHtml(e.name)}</b> <small class="bt-muted">${escapeHtml(e.keys.join(', '))} · ${e.tokens ?? ''} 토큰</small>${e.kwNote ? ` <small class="bt-diet-kwnote">${escapeHtml(e.kwNote)}</small>` : ''}</span>${ico('chevron-down')}</summary><pre class="bt-paste">${escapeHtml(e.content)}</pre></details>`).join('')}
                 </div>` : '';
             return `<section class="bt-card">
-                <div class="bt-diet-head"><h4>${escapeHtml(t.label)}${r.mode === 'split' ? ' <small class="bt-muted">· 나누기</small>' : ''}</h4><span class="bt-diet-tok">${r.before.toLocaleString()} → <b>${r.after.toLocaleString()}</b> <span class="bt-delta ${p > 0 ? 'up' : 'down'}">−${p}%</span></span></div>
+                <div class="bt-diet-head"><h4>${escapeHtml(t.label)}${r.mode === 'split' ? ' <small class="bt-muted">· 나누기</small>' : r.mode === 'pick' ? ' <small class="bt-muted">· 원문 고르기</small>' : ''}</h4><span class="bt-diet-tok">${r.before.toLocaleString()} → <b>${r.after.toLocaleString()}</b> <span class="bt-delta ${p > 0 ? 'up' : 'down'}">−${p}%</span></span></div>
+                ${r.checks?.length ? `<div class="bt-diet-removed bt-diet-checks" role="note"><span>${ico('triangle-exclamation')} 적용 전에 확인하세요</span>${renderList(r.checks)}</div>` : ''}
                 ${r.funRisk?.length ? `<div class="bt-diet-removed bt-diet-funrisk"><span>${ico('masks-theater')} 재미가 줄어들 수 있는 부분</span>${renderList(r.funRisk)}</div>` : ''}
                 ${r.removed?.length ? `<div class="bt-diet-removed"><span>빠지거나 합쳐진 내용</span>${renderList(r.removed)}</div>` : ''}
                 <details class="bt-disclosure bt-disclosure-sm"><summary><span>원래 내용 보기</span>${ico('chevron-down')}</summary><pre class="bt-paste">${escapeHtml(r.original ?? t.text)}</pre></details>
@@ -8407,7 +8625,7 @@ function renderDietResults() {
         const r = dietResults[b.dataset.id];
         const t = r?.target;
         if (!t || !r) return;
-        const ok = r.mode === 'split' ? await applySplit(t, r) : await applyReplace(t, r.compressed);
+        const ok = r.mode === 'split' ? await applySplit(t, r) : await applyReplace(t, r.compressed, { note: dietCheckNote(r) });
         if (ok) { b.classList.add('disabled'); b.querySelector('span').textContent = '적용됨'; runDoctorLocal(true); refreshDietList(); }
     }));
 }
@@ -8427,6 +8645,14 @@ async function runDiet() {
     // other permanent parts as context so duplicates across fields can be merged
     const contextFor = (t) => dietCache.filter(x => x.id !== t.id && (x.cost === 'perm' || x.cost === 'lorec'))
         .map(x => `### ${x.label}\n${truncate(x.text, 1500)}`).join('\n\n');
+    // v4.9.1: inputs for the 0-token result checks
+    const c0 = ctx();
+    const charName = String(c0.name2 || '').trim();
+    const userName = String(c0.name1 || '').trim();
+    const names = dietKnownNames(dietCache, userName);
+    const persona = [...userName].length >= 2 && userName !== charName && !/^\{\{user\}\}$/i.test(userName) && !names.includes(userName) ? userName : '';
+    const quotesStay = !toEnglish || getSettings().pasteKeepLines !== false;
+    const msgs = recentChatTexts(20);
     running = true;
     stopRequested = false;
     updateRunState();
@@ -8435,12 +8661,16 @@ async function runDiet() {
         for (const [i, t] of targets.entries()) {
             if (stopRequested) break;
             const split = mode === 'split' && t.kind === 'field' && SPLITTABLE_FIELDS.includes(t.field);
+            const pick = mode === 'pick';
             try {
                 const common = { text: t.text, label: t.label, level, keepExamples: keepExamples || t.field === 'mes_example', protectFun, charData: dietCharData, context: contextFor(t), toEnglish };
-                dietResults[t.id] = await withTimer(`${split ? '🗂️' : '✂️'} (${i + 1}/${targets.length}) ${t.label} ${split ? '나누는' : '줄이는'} 중…`,
-                    split ? splitToLore(common) : compressText({ ...common, kind: t.kind, positive }));
-                dietResults[t.id].original = t.text;
-                dietResults[t.id].target = { ...t };
+                dietResults[t.id] = await withTimer(`${split ? '🗂️' : pick ? '🔎' : '✂️'} (${i + 1}/${targets.length}) ${t.label} ${split ? '나누는' : pick ? '고르는' : '줄이는'} 중…`,
+                    split ? splitToLore(common) : pick ? pickSentences({ ...common, kind: t.kind, field: t.field || '' }) : compressText({ ...common, kind: t.kind, positive }));
+                const r = dietResults[t.id];
+                r.original = t.text;
+                r.target = { ...t };
+                r.checks = dietChecks(t.text, r, { quotesKept: common.keepExamples && quotesStay, names, persona });
+                for (const e of r.lore || []) e.kwNote = dietKeywordNote(e.keys, { msgs, quietOk: true });
             } catch (e) {
                 dietResults[t.id] = { error: e.message, before: t.tokens, target: { ...t } };
             }
@@ -8538,9 +8768,87 @@ const RESTYLE_LEVELS = {
 
 let restyleResults = {};
 
+// v4.9.0: the shape of a card field, measured locally (no AI, 0 tokens).
+const SHAPE_BULLET_RE = /^(?:[-*•·◦▪]|\d{1,2}[.)])\s/;
+const SHAPE_HEAD_RE = /^(?:#{1,6}\s|\[[^\]\n]{1,40}\]$|【[^】\n]{1,30}】$|<(?!START>)[A-Za-z_][\w-]*>$|={2,}|-{3,}$)/;
+const SHAPE_QUOTE_RE = /"[^"\n]{1,400}"|“[^”\n]{1,400}”|「[^」\n]{1,400}」|『[^』\n]{1,400}』/g;
+const SHAPE_ENDING = { question: ['질문', 'a question'], dialogue: ['대사', 'a spoken line'], narration: ['서술·행동', 'narration/action'] };
+
+function measureShape(text, key, tokens) {
+    const t = String(text || '').trim();
+    if (!t) return null;
+    const lines = t.split('\n').map(x => x.trim()).filter(Boolean);
+    const count = (re) => (t.match(re) || []).length;
+    const quoted = (t.match(SHAPE_QUOTE_RE) || []).reduce((a, q) => a + q.length, 0);
+    const sents = splitSentences(t);
+    const m = {
+        tokens: Number(tokens) || 0,
+        lines: lines.length,
+        bulletPct: Math.round(lines.filter(l => SHAPE_BULLET_RE.test(l)).length / lines.length * 100),
+        headings: lines.filter(l => SHAPE_HEAD_RE.test(l)).length,
+        brackets: count(/\[[^\]\n]{1,80}\]/g),
+        wpp: count(/[\p{L}\p{N}_]+\s*\(\s*"/gu) >= 3,
+        tags: count(/<\/?[A-Za-z_][\w-]*>/g) - count(/<START>/gi),
+        bold: count(/\*\*[^*\n]+\*\*/g),
+        actions: count(/(?<!\*)\*[^*\n]{2,}\*(?!\*)/g),
+        dialoguePct: Math.round(quoted / t.length * 100),
+        avgSentence: sents.length ? Math.round(sents.reduce((a, x) => a + x.length, 0) / sents.length) : 0,
+        short: (Number(tokens) || 0) < 30,
+    };
+    if (key === 'first_mes') {
+        const last = lines[lines.length - 1];
+        m.ending = /[?？][\s"”」』*)]*$/.test(last) ? 'question' : /["”」』][\s*)]*$/.test(last) ? 'dialogue' : 'narration';
+    }
+    if (key === 'mes_example') m.starts = count(/<START>/gi);
+    return m;
+}
+
+/** One line about a measured shape: Korean for the screen, English for prompts. */
+function shapeText(m, en = false) {
+    if (!m) return '';
+    const w = en
+        ? [`${m.tokens} tokens`, `${m.lines} lines`, `list lines ${m.bulletPct}%`, `headings ${m.headings}`, `quoted dialogue ${m.dialoguePct}% of characters`, `average sentence ${m.avgSentence} characters`]
+        : [`${m.tokens.toLocaleString()}토큰`, `${m.lines}줄`, `목록 ${m.bulletPct}%`, `제목 ${m.headings}개`, `대사 ${m.dialoguePct}%`, `문장 평균 ${m.avgSentence}자`];
+    if (m.wpp) w.push(en ? 'W++ style' : 'W++ 형식');
+    if (m.brackets) w.push(en ? `[brackets] ${m.brackets}` : `[대괄호] ${m.brackets}개`);
+    if (m.tags > 0) w.push(en ? `<tags> ${m.tags}` : `<태그> ${m.tags}개`);
+    if (m.bold) w.push(en ? `**bold** ${m.bold}` : `**굵게** ${m.bold}개`);
+    if (m.actions) w.push(en ? `*action* ${m.actions}` : `*행동* ${m.actions}개`);
+    if (m.starts !== undefined) w.push(en ? `<START> blocks ${m.starts}` : `<START> ${m.starts}개`);
+    if (m.greetings > 1) w.push(en ? `${m.greetings} greetings` : `인사말 ${m.greetings}개`);
+    if (m.ending) w.push(en ? `ends with ${SHAPE_ENDING[m.ending][1]}` : `끝맺음 ${SHAPE_ENDING[m.ending][0]}`);
+    if (m.short && !en) w.push('아주 짧아서 목표 수치로는 안 써요');
+    return w.join(en ? ', ' : ' · ');
+}
+
+/** Shapes of the fields restyle can work on (empty fields are left out). */
+async function measureCardShape(char) {
+    const out = {};
+    for (const [k] of RESTYLE_FIELDS) {
+        const text = rawCardValue(char, k);
+        if (!text.trim()) continue;
+        out[k] = measureShape(text, k, await countTokens(text));
+        if (k === 'first_mes') out[k].greetings = 1 + arr(char?.data?.alternate_greetings).filter(g => String(g).trim()).length;
+    }
+    return out;
+}
+
+/** Style rules must carry no character content: names become {{char}} / {{user}}. */
+function scrubStyleText(text, char) {
+    const u = userNameToMacro(text, char);
+    let out = u.text;
+    let n = u.n;
+    const name = String(char?.name || '').trim(); // full name only: a part such as "하루" is also an ordinary word
+    if (name.length >= 2 && !/\{\{/.test(name)) {
+        const re = new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9])`, 'gu');
+        out = out.replace(re, () => { n++; return '{{char}}'; });
+    }
+    return { text: out, n };
+}
+
 function restyleSource() {
     const s = getSettings();
-    if (s.funReference) return { kind: 'saved', text: s.funReference, samples: s.funReferenceSamples || '' };
+    if (s.funReference) return { kind: 'saved', text: s.funReference, samples: s.funReferenceSamples || '', style: s.funReferenceStyle || null };
     return null;
 }
 
@@ -8572,12 +8880,16 @@ function renderRestyleSource() {
     }
     if (btn) btn.classList.remove('disabled');
     const first = src.text.split('\n')[0];
-    el.innerHTML = `<details class="bt-disclosure bt-disclosure-sm"><summary><span>${ico('star')} 기준 스타일 ${escapeHtml(first.startsWith('(') ? first : '')}</span>${ico('chevron-down')}</summary><div class="bt-prose">${prose(src.text.replace(/^\(.*\)\n/, ''), 99)}</div></details>`;
+    const fields = src.style?.fields || {};
+    const perField = RESTYLE_FIELDS.filter(([k]) => fields[k]?.rules?.length || fields[k]?.shape).map(([k, label]) => `<div class="bt-restyle-fieldrules"><b>${escapeHtml(label)}</b>${fields[k].shape ? `<span class="bt-muted">${escapeHtml(shapeText(fields[k].shape))}</span>` : ''}${renderList(arr(fields[k].rules))}</div>`).join('');
+    el.innerHTML = `<details class="bt-disclosure bt-disclosure-sm"><summary><span>${ico('star')} 기준 스타일 ${escapeHtml(first.startsWith('(') ? first : '')}</span>${ico('chevron-down')}</summary><div class="bt-prose">${prose(src.text.replace(/^\(.*\)\n/, ''), 99)}</div>${perField}</details>`;
 }
 
 async function restyleText({ key, label, text, level, src, charData, context }) {
     const L = RESTYLE_LEVELS[level] || RESTYLE_LEVELS.light;
     const inTok = await countTokens(text);
+    const fs = src.style?.fields?.[key] || null; // v4.9.0: this field's own rules, skeleton and shape
+    const ref = fs?.shape && !fs.shape.short ? fs.shape : null;
     const fieldRule = {
         first_mes: 'This is the greeting: start in the middle of a small concrete situation with sensory detail, show the character\'s voice and a signature behavior, and end on something {{user}} can react to. Never speak or act for {{user}}.',
         mes_example: 'These are example dialogues: keep the <START> blocks and {{user}}/{{char}} labels. Each example should show a DIFFERENT side of the character (normal mode, state change, gag, soft moment).',
@@ -8587,7 +8899,10 @@ async function restyleText({ key, label, text, level, src, charData, context }) 
     const system = [
         'You are a roleplay-bot editor. Rewrite ONE field of a SillyTavern character card in the creator\'s proven FUN STYLE below.',
         `[THE CREATOR'S FUN STYLE — rules to follow]\n${truncate(src.text, 2500)}`,
-        src.samples ? `[What those rules look like in the reference bot — FORMAT examples only, never copy their content]\n${truncate(src.samples, 1500)}` : '',
+        arr(fs?.rules).length ? `[RULES FOR THIS FIELD (${label}) in the reference bot — follow these first]\n${arr(fs.rules).map(x => `- ${x}`).join('\n')}` : '',
+        fs?.skeleton ? `[LAYOUT SKELETON of this field in the reference bot — copy the layout only. Fill every [placeholder] with THIS character's own facts; if the card has no fact for one, leave that part out. Never output a placeholder.]\n${truncate(fs.skeleton, 1200)}` : '',
+        ref ? `[SHAPE, measured by counting]\nReference bot: ${shapeText(ref, true)}\nThis field now: ${shapeText(measureShape(text, key, inTok), true)}\nMove this field's shape toward the reference (list vs prose share, headings, markers, dialogue share, sentence length${key === 'first_mes' ? ', how it ends' : ''}) wherever that keeps vivid prose vivid. The LENGTH still follows "How much to change", not the reference length.` : '',
+        src.samples && !fs?.skeleton ? `[What those rules look like in the reference bot — FORMAT examples only, never copy their content]\n${truncate(src.samples, 1500)}` : '',
         FUN_PRINCIPLES,
         `How much to change: ${L.rule}`,
         fieldRule,
@@ -8710,6 +9025,7 @@ async function runFunAnalysis() {
         const lore = stats.lore.filter(e => e.enabled).slice(0, 30)
             .map(e => `- ${e.constant ? '[constant]' : `[keys: ${e.keys.slice(0, 4).join(', ')}]`} ${e.name}: ${truncate(e.content.replace(/\s+/g, ' '), e.constant ? 900 : 300)}`).join('\n');
         const cdDir = await loadCharData(char);
+        const shapes = await measureCardShape(char).catch(() => ({})); // counting only; never blocks the analysis
         const system = [
             'You are a veteran roleplay-bot designer. The creator says this bot is genuinely FUN to roleplay with. Analyze WHY, at the level of format and technique, so the fun can be protected and reused.',
             caehGuide(cdDir),
@@ -8718,6 +9034,8 @@ async function runFunAnalysis() {
             pasteLangRule(cdDir),
             'Find the concrete fun engines in THIS card (quote them), rate each, list what must never be cut, and suggest a few additions that would make it even more fun without flattening anything.',
             'style_summary: write the creator\'s "fun formula" as 6-10 short, reusable rules (in Korean) that could guide edits to OTHER bots by the same creator.',
+            'style_fields: for each field that has text, 2-5 short Korean rules about how THAT field is built (layout and order, list vs prose, length of each part, how lines and actions are written, how it ends), plus "skeleton": that field\'s layout with every piece of content replaced by a Korean placeholder in brackets (e.g. [외모 2줄], [말버릇이 드러나는 대사], [{{user}}가 반응할 거리]), at most 600 characters, keeping headings, markers, macros and line structure. A field with no text gets {"rules": [], "skeleton": ""}. Field keys: description, personality, scenario, first_mes (the first greeting), mes_example (example dialogues), char_note (Character\'s Note).',
+            'CONTENT-FREE: style_summary and style_fields must describe FORMAT and TECHNIQUE only, so they can guide a DIFFERENT character. Never write this character\'s name, personality traits (e.g. tsundere, cold, shy), relationships, catchphrases, lines, setting, world terms or plot; write "캐릭터"/{{char}} and {{user}} instead. Bad: "츤데레라서 말과 행동이 반대다". Good: "말과 행동이 어긋나는 갭을 행동 묘사로 보여 준다".',
             'Everything human-readable in natural Korean; quotes of the card stay exactly as written; paste follows PASTE TEXT LANGUAGE.',
             NO_SHIP_RULE,
             'Limits: engines ≤ 10, protect ≤ 12, improve ≤ 5. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
@@ -8725,12 +9043,14 @@ async function runFunAnalysis() {
             ' "engines": [{"name": "<연출 지시|모드 전환 비트|단계별 에스컬레이션|언어별 말투 설계|대체 행동이 붙은 금지문|관계·호칭 시스템|반복 개그|시그니처 대사|서브텍스트·갭|장면 훅(첫 메시지)|희소성|기타>", "strength": "strong"|"ok"|"weak"|"missing", "evidence": "<카드 인용>", "why": "<왜 재밌게 만드는지>"}],',
             ' "protect": [{"what": "<element to protect>", "where": "<field / lorebook entry>", "quote": "<short quote>"}],',
             ` "improve": [{"idea": "", "why": "", "where": "description|first_mes|mes_example|lorebook|personality|scenario", "paste": "<ready-to-paste text (PASTE TEXT LANGUAGE rule)>", ${FUN_IMPACT_DOC}}],`,
-            ' "style_summary": "<fun formula, 6-10 lines>"}',
+            ' "style_summary": "<fun formula, 6-10 lines, content-free>",',
+            ' "style_fields": {"description": {"rules": ["<rule>"], "skeleton": "<layout with [placeholders]>"}, "personality": {…}, "scenario": {…}, "first_mes": {…}, "mes_example": {…}, "char_note": {…}}}',
         ].join('\n');
         const prompt = [
             `[Character card]\n${truncate(stats.rows.filter(r => r.key !== 'firstMessage').map(r => `### ${r.label}\n${r.text}`).join('\n\n'), 12000)}`,
             `[Greetings: ${greetings.length}]\n${greetings.slice(0, 4).map((g, i) => `--- ${i + 1}\n${truncate(g, 1400)}`).join('\n')}`,
             lore ? `[Lorebook]\n${lore}` : '',
+            Object.keys(shapes).length ? `[Measured shape of each field (counted locally)]\n${Object.entries(shapes).map(([k, m]) => `- ${k}: ${shapeText(m, true)}`).join('\n')}` : '',
             'Now output the JSON analysis.',
         ].filter(Boolean).join('\n\n');
         const result = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '🎭 이 봇이 왜 재밌는지 분석 중…' });
@@ -8750,6 +9070,57 @@ async function runFunAnalysis() {
         running = false;
         updateRunState();
     }
+}
+
+/** v4.9.0: show the reference style before saving so the creator can fix or remove rules. */
+async function openStyleSaveDialog(r, fp) {
+    const char = getCurrentCharacter();
+    const c = ctx();
+    if (!char) { btError('캐릭터 채팅을 먼저 열어주세요'); return false; }
+    if (!c.callGenericPopup) { btError('이 SillyTavern 버전에서는 확인 창을 열 수 없어요'); return false; }
+    const shapes = await measureCardShape(char).catch(() => ({}));
+    let scrubbed = 0;
+    const clean = (t) => { const o = scrubStyleText(String(t ?? '').trim(), char); scrubbed += o.n; return o.text; };
+    const general = clean(r.style_summary);
+    const sf = r.style_fields && typeof r.style_fields === 'object' ? r.style_fields : null;
+    const rows = RESTYLE_FIELDS.map(([k, label]) => {
+        const f = sf?.[k] && typeof sf[k] === 'object' ? sf[k] : {};
+        return { k, label, rules: arr(f.rules).map(clean).filter(Boolean), skeleton: clean(f.skeleton), shape: shapes[k] || null };
+    }).filter(x => x.rules.length || x.skeleton || x.shape);
+    const wrap = document.createElement('div');
+    wrap.className = 'bt-apply-dialog bt-style-dialog';
+    wrap.innerHTML = `
+        <h3>기준 스타일 저장 전에 확인해요</h3>
+        <p class="bt-apply-note">다른 봇을 고칠 때 이 규칙을 따라요. 캐릭터 이름·성격·설정 같은 내용이 섞여 있으면 지우고 형식과 기법만 남겨 주세요. 규칙은 한 줄에 하나씩 써요.${scrubbed ? ` 캐릭터·유저 이름 ${scrubbed}곳은 {{char}}·{{user}}로 바꿔 뒀어요.` : ''}</p>
+        ${sf ? '' : '<p class="bt-apply-note">이 분석은 예전 방식이라 칸별 규칙이 없어요. 재미 분석을 다시 하면 칸별 규칙과 형식 뼈대가 생겨요.</p>'}
+        <label>공통 재미 규칙<textarea class="bt-style-general" rows="7">${escapeHtml(general)}</textarea></label>
+        ${rows.map(x => `
+        <fieldset class="bt-style-field" data-key="${x.k}">
+            <legend>${escapeHtml(x.label)}</legend>
+            <p class="bt-style-shape">${x.shape ? escapeHtml(shapeText(x.shape)) : '이 봇에서는 비어 있는 칸이에요.'}</p>
+            <label>규칙 <small>한 줄에 하나</small><textarea class="bt-style-rules" rows="3">${escapeHtml(x.rules.join('\n'))}</textarea></label>
+            <label>형식 뼈대 <small>내용 없이 배치만</small><textarea class="bt-style-skel" rows="4">${escapeHtml(x.skeleton)}</textarea></label>
+        </fieldset>`).join('')}`;
+    const res = await c.callGenericPopup(wrap, c.POPUP_TYPE.CONFIRM, '', { okButton: '저장', cancelButton: '취소', wide: true, allowVerticalScrolling: true });
+    if (res !== c.POPUP_RESULT.AFFIRMATIVE && res !== true && res !== 1) return false;
+    const gen = wrap.querySelector('.bt-style-general').value.trim();
+    if (!gen) { toastr.warning('공통 재미 규칙이 비어 있어서 저장하지 않았어요'); return false; }
+    const fields = {};
+    wrap.querySelectorAll('.bt-style-field').forEach(fs => {
+        const k = fs.dataset.key;
+        const rules = fs.querySelector('.bt-style-rules').value.split('\n').map(x => x.replace(/^\s*[-*•·]\s*/, '').trim()).filter(Boolean).slice(0, 8);
+        const skeleton = truncate(fs.querySelector('.bt-style-skel').value.trim(), 1500);
+        const shape = rows.find(x => x.k === k)?.shape || null;
+        if (rules.length || skeleton || shape) fields[k] = { rules, skeleton, shape };
+    });
+    const s = getSettings();
+    const name = char.name || '';
+    s.funReference = `(${name} 기준)\n${gen}`;
+    s.funReferenceStyle = { name, time: Date.now(), fields };
+    // old analyses have no skeletons: keep the quoted samples as format examples, as before
+    s.funReferenceSamples = Object.values(fields).some(f => f.skeleton) ? '' : arr(fp?.protect).filter(p => p.quote).slice(0, 10).map(p => `- ${p.what}: ${p.quote}`).join('\n');
+    saveSettings();
+    return true;
 }
 
 function renderFunAnalysis(data) {
@@ -8801,10 +9172,8 @@ function renderFunAnalysis(data) {
         const x = r.improve?.[Number(b.dataset.idx)];
         if (x) openApplyDialog({ field: x.where, text: x.paste || '', reason: x.idea || '' });
     }));
-    $id('fun_saveref')?.addEventListener('click', () => {
-        getSettings().funReference = `(${getCurrentCharacter()?.name || ''} 기준)\n${r.style_summary}`;
-        getSettings().funReferenceSamples = arr(fp.protect).filter(p => p.quote).slice(0, 10).map(p => `- ${p.what}: ${p.quote}`).join('\n');
-        saveSettings();
+    $id('fun_saveref')?.addEventListener('click', async () => {
+        if (!await openStyleSaveDialog(r, fp)) return;
         renderRestyleSource();
         toastr.success('기준 재미 스타일로 저장했어요. 이제 모든 봇의 제안이 이 스타일을 따라요.');
         renderFunAnalysis(data);
@@ -8812,6 +9181,7 @@ function renderFunAnalysis(data) {
     $id('fun_clearref')?.addEventListener('click', () => {
         getSettings().funReference = '';
         getSettings().funReferenceSamples = '';
+        getSettings().funReferenceStyle = null;
         saveSettings();
         renderRestyleSource();
         toastr.info('기준 재미 스타일을 지웠어요');
