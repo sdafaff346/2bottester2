@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.9.2';
+const BT_VERSION = '4.9.3';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -146,18 +146,6 @@ function getCurrentCharacter() {
     if (c.characterId === undefined || c.characterId === null) return null;
     return c.characters[c.characterId] ?? null;
 }
-
-/**
- * v4.8: a card locked by Card Locker keeps its text encrypted in data.extensions.encrypted_vault and
- * empties the plain fields. Grading or diagnosing that empty shell gives nonsense, so features say so instead.
- */
-function cardIsLocked(char) {
-    const vault = char?.data?.extensions?.encrypted_vault ?? char?.extensions?.encrypted_vault;
-    if (!vault) return false;
-    const text = [char?.description, char?.personality, char?.scenario, char?.mes_example, char?.data?.description, char?.data?.personality, char?.data?.scenario, char?.data?.mes_example];
-    return !text.some(t => String(t || '').trim());
-}
-const LOCKED_CARD_MSG = '잠긴 카드예요(Card Locker). 카드 내용이 암호로 잠겨 있어서 비어 보여요. 잠금을 풀어 보통 카드로 바꾼 뒤에 다시 해 주세요';
 
 function charKey(char) {
     return STORE_PREFIX + (char?.avatar || char?.name || 'unknown');
@@ -1814,11 +1802,6 @@ async function runTest(turnsOverride, opts = {}) {
     const char = getCurrentCharacter();
     if (!char) { btError('1:1 캐릭터 채팅을 열어주세요 (그룹 채팅은 지원하지 않아요)'); return; }
 
-    if (cardIsLocked(char) && ctx().callGenericPopup) {
-        const c = ctx();
-        const r = await c.callGenericPopup('잠긴 카드예요(Card Locker). 잠금을 풀지 않고 테스트하면 봇이 엉뚱하게 답하거나, 잠금 설정에 따라 토큰을 아주 많이 쓸 수 있어요. 잠금을 풀었다면 계속해도 돼요. 테스트할까요?', c.POPUP_TYPE.CONFIRM);
-        if (r !== c.POPUP_RESULT.AFFIRMATIVE && r !== true && r !== 1) return;
-    }
     const s = getSettings();
     const fixedScript = Array.isArray(opts.script) && opts.script.length ? opts.script : null;
     const turns = fixedScript ? fixedScript.length : Math.max(1, Math.min(50, Number(turnsOverride || s.turns) || 5));
@@ -2119,10 +2102,6 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
     const char = getCurrentCharacter();
     if (!char) { btError('1:1 캐릭터 채팅을 열어주세요'); return; }
 
-    if (cardIsLocked(char)) {
-        if (!useChat) { toastr.warning(LOCKED_CARD_MSG, '봇 테스터', { timeOut: 9000 }); return; }
-        toastr.info('잠긴 카드예요. 채팅만 보고 채점하고, 카드 어디를 고칠지는 정확하지 않을 수 있어요.', '봇 테스터', { timeOut: 8000 });
-    }
     const s = getSettings();
     const charData = await loadCharData(char);
     const loreRef = s.loreAsReference ? await loreReferenceText(char, 8000).catch(() => '') : '';
@@ -5153,7 +5132,6 @@ function tokenLevel(n) {
 }
 
 async function analyzeTokens(char) {
-    if (cardIsLocked(char)) throw new Error(LOCKED_CARD_MSG);
     let f = {};
     try { f = ctx().getCharacterCardFields?.() ?? {}; } catch { /* ignore */ }
     const fallback = { description: char?.description, personality: char?.personality, scenario: char?.scenario, mesExamples: char?.mes_example, firstMessage: char?.first_mes };
@@ -5503,7 +5481,6 @@ async function runGreetDoctor() {
     if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
     const char = getCurrentCharacter();
     if (!char) { btError('1:1 캐릭터 채팅을 열어주세요'); return; }
-    if (cardIsLocked(char)) { toastr.warning(LOCKED_CARD_MSG, '봇 테스터', { timeOut: 9000 }); return; }
     const greets = cardGreetings(char);
     if (!greets.length) { toastr.warning('카드에 첫 메시지가 없어요'); return; }
     const s = getSettings();
