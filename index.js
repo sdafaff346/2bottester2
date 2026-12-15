@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.8.0';
+const BT_VERSION = '4.8.1';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -2871,7 +2871,7 @@ function bindPanel() {
     const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (f => setTimeout(f, 16));
     $id('body').addEventListener('scroll', () => { if (!spy.q) { spy.q = raf(() => { spy.q = 0; spy(); }); } }, { passive: true });
     spy();
-    ac.addEventListener('change', () => { s.accent = ac.value; $id('panel').dataset.accent = ac.value; saveSettings(); });
+    ac.addEventListener('change', () => { s.accent = ac.value; $id('panel').dataset.accent = ac.value; applyScheme(); saveSettings(); });
     bindNum('proftokens', 'profileMaxTokens');
     const se = $id('searchengine');
     se.value = s.searchEngine;
@@ -3045,16 +3045,48 @@ function switchTab(name) {
 function applyScheme() {
     const panel = $id('panel');
     if (!panel) return;
+    const fg = probeRgb('var(--SmartThemeBodyColor, #e9e6e1)');
+    if (!fg) return;
+    const [r, g, b] = fg;
+    panel.dataset.scheme = (0.299 * r + 0.587 * g + 0.114 * b) < 128 ? 'light' : 'dark';
+    applyThemeAccent(panel);
+}
+
+/** v4.8.1: an sRGB colour as [r, g, b] (0-255), read the way the browser resolves it. */
+function probeRgb(cssColor) {
     const probe = document.createElement('span');
-    probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;color:var(--SmartThemeBodyColor, #e9e6e1)';
+    probe.style.cssText = `position:absolute;visibility:hidden;pointer-events:none;color:${cssColor}`;
     document.body.appendChild(probe);
     const c = getComputedStyle(probe).color;
     probe.remove();
     const m = c.replace(/^color\(srgb/, '').match(/[\d.]+/g);
-    if (!m || m.length < 3) return;
+    if (!m || m.length < 3) return null;
     const k = /^color\(/.test(c) ? 255 : 1;
-    const [r, g, b] = m.slice(0, 3).map(v => Number(v) * k);
-    panel.dataset.scheme = (0.299 * r + 0.587 * g + 0.114 * b) < 128 ? 'light' : 'dark';
+    return m.slice(0, 3).map(v => Number(v) * k);
+}
+
+/**
+ * v4.8.1: "테마 색 따르기" uses SillyTavern's quote colour, which can be light or dark, so the fixed text colours
+ * for it could vanish. Picks black or white text on the accent, and darkens (light panel) or lightens (dark panel)
+ * accent-coloured text until it reads on the panel's grey tiles and accent-tinted tags. Other accents use the stylesheet as is.
+ */
+function applyThemeAccent(panel) {
+    const props = ['--bt-on-accent', '--bt-accent-ink'];
+    const q = panel.dataset.accent === 'theme' ? probeRgb('var(--SmartThemeQuoteColor, #e18a24)') : null;
+    if (!q) { props.forEach(p => panel.style.removeProperty(p)); return; }
+    const lin = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+    const lum = c => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+    const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+    const light = panel.dataset.scheme === 'light';
+    const tile = light ? [236, 237, 240] : [35, 36, 40]; // --bt-surface-2 of design A
+    const tinted = tile.map((v, i) => v + (q[i] - v) * 0.18); // an accent-tinted tag on that tile
+    const toward = light ? [0, 0, 0] : [255, 255, 255];
+    const reads = c => ratio(c, tile) >= 4.8 && ratio(c, tinted) >= 4.8;
+    let ink = q;
+    for (let t = 0.05; t <= 1.001 && !reads(ink); t += 0.05) ink = q.map((v, i) => v + (toward[i] - v) * t);
+    const rgb = c => `rgb(${c.map(v => Math.round(v)).join(', ')})`;
+    panel.style.setProperty('--bt-on-accent', ratio(q, [0, 0, 0]) >= ratio(q, [255, 255, 255]) ? '#000000' : '#ffffff');
+    panel.style.setProperty('--bt-accent-ink', rgb(ink));
 }
 
 /** v4.6: one line under the tabs that says what to do next on this page. */

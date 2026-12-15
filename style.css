@@ -2234,6 +2234,9 @@
 #bt_panel .bt-next-text { flex: 1; min-width: 0; font-size: 14px; line-height: 1.5; color: var(--bt-fg); }
 #bt_panel .bt-next-btn { flex: none; min-height: 38px; padding: 0 14px; border: 0; border-radius: 10px; font-weight: 700; color: var(--bt-on-accent); background: var(--bt-accent); }
 #bt_panel .bt-next-btn:hover { background: var(--bt-accent); filter: brightness(1.07); border: 0; }
+/* v4.8.1: the plain "#bt_panel .bt-btn" rule further down weighs the same as .bt-next-btn and comes later, so it painted
+   this button's fill grey under the accent text (white on light grey in light themes). Two classes win over one. */
+#bt_panel .bt-btn.bt-next-btn, #bt_panel .bt-btn.bt-next-btn:hover { color: var(--bt-on-accent); background: var(--bt-accent); }
 #bt_panel.bt-min .bt-next { display: none; }
 #bt_panel .bt-active { padding: 8px 12px 0; }
 #bt_panel .bt-body { padding-top: 12px; }
@@ -2339,13 +2342,15 @@
     --bt-surface: #FFFFFF; --bt-surface-2: #ECEDF0; --bt-surface-3: #E2E3E8; --bt-well: #FAFAFB;
     --bt-line: #E3E4E8; --bt-line-strong: #CDD0D6;
     --bt-muted: #585B63; --bt-faint: #5E6169;
-    --bt-good: #12704C; --bt-ok: #4C6B12; --bt-warn: #835400; --bt-bad: #BB2F36;
+    --bt-good: #0E6644; --bt-ok: #43600E; --bt-warn: #7A4E00; --bt-bad: #A8282F;
     --bt-accent: #4351D1; --bt-on-accent: #FFFFFF;
     --bt-soft-mix: 10%;
     --bt-card-shadow: 0 1px 2px rgba(20, 21, 24, 0.05), 0 6px 18px rgba(20, 21, 24, 0.05);
     box-shadow: 0 24px 60px -28px rgba(20, 21, 40, 0.35), 0 4px 14px -8px rgba(20, 21, 40, 0.18);
 }
 #bt_panel[data-scheme='dark'][data-accent='periwinkle'] { --bt-accent-ink: #AEB6FF; }
+/* v4.8.1: in light themes, accent-coloured text is a little darker than the accent, so tags on grey tiles still read (4.5:1). */
+#bt_panel[data-scheme='light'] { --bt-accent-ink: color-mix(in srgb, var(--bt-accent) 85%, #000); }
 #bt_panel[data-scheme='light'][data-accent='periwinkle'] { --bt-accent-ink: #3441B8; }
 #bt_panel[data-scheme][data-accent='champagne'] { --bt-accent: #C9A56B; --bt-on-accent: #18140C; }
 #bt_panel[data-scheme='light'][data-accent='champagne'] { --bt-accent: #7A5C28; --bt-on-accent: #FFFFFF; }
