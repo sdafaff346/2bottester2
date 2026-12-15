@@ -574,7 +574,7 @@
 #bt_panel .bt-vset-btns { display: grid; gap: 8px; }
 #bt_panel .bt-vset-btn {
     display: grid;
-    grid-template-columns: 60px 1fr auto;
+    grid-template-columns: minmax(60px, max-content) 1fr auto;
     align-items: center;
     gap: 12px;
     width: 100%;
@@ -695,7 +695,7 @@
     #bt_panel .bt-ring-md { width: 72px; height: 72px; }
     #bt_panel .bt-explain { grid-template-columns: 1fr; gap: 3px; }
     #bt_panel .bt-dl-wide { grid-template-columns: 60px 1fr; }
-    #bt_panel .bt-vset-btn { grid-template-columns: 54px 1fr auto; padding: 13px 12px; }
+    #bt_panel .bt-vset-btn { grid-template-columns: minmax(60px, max-content) 1fr auto; padding: 13px 12px; }
     #bt_panel .bt-fixmeta, #bt_panel .bt-fixhow, #bt_panel .bt-fixitem .bt-paste-wrap { margin-left: 0; }
 }
 
@@ -2407,3 +2407,9 @@
 #bt_panel .bt-greet-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 8px; font-size: 13px; line-height: 1.6; color: var(--bt-fg); }
 #bt_panel .bt-greet-row b { flex: none; font-weight: 700; }
 #bt_panel .bt-greet-row span:last-child:not(.bt-crit-verdict) { flex: 1 1 180px; min-width: 0; color: var(--bt-muted); overflow-wrap: anywhere; }
+
+/* v4.8.3: language badges (JA, KO, US, UK) stay on one line. The panel-wide "overflow-wrap: anywhere" and
+   ".bt-body span { min-width: 0 }" (v1.6.2, more specific than .bt-code) let the badge row squeeze each badge
+   to one letter wide, so the second letter dropped out under the box. The badge column in the language-pair
+   buttons now widens to fit both badges (it was 54px on phones, a little narrower than two badges). */
+#bt_panel span.bt-code { flex: none; min-width: 24px; white-space: nowrap; overflow-wrap: normal; }
