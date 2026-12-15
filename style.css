@@ -2316,3 +2316,89 @@
 @media (prefers-reduced-motion: reduce) {
     #bt_panel :is(.bt-set, .bt-fold-card) > summary > .fa-chevron-down, #bt_panel .bt-fix-more > summary .fa-solid { transition: none; }
 }
+
+/* ==========================================================================
+   v4.7 — design A "또렷하게" (approved mockup)
+   Graphite surfaces, one periwinkle accent, a segmented tab bar, cards
+   drawn by their surface instead of a border, bigger type for scores.
+   Sets colours and shapes only; the parts above stay as they are.
+   All text/background pairs pass 4.5:1.
+   ========================================================================== */
+#bt_panel[data-scheme='dark'] {
+    --bt-fg: #F2F2F3; --bt-tint: #111214; --bt-bg: #111214;
+    --bt-surface: #1A1B1E; --bt-surface-2: #232428; --bt-surface-3: #2C2E33; --bt-well: #15161A;
+    --bt-line: #2C2E33; --bt-line-strong: #3B3D44;
+    --bt-muted: #A9ABB2; --bt-faint: #9FA2AA;
+    --bt-good: #56D3A5; --bt-ok: #A8D77A; --bt-warn: #F0B45C; --bt-bad: #FF8A8A;
+    --bt-accent: #8B97FF; --bt-on-accent: #0D0F1F;
+    --bt-soft-mix: 14%;
+    --bt-card-shadow: none;
+}
+#bt_panel[data-scheme='light'] {
+    --bt-fg: #141518; --bt-tint: #F4F4F6; --bt-bg: #F4F4F6;
+    --bt-surface: #FFFFFF; --bt-surface-2: #ECEDF0; --bt-surface-3: #E2E3E8; --bt-well: #FAFAFB;
+    --bt-line: #E3E4E8; --bt-line-strong: #CDD0D6;
+    --bt-muted: #585B63; --bt-faint: #5E6169;
+    --bt-good: #12704C; --bt-ok: #4C6B12; --bt-warn: #835400; --bt-bad: #BB2F36;
+    --bt-accent: #4351D1; --bt-on-accent: #FFFFFF;
+    --bt-soft-mix: 10%;
+    --bt-card-shadow: 0 1px 2px rgba(20, 21, 24, 0.05), 0 6px 18px rgba(20, 21, 24, 0.05);
+    box-shadow: 0 24px 60px -28px rgba(20, 21, 40, 0.35), 0 4px 14px -8px rgba(20, 21, 40, 0.18);
+}
+#bt_panel[data-scheme='dark'][data-accent='periwinkle'] { --bt-accent-ink: #AEB6FF; }
+#bt_panel[data-scheme='light'][data-accent='periwinkle'] { --bt-accent-ink: #3441B8; }
+#bt_panel[data-scheme][data-accent='champagne'] { --bt-accent: #C9A56B; --bt-on-accent: #18140C; }
+#bt_panel[data-scheme='light'][data-accent='champagne'] { --bt-accent: #7A5C28; --bt-on-accent: #FFFFFF; }
+#bt_panel[data-scheme] { --bt-radius: 18px; --bt-radius-sm: 12px; border-radius: 20px; }
+
+/* header: no rule under it, the title a little heavier */
+#bt_panel .bt-header { border-bottom: 0; padding-top: 14px; padding-bottom: 6px; }
+#bt_panel .bt-title { font-size: 18px; font-weight: 800; letter-spacing: -0.03em; }
+#bt_panel .bt-version { padding: 0; border: 0; font-size: 12.5px; font-weight: 500; color: var(--bt-muted); }
+#bt_panel .bt-header .bt-iconbtn { border-radius: 12px; color: var(--bt-muted); background: transparent; }
+#bt_panel .bt-header .bt-iconbtn:hover { color: var(--bt-fg); background: var(--bt-surface-2); }
+
+/* tabs: one segmented bar, the open tab a raised pill */
+#bt_panel .bt-tabs { padding: 4px; border-radius: 14px; background: var(--bt-surface-2); }
+#bt_panel .bt-tab { min-height: 40px; border-radius: 10px; font-weight: 500; }
+#bt_panel .bt-tab:hover { background: transparent; }
+#bt_panel .bt-tab.active { font-weight: 700; color: var(--bt-fg); background: var(--bt-surface); box-shadow: 0 1px 3px rgba(20, 21, 24, 0.14); }
+#bt_panel[data-scheme='dark'] .bt-tab.active { background: var(--bt-surface-3); box-shadow: none; }
+
+/* 지금 할 일: label over the sentence, the button at the side */
+#bt_panel .bt-next { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'label btn' 'text btn'; column-gap: 12px; padding: 12px 12px 12px 16px; border-radius: 16px; }
+#bt_panel .bt-next-label { grid-area: label; }
+#bt_panel .bt-next-text { grid-area: text; font-size: 15px; font-weight: 500; line-height: 1.45; }
+#bt_panel .bt-next-btn { grid-area: btn; align-self: center; min-height: 44px; padding: 0 16px; border-radius: 12px; }
+
+/* cards: drawn by their surface */
+#bt_panel .bt-card, #bt_panel .bt-card-accent, #bt_panel .bt-set { border-color: transparent; border-radius: var(--bt-radius); box-shadow: var(--bt-card-shadow); }
+#bt_panel .bt-card-warn { border-color: transparent; background: color-mix(in srgb, var(--bt-warn) 11%, var(--bt-bg)); box-shadow: none; }
+#bt_panel .bt-set-body > .bt-card { box-shadow: none; }
+#bt_panel .bt-btn { border-radius: 12px; }
+#bt_panel .bt-btn:not(.bt-btn-danger) { border-color: transparent; }
+#bt_panel .bt-btn-primary { font-weight: 700; }
+#bt_panel .bt-input { border-radius: 12px; }
+#bt_panel .bt-toolseg { padding: 4px; border-radius: 14px; box-shadow: none; }
+#bt_panel .bt-toolseg .bt-seg-item { border-radius: 10px; font-weight: 500; }
+#bt_panel .bt-toolseg .bt-seg-item.active { font-weight: 700; box-shadow: 0 1px 3px rgba(20, 21, 24, 0.14); }
+#bt_panel[data-scheme='dark'] .bt-toolseg .bt-seg-item.active { background: var(--bt-surface-3); box-shadow: none; }
+#bt_panel .bt-set > summary > .fa-solid:first-child { border-radius: 10px; }
+
+/* result: bigger score, stat tiles, fix cards without a side stripe */
+#bt_panel .bt-ring-bg { stroke: var(--bt-surface-3); }
+#bt_panel .bt-ring-val { font-size: 28px; font-weight: 800; }
+#bt_panel .bt-hero-meta h3 { font-size: 19px; font-weight: 800; }
+#bt_panel .bt-crit-tally { display: grid; grid-template-columns: repeat(auto-fit, minmax(76px, 1fr)); gap: 8px; padding: 12px; }
+#bt_panel .bt-crit-tally > div { justify-items: start; padding: 8px 12px; border-radius: 12px; background: var(--bt-surface-2); }
+#bt_panel .bt-crit-tally > div > span { order: -1; font-size: 12.5px; }
+#bt_panel .bt-crit-fix { gap: 8px; padding: 16px; border-radius: 16px; background: var(--bt-surface-2); box-shadow: none; }
+#bt_panel .bt-crit-fix-head b { font-size: 15.5px; font-weight: 700; line-height: 1.4; }
+#bt_panel .bt-crit-rank { width: 24px; height: 24px; font-size: 13px; color: var(--bt-bad); background: color-mix(in srgb, var(--bt-bad) 16%, transparent); }
+#bt_panel .bt-fix-actions .bt-critapply { flex: 1 1 auto; min-height: 44px; }
+#bt_panel[data-scheme='light'] .bt-crit-rank { background: color-mix(in srgb, var(--bt-bad) 10%, var(--bt-surface)); }
+
+/* v4.8: first-message diagnosis rows */
+#bt_panel .bt-greet-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 8px; font-size: 13px; line-height: 1.6; color: var(--bt-fg); }
+#bt_panel .bt-greet-row b { flex: none; font-weight: 700; }
+#bt_panel .bt-greet-row span:last-child:not(.bt-crit-verdict) { flex: 1 1 180px; min-width: 0; color: var(--bt-muted); overflow-wrap: anywhere; }
