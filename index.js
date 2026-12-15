@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.8.3';
+const BT_VERSION = '4.9.0';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -56,6 +56,7 @@ const defaultSettings = Object.freeze({
     legacyMode: 'changed',  // changed = earlier text of changed fields | diff = AI summary of differences
     pasteKeepLines: true,   // spoken lines inside quotes keep the character's chat language
     funReferenceSamples: '', // short quotes from the reference bot (format examples for restyle)
+    funReferenceStyle: null, // v4.9.0: per-field rules, layout skeletons and measured shapes of the reference bot
     accent: 'periwinkle',
     panelPos: null,          // {x, y} in px, null = default dock
     panelWidth: null,        // user-resized width (desktop only)
@@ -8538,9 +8539,87 @@ const RESTYLE_LEVELS = {
 
 let restyleResults = {};
 
+// v4.9.0: the shape of a card field, measured locally (no AI, 0 tokens).
+const SHAPE_BULLET_RE = /^(?:[-*•·◦▪]|\d{1,2}[.)])\s/;
+const SHAPE_HEAD_RE = /^(?:#{1,6}\s|\[[^\]\n]{1,40}\]$|【[^】\n]{1,30}】$|<(?!START>)[A-Za-z_][\w-]*>$|={2,}|-{3,}$)/;
+const SHAPE_QUOTE_RE = /"[^"\n]{1,400}"|“[^”\n]{1,400}”|「[^」\n]{1,400}」|『[^』\n]{1,400}』/g;
+const SHAPE_ENDING = { question: ['질문', 'a question'], dialogue: ['대사', 'a spoken line'], narration: ['서술·행동', 'narration/action'] };
+
+function measureShape(text, key, tokens) {
+    const t = String(text || '').trim();
+    if (!t) return null;
+    const lines = t.split('\n').map(x => x.trim()).filter(Boolean);
+    const count = (re) => (t.match(re) || []).length;
+    const quoted = (t.match(SHAPE_QUOTE_RE) || []).reduce((a, q) => a + q.length, 0);
+    const sents = splitSentences(t);
+    const m = {
+        tokens: Number(tokens) || 0,
+        lines: lines.length,
+        bulletPct: Math.round(lines.filter(l => SHAPE_BULLET_RE.test(l)).length / lines.length * 100),
+        headings: lines.filter(l => SHAPE_HEAD_RE.test(l)).length,
+        brackets: count(/\[[^\]\n]{1,80}\]/g),
+        wpp: count(/[\p{L}\p{N}_]+\s*\(\s*"/gu) >= 3,
+        tags: count(/<\/?[A-Za-z_][\w-]*>/g) - count(/<START>/gi),
+        bold: count(/\*\*[^*\n]+\*\*/g),
+        actions: count(/(?<!\*)\*[^*\n]{2,}\*(?!\*)/g),
+        dialoguePct: Math.round(quoted / t.length * 100),
+        avgSentence: sents.length ? Math.round(sents.reduce((a, x) => a + x.length, 0) / sents.length) : 0,
+        short: (Number(tokens) || 0) < 30,
+    };
+    if (key === 'first_mes') {
+        const last = lines[lines.length - 1];
+        m.ending = /[?？][\s"”」』*)]*$/.test(last) ? 'question' : /["”」』][\s*)]*$/.test(last) ? 'dialogue' : 'narration';
+    }
+    if (key === 'mes_example') m.starts = count(/<START>/gi);
+    return m;
+}
+
+/** One line about a measured shape: Korean for the screen, English for prompts. */
+function shapeText(m, en = false) {
+    if (!m) return '';
+    const w = en
+        ? [`${m.tokens} tokens`, `${m.lines} lines`, `list lines ${m.bulletPct}%`, `headings ${m.headings}`, `quoted dialogue ${m.dialoguePct}% of characters`, `average sentence ${m.avgSentence} characters`]
+        : [`${m.tokens.toLocaleString()}토큰`, `${m.lines}줄`, `목록 ${m.bulletPct}%`, `제목 ${m.headings}개`, `대사 ${m.dialoguePct}%`, `문장 평균 ${m.avgSentence}자`];
+    if (m.wpp) w.push(en ? 'W++ style' : 'W++ 형식');
+    if (m.brackets) w.push(en ? `[brackets] ${m.brackets}` : `[대괄호] ${m.brackets}개`);
+    if (m.tags > 0) w.push(en ? `<tags> ${m.tags}` : `<태그> ${m.tags}개`);
+    if (m.bold) w.push(en ? `**bold** ${m.bold}` : `**굵게** ${m.bold}개`);
+    if (m.actions) w.push(en ? `*action* ${m.actions}` : `*행동* ${m.actions}개`);
+    if (m.starts !== undefined) w.push(en ? `<START> blocks ${m.starts}` : `<START> ${m.starts}개`);
+    if (m.greetings > 1) w.push(en ? `${m.greetings} greetings` : `인사말 ${m.greetings}개`);
+    if (m.ending) w.push(en ? `ends with ${SHAPE_ENDING[m.ending][1]}` : `끝맺음 ${SHAPE_ENDING[m.ending][0]}`);
+    if (m.short && !en) w.push('아주 짧아서 목표 수치로는 안 써요');
+    return w.join(en ? ', ' : ' · ');
+}
+
+/** Shapes of the fields restyle can work on (empty fields are left out). */
+async function measureCardShape(char) {
+    const out = {};
+    for (const [k] of RESTYLE_FIELDS) {
+        const text = rawCardValue(char, k);
+        if (!text.trim()) continue;
+        out[k] = measureShape(text, k, await countTokens(text));
+        if (k === 'first_mes') out[k].greetings = 1 + arr(char?.data?.alternate_greetings).filter(g => String(g).trim()).length;
+    }
+    return out;
+}
+
+/** Style rules must carry no character content: names become {{char}} / {{user}}. */
+function scrubStyleText(text, char) {
+    const u = userNameToMacro(text, char);
+    let out = u.text;
+    let n = u.n;
+    const name = String(char?.name || '').trim(); // full name only: a part such as "하루" is also an ordinary word
+    if (name.length >= 2 && !/\{\{/.test(name)) {
+        const re = new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9])`, 'gu');
+        out = out.replace(re, () => { n++; return '{{char}}'; });
+    }
+    return { text: out, n };
+}
+
 function restyleSource() {
     const s = getSettings();
-    if (s.funReference) return { kind: 'saved', text: s.funReference, samples: s.funReferenceSamples || '' };
+    if (s.funReference) return { kind: 'saved', text: s.funReference, samples: s.funReferenceSamples || '', style: s.funReferenceStyle || null };
     return null;
 }
 
@@ -8572,12 +8651,16 @@ function renderRestyleSource() {
     }
     if (btn) btn.classList.remove('disabled');
     const first = src.text.split('\n')[0];
-    el.innerHTML = `<details class="bt-disclosure bt-disclosure-sm"><summary><span>${ico('star')} 기준 스타일 ${escapeHtml(first.startsWith('(') ? first : '')}</span>${ico('chevron-down')}</summary><div class="bt-prose">${prose(src.text.replace(/^\(.*\)\n/, ''), 99)}</div></details>`;
+    const fields = src.style?.fields || {};
+    const perField = RESTYLE_FIELDS.filter(([k]) => fields[k]?.rules?.length || fields[k]?.shape).map(([k, label]) => `<div class="bt-restyle-fieldrules"><b>${escapeHtml(label)}</b>${fields[k].shape ? `<span class="bt-muted">${escapeHtml(shapeText(fields[k].shape))}</span>` : ''}${renderList(arr(fields[k].rules))}</div>`).join('');
+    el.innerHTML = `<details class="bt-disclosure bt-disclosure-sm"><summary><span>${ico('star')} 기준 스타일 ${escapeHtml(first.startsWith('(') ? first : '')}</span>${ico('chevron-down')}</summary><div class="bt-prose">${prose(src.text.replace(/^\(.*\)\n/, ''), 99)}</div>${perField}</details>`;
 }
 
 async function restyleText({ key, label, text, level, src, charData, context }) {
     const L = RESTYLE_LEVELS[level] || RESTYLE_LEVELS.light;
     const inTok = await countTokens(text);
+    const fs = src.style?.fields?.[key] || null; // v4.9.0: this field's own rules, skeleton and shape
+    const ref = fs?.shape && !fs.shape.short ? fs.shape : null;
     const fieldRule = {
         first_mes: 'This is the greeting: start in the middle of a small concrete situation with sensory detail, show the character\'s voice and a signature behavior, and end on something {{user}} can react to. Never speak or act for {{user}}.',
         mes_example: 'These are example dialogues: keep the <START> blocks and {{user}}/{{char}} labels. Each example should show a DIFFERENT side of the character (normal mode, state change, gag, soft moment).',
@@ -8587,7 +8670,10 @@ async function restyleText({ key, label, text, level, src, charData, context }) 
     const system = [
         'You are a roleplay-bot editor. Rewrite ONE field of a SillyTavern character card in the creator\'s proven FUN STYLE below.',
         `[THE CREATOR'S FUN STYLE — rules to follow]\n${truncate(src.text, 2500)}`,
-        src.samples ? `[What those rules look like in the reference bot — FORMAT examples only, never copy their content]\n${truncate(src.samples, 1500)}` : '',
+        arr(fs?.rules).length ? `[RULES FOR THIS FIELD (${label}) in the reference bot — follow these first]\n${arr(fs.rules).map(x => `- ${x}`).join('\n')}` : '',
+        fs?.skeleton ? `[LAYOUT SKELETON of this field in the reference bot — copy the layout only. Fill every [placeholder] with THIS character's own facts; if the card has no fact for one, leave that part out. Never output a placeholder.]\n${truncate(fs.skeleton, 1200)}` : '',
+        ref ? `[SHAPE, measured by counting]\nReference bot: ${shapeText(ref, true)}\nThis field now: ${shapeText(measureShape(text, key, inTok), true)}\nMove this field's shape toward the reference (list vs prose share, headings, markers, dialogue share, sentence length${key === 'first_mes' ? ', how it ends' : ''}) wherever that keeps vivid prose vivid. The LENGTH still follows "How much to change", not the reference length.` : '',
+        src.samples && !fs?.skeleton ? `[What those rules look like in the reference bot — FORMAT examples only, never copy their content]\n${truncate(src.samples, 1500)}` : '',
         FUN_PRINCIPLES,
         `How much to change: ${L.rule}`,
         fieldRule,
@@ -8710,6 +8796,7 @@ async function runFunAnalysis() {
         const lore = stats.lore.filter(e => e.enabled).slice(0, 30)
             .map(e => `- ${e.constant ? '[constant]' : `[keys: ${e.keys.slice(0, 4).join(', ')}]`} ${e.name}: ${truncate(e.content.replace(/\s+/g, ' '), e.constant ? 900 : 300)}`).join('\n');
         const cdDir = await loadCharData(char);
+        const shapes = await measureCardShape(char).catch(() => ({})); // counting only; never blocks the analysis
         const system = [
             'You are a veteran roleplay-bot designer. The creator says this bot is genuinely FUN to roleplay with. Analyze WHY, at the level of format and technique, so the fun can be protected and reused.',
             caehGuide(cdDir),
@@ -8718,6 +8805,8 @@ async function runFunAnalysis() {
             pasteLangRule(cdDir),
             'Find the concrete fun engines in THIS card (quote them), rate each, list what must never be cut, and suggest a few additions that would make it even more fun without flattening anything.',
             'style_summary: write the creator\'s "fun formula" as 6-10 short, reusable rules (in Korean) that could guide edits to OTHER bots by the same creator.',
+            'style_fields: for each field that has text, 2-5 short Korean rules about how THAT field is built (layout and order, list vs prose, length of each part, how lines and actions are written, how it ends), plus "skeleton": that field\'s layout with every piece of content replaced by a Korean placeholder in brackets (e.g. [외모 2줄], [말버릇이 드러나는 대사], [{{user}}가 반응할 거리]), at most 600 characters, keeping headings, markers, macros and line structure. A field with no text gets {"rules": [], "skeleton": ""}. Field keys: description, personality, scenario, first_mes (the first greeting), mes_example (example dialogues), char_note (Character\'s Note).',
+            'CONTENT-FREE: style_summary and style_fields must describe FORMAT and TECHNIQUE only, so they can guide a DIFFERENT character. Never write this character\'s name, personality traits (e.g. tsundere, cold, shy), relationships, catchphrases, lines, setting, world terms or plot; write "캐릭터"/{{char}} and {{user}} instead. Bad: "츤데레라서 말과 행동이 반대다". Good: "말과 행동이 어긋나는 갭을 행동 묘사로 보여 준다".',
             'Everything human-readable in natural Korean; quotes of the card stay exactly as written; paste follows PASTE TEXT LANGUAGE.',
             NO_SHIP_RULE,
             'Limits: engines ≤ 10, protect ≤ 12, improve ≤ 5. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
@@ -8725,12 +8814,14 @@ async function runFunAnalysis() {
             ' "engines": [{"name": "<연출 지시|모드 전환 비트|단계별 에스컬레이션|언어별 말투 설계|대체 행동이 붙은 금지문|관계·호칭 시스템|반복 개그|시그니처 대사|서브텍스트·갭|장면 훅(첫 메시지)|희소성|기타>", "strength": "strong"|"ok"|"weak"|"missing", "evidence": "<카드 인용>", "why": "<왜 재밌게 만드는지>"}],',
             ' "protect": [{"what": "<element to protect>", "where": "<field / lorebook entry>", "quote": "<short quote>"}],',
             ` "improve": [{"idea": "", "why": "", "where": "description|first_mes|mes_example|lorebook|personality|scenario", "paste": "<ready-to-paste text (PASTE TEXT LANGUAGE rule)>", ${FUN_IMPACT_DOC}}],`,
-            ' "style_summary": "<fun formula, 6-10 lines>"}',
+            ' "style_summary": "<fun formula, 6-10 lines, content-free>",',
+            ' "style_fields": {"description": {"rules": ["<rule>"], "skeleton": "<layout with [placeholders]>"}, "personality": {…}, "scenario": {…}, "first_mes": {…}, "mes_example": {…}, "char_note": {…}}}',
         ].join('\n');
         const prompt = [
             `[Character card]\n${truncate(stats.rows.filter(r => r.key !== 'firstMessage').map(r => `### ${r.label}\n${r.text}`).join('\n\n'), 12000)}`,
             `[Greetings: ${greetings.length}]\n${greetings.slice(0, 4).map((g, i) => `--- ${i + 1}\n${truncate(g, 1400)}`).join('\n')}`,
             lore ? `[Lorebook]\n${lore}` : '',
+            Object.keys(shapes).length ? `[Measured shape of each field (counted locally)]\n${Object.entries(shapes).map(([k, m]) => `- ${k}: ${shapeText(m, true)}`).join('\n')}` : '',
             'Now output the JSON analysis.',
         ].filter(Boolean).join('\n\n');
         const result = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '🎭 이 봇이 왜 재밌는지 분석 중…' });
@@ -8750,6 +8841,57 @@ async function runFunAnalysis() {
         running = false;
         updateRunState();
     }
+}
+
+/** v4.9.0: show the reference style before saving so the creator can fix or remove rules. */
+async function openStyleSaveDialog(r, fp) {
+    const char = getCurrentCharacter();
+    const c = ctx();
+    if (!char) { btError('캐릭터 채팅을 먼저 열어주세요'); return false; }
+    if (!c.callGenericPopup) { btError('이 SillyTavern 버전에서는 확인 창을 열 수 없어요'); return false; }
+    const shapes = await measureCardShape(char).catch(() => ({}));
+    let scrubbed = 0;
+    const clean = (t) => { const o = scrubStyleText(String(t ?? '').trim(), char); scrubbed += o.n; return o.text; };
+    const general = clean(r.style_summary);
+    const sf = r.style_fields && typeof r.style_fields === 'object' ? r.style_fields : null;
+    const rows = RESTYLE_FIELDS.map(([k, label]) => {
+        const f = sf?.[k] && typeof sf[k] === 'object' ? sf[k] : {};
+        return { k, label, rules: arr(f.rules).map(clean).filter(Boolean), skeleton: clean(f.skeleton), shape: shapes[k] || null };
+    }).filter(x => x.rules.length || x.skeleton || x.shape);
+    const wrap = document.createElement('div');
+    wrap.className = 'bt-apply-dialog bt-style-dialog';
+    wrap.innerHTML = `
+        <h3>기준 스타일 저장 전에 확인해요</h3>
+        <p class="bt-apply-note">다른 봇을 고칠 때 이 규칙을 따라요. 캐릭터 이름·성격·설정 같은 내용이 섞여 있으면 지우고 형식과 기법만 남겨 주세요. 규칙은 한 줄에 하나씩 써요.${scrubbed ? ` 캐릭터·유저 이름 ${scrubbed}곳은 {{char}}·{{user}}로 바꿔 뒀어요.` : ''}</p>
+        ${sf ? '' : '<p class="bt-apply-note">이 분석은 예전 방식이라 칸별 규칙이 없어요. 재미 분석을 다시 하면 칸별 규칙과 형식 뼈대가 생겨요.</p>'}
+        <label>공통 재미 규칙<textarea class="bt-style-general" rows="7">${escapeHtml(general)}</textarea></label>
+        ${rows.map(x => `
+        <fieldset class="bt-style-field" data-key="${x.k}">
+            <legend>${escapeHtml(x.label)}</legend>
+            <p class="bt-style-shape">${x.shape ? escapeHtml(shapeText(x.shape)) : '이 봇에서는 비어 있는 칸이에요.'}</p>
+            <label>규칙 <small>한 줄에 하나</small><textarea class="bt-style-rules" rows="3">${escapeHtml(x.rules.join('\n'))}</textarea></label>
+            <label>형식 뼈대 <small>내용 없이 배치만</small><textarea class="bt-style-skel" rows="4">${escapeHtml(x.skeleton)}</textarea></label>
+        </fieldset>`).join('')}`;
+    const res = await c.callGenericPopup(wrap, c.POPUP_TYPE.CONFIRM, '', { okButton: '저장', cancelButton: '취소', wide: true, allowVerticalScrolling: true });
+    if (res !== c.POPUP_RESULT.AFFIRMATIVE && res !== true && res !== 1) return false;
+    const gen = wrap.querySelector('.bt-style-general').value.trim();
+    if (!gen) { toastr.warning('공통 재미 규칙이 비어 있어서 저장하지 않았어요'); return false; }
+    const fields = {};
+    wrap.querySelectorAll('.bt-style-field').forEach(fs => {
+        const k = fs.dataset.key;
+        const rules = fs.querySelector('.bt-style-rules').value.split('\n').map(x => x.replace(/^\s*[-*•·]\s*/, '').trim()).filter(Boolean).slice(0, 8);
+        const skeleton = truncate(fs.querySelector('.bt-style-skel').value.trim(), 1500);
+        const shape = rows.find(x => x.k === k)?.shape || null;
+        if (rules.length || skeleton || shape) fields[k] = { rules, skeleton, shape };
+    });
+    const s = getSettings();
+    const name = char.name || '';
+    s.funReference = `(${name} 기준)\n${gen}`;
+    s.funReferenceStyle = { name, time: Date.now(), fields };
+    // old analyses have no skeletons: keep the quoted samples as format examples, as before
+    s.funReferenceSamples = Object.values(fields).some(f => f.skeleton) ? '' : arr(fp?.protect).filter(p => p.quote).slice(0, 10).map(p => `- ${p.what}: ${p.quote}`).join('\n');
+    saveSettings();
+    return true;
 }
 
 function renderFunAnalysis(data) {
@@ -8801,10 +8943,8 @@ function renderFunAnalysis(data) {
         const x = r.improve?.[Number(b.dataset.idx)];
         if (x) openApplyDialog({ field: x.where, text: x.paste || '', reason: x.idea || '' });
     }));
-    $id('fun_saveref')?.addEventListener('click', () => {
-        getSettings().funReference = `(${getCurrentCharacter()?.name || ''} 기준)\n${r.style_summary}`;
-        getSettings().funReferenceSamples = arr(fp.protect).filter(p => p.quote).slice(0, 10).map(p => `- ${p.what}: ${p.quote}`).join('\n');
-        saveSettings();
+    $id('fun_saveref')?.addEventListener('click', async () => {
+        if (!await openStyleSaveDialog(r, fp)) return;
         renderRestyleSource();
         toastr.success('기준 재미 스타일로 저장했어요. 이제 모든 봇의 제안이 이 스타일을 따라요.');
         renderFunAnalysis(data);
@@ -8812,6 +8952,7 @@ function renderFunAnalysis(data) {
     $id('fun_clearref')?.addEventListener('click', () => {
         getSettings().funReference = '';
         getSettings().funReferenceSamples = '';
+        getSettings().funReferenceStyle = null;
         saveSettings();
         renderRestyleSource();
         toastr.info('기준 재미 스타일을 지웠어요');

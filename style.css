@@ -2413,3 +2413,11 @@
    to one letter wide, so the second letter dropped out under the box. The badge column in the language-pair
    buttons now widens to fit both badges (it was 54px on phones, a little narrower than two badges). */
 #bt_panel span.bt-code { flex: none; min-width: 24px; white-space: nowrap; overflow-wrap: normal; }
+
+/* v4.9.0: reference style — save dialog with per-field rules, and the rules shown above restyle */
+.bt-apply-dialog.bt-style-dialog textarea { min-height: 0; }
+.bt-style-dialog .bt-style-field { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 10px; border: 1px solid rgba(127, 127, 127, 0.3); border-radius: 8px; }
+.bt-style-dialog .bt-style-field legend { padding: 0 4px; font-weight: 700; }
+.bt-style-dialog .bt-style-shape { margin: 0; font-size: 0.85em; line-height: 1.55; opacity: 0.75; word-break: keep-all; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+#bt_panel .bt-restyle-fieldrules { display: grid; gap: 3px; margin-top: 10px; font-size: 12.5px; }
+#bt_panel .bt-restyle-fieldrules > .bt-muted { font-size: 11.5px; overflow-wrap: anywhere; }
