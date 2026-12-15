@@ -910,6 +910,11 @@
 #bt_panel .bt-protect .bt-quote { margin-top: 5px; }
 #bt_panel .bt-diet-funrisk { background: color-mix(in srgb, var(--bt-bad) 8%, transparent); }
 #bt_panel .bt-diet-funrisk > span { color: var(--bt-bad); }
+/* v4.9.1: diet result checks, cache note, keyword notes */
+#bt_panel .bt-diet-cache { margin: 0 0 12px; }
+#bt_panel .bt-diet-cache .bt-note { margin: 0 0 4px; font-size: 12px; }
+#bt_panel .bt-diet-checks .bt-list, #bt_panel .bt-diet-cache .bt-list { overflow-wrap: anywhere; }
+#bt_panel .bt-diet-kwnote { display: block; font-size: 10.5px; font-weight: 600; line-height: 1.4; color: var(--bt-warn); overflow-wrap: anywhere; white-space: normal; }
 #bt_panel .bt-fun-ref { display: flex; gap: 7px; align-items: center; }
 
 /* ---------- v2.0: diet rework + restyle ---------- */
