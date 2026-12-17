@@ -4,7 +4,6 @@
     "dependencies": [],
     "js": "index.js",
     "css": "style.css",
-    "author": "koosean",
     "version": "4.11.1",
     "homePage": "",
     "auto_update": false
