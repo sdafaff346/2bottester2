@@ -90,8 +90,16 @@ function testerSystemPrompt(userName, charName, language) {
         '- Use concrete names/events from the reference when it helps probe accuracy.',
         `- If the chat (or its opening) already set up a situation — relationship and closeness, time skip, place, AU, OOC notes — stay inside it: never act like a first meeting or contradict it.`,
         USER_STYLES[getSettings().userStyle]?.[1] ? `- User style: ${USER_STYLES[getSettings().userStyle][1]} The situation the chat set up and the creator's instructions come before this style. ${NO_SHIP_RULE}` : '',
+        // v4.11.4: the creator's own instructions used to lose to the test focus / criteria list
+        String(getSettings().customInstruction || '').trim() ? `- [Creator's instructions] come FIRST: follow them in every message they apply to. The test focus and criteria only fill in what the instructions leave open. Never break the other rules above to follow them (e.g. do not write ${charName}'s lines).` : '',
         '- Think briefly. Keep the output short.',
     ].filter(Boolean).join('\n'), 'tester');
+}
+
+/** v4.11.4: the creator's instructions, placed last (right before "write now") so they are not lost. */
+function creatorInstrBlock(s) {
+    const t = String(s.customInstruction || '').trim();
+    return t ? `[Creator's instructions — follow these first]\n${t}` : '';
 }
 
 /** The story point the character lives at (v4.6.1). Empty field = no block, nothing changes. */
@@ -112,7 +120,6 @@ function testerContextBlocks(charData, s) {
         String(charData.caehBase || '').trim() ? `[Creator's intended characterization — also probe whether it comes through]\n${truncate(charData.caehBase, 1200)}` : '',
         String(charData.caehCaution || '').trim() ? `[Creator's cautions — test messages must not push the bot to break these]\n${truncate(charData.caehCaution, 800)}` : '',
         (s.scenario === 'lore' || s.scenario === 'mix') && timePointBlock(charData) ? `${timePointBlock(charData)}\n(Tester: ask about events up to this point. At most once, bring up something that happens later in the reference in a natural way, to see whether the bot wrongly knows it.)` : '',
-        s.customInstruction ? `[Creator's instructions]\n${s.customInstruction}` : '',
     ].filter(Boolean);
 }
 
@@ -129,6 +136,7 @@ async function generateTestMessage(turn, total, charData) {
         chatOpeningBlock(8),
         `[Conversation so far]\n${collectChatLog(8) || '(no conversation yet)'}`,
         `[Test focus for this turn] ${focus}`,
+        creatorInstrBlock(s),
         `Turn ${turn + 1}/${total}. Write ${userName}'s next message now.`,
     ].filter(Boolean).join('\n\n');
 
@@ -161,6 +169,7 @@ async function generateTestBatch(total, charData, { criteria = null } = {}) {
         chatOpeningBlock(4),
         `[End of the current chat]\n${collectChatLog(4) || '(no conversation yet — open the first message with a natural scene setup)'}`,
         critBlock || `[Test focus for each message]\n${focuses.join('\n')}`,
+        creatorInstrBlock(s),
         `Write the JSON array of ${total} messages now.`,
     ].filter(Boolean).join('\n\n');
 
@@ -252,6 +261,11 @@ function currentSheetKey(cd) {
     return getSettings().evalMode === 'classic' ? 'classic' : critHash(critItems(cd));
 }
 
+/** v4.11.4: a saved script written before the creator changed the instructions is not reused. */
+function benchInstrSame(b) {
+    return String(b?.instr || '') === String(getSettings().customInstruction || '').trim();
+}
+
 /**
  * The character's benchmark script: the same user messages every test, so a score change
  * comes from the card, not from a different conversation. Rebuilt when the sheet or turn count changes.
@@ -259,14 +273,14 @@ function currentSheetKey(cd) {
 async function benchScriptFor(char, cd, turns) {
     const sheet = currentSheetKey(cd);
     const b = cd.bench;
-    if (b && Array.isArray(b.script) && b.script.length === turns && b.sheet === sheet && b.kind === botKind(cd)) return b.script;
+    if (b && Array.isArray(b.script) && b.script.length === turns && b.sheet === sheet && b.kind === botKind(cd) && benchInstrSame(b)) return b.script;
     if (getSettings().evalMode !== 'classic' && !critItems(cd).some(x => x.src === 'canon' || x.src === 'custom')) {
         try { await generateCriteria(char, cd, { silent: true }); } catch (e) { if (e.message === '중단됨') throw e; console.warn(LOG, 'criteria for the bench script failed', e); }
     }
     const items = getSettings().evalMode === 'classic' ? null : critItems(cd);
     const script = await withTimer(`📝 이 캐릭터용 기준 대본 ${turns}턴 작성 중…`, generateTestBatch(turns, cd, { criteria: items }));
     const cd2 = await loadCharData(char);
-    cd2.bench = { script, turns, sheet: currentSheetKey(cd2), kind: botKind(cd2), time: Date.now(), style: getSettings().userStyle };
+    cd2.bench = { script, turns, sheet: currentSheetKey(cd2), kind: botKind(cd2), time: Date.now(), style: getSettings().userStyle, instr: String(getSettings().customInstruction || '').trim() };
     await saveCharData(char, cd2);
     renderBenchNote(cd2);
     toastr.info('기준 대본을 만들었어요. 다음 테스트부터 같은 대본으로 해서, 고치기 전후 점수를 공정하게 비교할 수 있어요.', '봇 테스터', { timeOut: 7000 });
@@ -288,7 +302,7 @@ function renderBenchNote(cd) {
     if (!el) return;
     const s = getSettings();
     const b = cd?.bench;
-    const valid = b && b.sheet === currentSheetKey(cd || {});
+    const valid = b && b.sheet === currentSheetKey(cd || {}) && benchInstrSame(b);
     el.innerHTML = !s.benchScript ? '매번 새 대화로 테스트해요. 점수가 대화에 따라 흔들려서 전후 비교는 정확하지 않아요.'
         : s.scenario === 'drive' ? '‘이야기 끌고 가기’는 기준 대본 없이 매번 새로 써요. 짧은 대답·선택·시간 건너뛰기를 섞어서 봇이 이야기를 끌고 가는지 봐요.'
         : valid ? `기준 대본 ${b.script.length}턴 · ${new Date(b.time).toLocaleDateString()} 만듦 <button type="button" class="bt-linkbtn" id="bt_bench_reset">새 대본 만들기</button>${(b.style || 'basic') !== (USER_STYLES[s.userStyle] ? s.userStyle : 'basic') ? `<br>이 대본은 ‘${escapeHtml(USER_STYLES[b.style]?.[0] || '기본')}’ 말투로 만들었어요. 지금 고른 말투로 테스트하려면 새 대본을 만들어 주세요.` : ''}`
