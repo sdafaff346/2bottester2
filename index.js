@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.11.1';
+const BT_VERSION = '4.11.2';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -396,12 +396,15 @@ async function waitIdle(timeoutMs = 300000) {
     }
 }
 
+/** v4.11.2: > 0 while a 429 countdown owns the status line (waitWithSkip); timers then stay quiet. */
+let countdownActive = 0;
+
 /** Shows a live elapsed-seconds counter in the status line while `promise` runs. */
 async function withTimer(label, promise) {
     const start = Date.now();
     let shown = `${label} (0초)`;
     setStatus(shown);
-    const iv = setInterval(() => { shown = `${label} (${Math.round((Date.now() - start) / 1000)}초)`; setStatus(shown); }, 1000);
+    const iv = setInterval(() => { shown = `${label} (${Math.round((Date.now() - start) / 1000)}초)`; if (!countdownActive) setStatus(shown); }, 1000);
     try {
         return await promise;
     } finally {
@@ -861,8 +864,12 @@ function evalTokens() {
     return Math.max(Number(getSettings().evalMaxTokens) || 0, 16000);
 }
 
-/** Remembers the largest output budget the current API accepted, so later calls skip failing sizes. */
-let tokenCeiling = Infinity;
+/**
+ * Remembers the largest output budget each connection accepted, so later calls skip failing sizes.
+ * v4.11.2: kept per connection profile ('' = current connection) and cleared when a job ends,
+ * so one failed request no longer shortens every answer until the page is reloaded.
+ */
+const tokenCeilings = new Map();
 const TOKEN_STEPS = [64000, 32000, 16000, 8192, 4096];
 
 async function callLLMRaw({ system, prompt, profileId = '', maxTokens = 600 }, signal) {
@@ -974,16 +981,22 @@ const RATE_LIMIT_MSG = '요청 한도(429)에 걸렸어요. 1~2분 뒤 다시 �
 function waitWithSkip(sec, text) {
     return new Promise((resolve, reject) => {
         let left = sec;
-        const show = () => setStatus(`${text} ${left}초 뒤에 다시 보내요 · ‘다시 요청’을 누르면 바로 보내요`);
+        let line = '';
+        let ended = false;
+        const show = () => { line = `${text} ${left}초 뒤에 다시 보내요 · ‘다시 요청’을 누르면 바로 보내요`; setStatus(line); };
         const me = { trigger: () => finish() };
+        countdownActive++;
         const iv = setInterval(() => {
             if (stopRequested) { finish(new Error('중단됨')); return; }
             left--;
             if (left <= 0) finish(); else show();
         }, 1000);
         function finish(err) {
+            if (ended) return;
+            ended = true;
+            countdownActive--;
             clearInterval(iv);
-            endProgress(`${text} ${left}초 뒤에 다시 보내요 · ‘다시 요청’을 누르면 바로 보내요`);
+            endProgress(line);
             if (currentReroll === me) { currentReroll = null; showRerollUI(false); }
             err ? reject(err) : resolve();
         }
@@ -1177,7 +1190,7 @@ async function fillPresetSelect(sel, value) {
 const EMPTY_ANSWER_MSG = 'AI가 빈 답을 보냈어요. 안전 필터에 걸렸거나 생각(Reasoning)에 토큰을 다 썼을 수 있어요. 설정(톱니 버튼)에서 평가용 연결을 다른 모델로 바꾸거나 최대 토큰을 늘린 뒤 다시 해 주세요.';
 
 async function callLLM({ system, prompt, profileId = '', maxTokens = 600 }) {
-    let budget = Math.min(maxTokens, tokenCeiling);
+    let budget = Math.min(maxTokens, tokenCeilings.get(profileId) ?? Infinity);
     let lastErr = null;
     let emptyRetried = false;
     let rateWaits = 0;
@@ -1217,7 +1230,7 @@ async function callLLM({ system, prompt, profileId = '', maxTokens = 600 }) {
             if (!next || budget <= 4096) break;
             console.warn(LOG, `request with max ${budget} tokens failed, retrying with ${next}`, e);
             budget = next;
-            tokenCeiling = Math.min(tokenCeiling, budget);
+            tokenCeilings.set(profileId, Math.min(tokenCeilings.get(profileId) ?? Infinity, budget));
         }
     }
     throw lastErr || new Error('AI 요청 실패');
@@ -1228,6 +1241,9 @@ function jsonCutOff(raw) {
     const t = stripReasoning(String(raw || '')).replace(/```[a-zA-Z]*\s*/g, '');
     const a = t.indexOf('{');
     if (a === -1) return false;
+    // v4.11.2: a whole answer followed by a note with its own "{" is complete, not cut off
+    const end = firstJsonEnd(t.slice(a));
+    if (end > 0) { try { JSON.parse(t.slice(a, a + end + 1)); return false; } catch { /* check below */ } }
     const { depth, inStr } = jsonOpenDepth(t.slice(a));
     return depth > 0 || inStr;
 }
@@ -3272,6 +3288,7 @@ let lastJobButton = null; // the panel button that started the current job (for 
 
 /** When a job ends: never leave a "…중" progress line behind, and offer 다시 하기 after a failure. */
 function afterRunEnded() {
+    tokenCeilings.clear(); // v4.11.2: the next job tries the full answer length again
     const footer = $id('status')?.closest('.bt-footer');
     if (footer?.dataset.state === 'busy') {
         if (stopRequested) setStatus('⏹ 중단했어요');
@@ -8092,17 +8109,20 @@ function critRunDiff(aEval, bEvals, cd) {
  * A part is replaced only as a whole word or before a Korean particle. Skipped for 1-letter names and
  * names that are part of the character's own name.
  */
-const NAME_PARTICLE = '(?:이|가|은|는|을|를|의|에게|에|와|과|랑|이랑|한테|께|도|만|야|아|님|씨|로|으로|쨩|짱|군|양)';
+// v4.11.2: more particles / copulas; several may follow each other ("에게도"). Longer ones first.
+const NAME_PARTICLE = '(?:에게서|한테서|이라고|이라는|이에요|이었다|에게|한테|께서|처럼|보다|까지|부터|하고|이나|만큼|마저|조차|라고|라는|이야|예요|이다|였다|이랑|으로|이|가|은|는|을|를|의|에|와|과|랑|께|도|만|야|아|님|씨|로|쨩|짱|군|양|나|다|인|요|네|서)';
 function userNameToMacro(text, char) {
     const charName = String(char?.name || ctx().name2 || '');
     const names = personaNames().filter(x => x.length >= 2 && !charName.includes(x)).sort((a, b) => b.length - a.length);
     const out = { text: String(text ?? ''), name: names.join(', '), n: 0 };
     const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const swap = (re) => { out.text = out.text.replace(re, () => { out.n++; return '{{user}}'; }); };
-    for (const name of names) swap(new RegExp(`(?<![\\p{L}\\p{N}])${esc(name)}(?![A-Za-z0-9])`, 'gu'));
+    // v4.11.2: a full name followed by Hangul is replaced only when that Hangul is particles ("하나에게도"),
+    // not another word ("하나둘셋"). Followed by Japanese / Chinese it is still replaced ("さくらちゃん").
+    for (const name of names) swap(new RegExp(`(?<![\\p{L}\\p{N}])${esc(name)}(?=$|[^A-Za-z0-9가-힣]|${NAME_PARTICLE}+(?![가-힣]))`, 'gu'));
     for (const name of names) {
         const parts = name.split(/[\s·・,]+/);
-        if (parts.length > 1) for (const part of parts.filter(x => x.length >= 2 && !charName.includes(x))) swap(new RegExp(`(?<![\\p{L}\\p{N}{])${esc(part)}(?=$|[^\\p{L}\\p{N}]|${NAME_PARTICLE}(?![\\p{L}\\p{N}]))`, 'gu'));
+        if (parts.length > 1) for (const part of parts.filter(x => x.length >= 2 && !charName.includes(x))) swap(new RegExp(`(?<![\\p{L}\\p{N}{])${esc(part)}(?=$|[^\\p{L}\\p{N}]|${NAME_PARTICLE}+(?![\\p{L}\\p{N}]))`, 'gu'));
     }
     return out;
 }
