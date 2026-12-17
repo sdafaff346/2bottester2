@@ -1,0 +1,281 @@
+// ---------------------------------------------------------------------------
+// Character card collection
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Fun guard (재미 보호) — accuracy / token advice must never make roleplay boring
+// ---------------------------------------------------------------------------
+
+const FUN_PRINCIPLES = [
+    'WHAT MAKES A ROLEPLAY BOT FUN — protect these; never trade them away for canon accuracy or fewer tokens:',
+    '1. Directorial narration cues: lines that tell the narrator HOW to show a trait on the page (e.g. "never let the reader forget his size: he ducks through doorways, rests his elbow at other people\'s head height").',
+    '2. State changes as visible beats: a physical signal that marks a mode shift (e.g. tying the hair back = limiter off), tiered escalation with concrete triggers, and a cooldown ritual.',
+    '3. Voice mechanics: grammar / rhythm rules per language with sample lines and the reason behind them.',
+    '4. Prohibitions paired with a replacement behavior ("surprise reads as a slow blink, not a gasp", "he asks about food") and refusals framed as characterization. These are NOT prohibition overload.',
+    '5. Relationship texture in small systems: earned nicknames vs bare surnames, running gags, recurring bits with side characters, anecdotes that generate comedy.',
+    '6. Signature cues with payoff: a line or verb reserved for key moments so its appearance lands.',
+    '7. Subtext and gap: what the character hides and how the body betrays it (eyes off, wrapper crushed, answers shorter).',
+    '8. Scene hooks: greetings that start in the middle of a small concrete problem with sensory detail and end on something {{user}} can react to.',
+    '9. Scarcity: rare modes / reveals kept rare so they stay exciting.',
+    'Rules for advice: prefer adding "how to show it" cues over wiki facts; never suggest deleting or flattening the items above; never turn vivid prose into dry lists; a change that is more canon-accurate but less playable is a bad change.',
+].join('\n');
+
+/** Edits must make play more fun and must not turn the character into someone else. */
+const CHANGE_DISCIPLINE = [
+    'CHANGE DISCIPLINE — every edit must make the roleplay MORE fun and keep the character recognizably the same person:',
+    '- Keep what already plays well. Prefer small additive edits (a behaviour cue, a sample line, a trigger, a hook) over rewriting existing personality lines.',
+    '- Never soften, sanitize or normalize the character (nicer, more polite, more reasonable, more emotionally open, more generic, more "balanced") unless the creator asked for it.',
+    '- Never change voice (first person, how they address {{user}}, endings, dialect, tics), attitude toward {{user}} or relationship distance as a side effect of a canon fix.',
+    '- Express every accuracy fix as playable behaviour (what the character does or says in a scene), not as a biography fact.',
+    '- If canon disagrees with how the bot plays and the creator\'s characterization does not settle it, prefer the version that creates more scene energy (tension, comedy, gap) and state the trade-off.',
+].join('\n');
+
+function changeDiscipline(cd) {
+    return cd?.anchorBind && String(cd?.anchorText || '').trim()
+        ? `${CHANGE_DISCIPLINE}\n- A change that would make the character feel like a different person in the ongoing chat is a BAD change, even if it is more canon-accurate.`
+        : `${CHANGE_DISCIPLINE}\n- The creator is allowed to change the character's personality on purpose. Do not refuse or water down a deliberate change; just make it play well.`;
+}
+
+/** The creator's own direction for this character — outranks canon, fanon and style rules. */
+function caehGuide(cd) {
+    const parts = [];
+    if (String(cd?.caehBase || '').trim()) parts.push(`CREATOR'S INTENDED CHARACTERIZATION — highest priority, above canon and fanon. Whatever matches this is correct: never "fix" it toward canon, never deduct score for it, and build suggestions on top of it:\n${truncate(cd.caehBase, 2000)}`);
+    if (String(cd?.caehCaution || '').trim()) parts.push(`CREATOR'S CAUTIONS — hard rules. No score, suggestion, rewrite, compression or test message may go against these:\n${truncate(cd.caehCaution, 1500)}`);
+    if (cd?.anchorBind && String(cd?.anchorText || '').trim()) parts.push(`ESTABLISHED IN THE CREATOR'S ONGOING CHAT — they keep playing this chat after editing the card, so the character must stay recognizably the same there: same voice, same attitude and distance toward {{user}}, same running bits. Edits may sharpen or add, never re-characterize:\n${truncate(cd.anchorText, 1800)}`);
+    return parts.join('\n\n');
+}
+
+const SOURCE_LANG = {
+    auto: '자동',
+    ja: '일본 작품 (한국어 + 日本語)',
+    en: '영어권 작품 (한국어 + English)',
+    ko: '한국 작품 (한국어만)',
+    other: '기타 (한국어만)',
+};
+
+/** Where the original work comes from, for writing proper nouns (Korean + original script). */
+function sourceOrigin(cd) {
+    const sel = cd?.sourceLang || 'auto';
+    if (sel !== 'auto') return sel;
+    const n = cd?.names || {};
+    const kana = /[\u3040-\u30ff]/;
+    if (kana.test(`${n.ja || ''}${n.seriesJa || ''}`)) return 'ja';
+    const ref = String(cd?.refText || '').slice(0, 6000);
+    if ((ref.match(/[\u3040-\u30ff]/g) || []).length > 40) return 'ja';
+    if (/fandom\.com/.test(arr(cd?.urls).join(' ')) && !/dic\.pixiv|namu\.wiki/.test(arr(cd?.urls).join(' '))) return 'en';
+    return 'unknown';
+}
+
+/**
+ * Language rule for ready-to-paste text (card / lorebook fixes). Explanations stay Korean;
+ * paste text is compact English by default to save tokens, proper nouns stay Korean (+ original).
+ */
+/** Main language of the open character's card, from its letters ('' when unclear). */
+function cardMainLanguage() {
+    const char = getCurrentCharacter();
+    const f = char ? cardFieldsNow(char) : null;
+    const t = f ? [f.description, f.personality, f.scenario, f.mes_example].join('\n') : '';
+    const count = (re) => (t.match(re) || []).length;
+    const ko = count(/[가-힣]/g); const ja = count(/[ぁ-ゟ゠-ヿ]/g); const en = count(/[A-Za-z]/g) / 4; // ~4 letters per word vs 1 syllable
+    const total = ko + ja + en;
+    if (total < 20) return '';
+    const [name, n] = [['Korean', ko], ['Japanese', ja], ['English', en]].sort((a, b) => b[1] - a[1])[0];
+    return n / total >= 0.6 ? name : '';
+}
+
+/** v4.8.2: card text says {{user}} and {{char}}, never the persona name the chat log shows on [USER] lines. */
+/** v4.9.2: every name the user goes by here: the current persona, plus the names on the user's own chat messages. Read fresh each time. */
+function personaNames() {
+    const c = ctx();
+    const char = String(c.name2 || '').trim();
+    const names = [c.name1, ...arr(c.chat).filter(m => m?.is_user).map(m => m.name)].map(x => String(x ?? '').trim());
+    return [...new Set(names)].filter(x => x && x !== char && !/\{\{/.test(x)).slice(0, 8);
+}
+
+function macroNameRule() {
+    const names = personaNames();
+    const named = names.length > 0;
+    return `MACROS IN CARD TEXT (overrides every proper-noun and language rule): in ready-to-paste card/lorebook text, refer to the user ONLY as {{user}}${named ? ` — never by the persona name${names.length > 1 ? 's' : ''} ${names.map(x => `"${x}"`).join(', ')} that the chat log shows, in any script, spelling or translation, and never by its surname or given name alone. The persona is not a canon name to keep or translate` : ''}. Refer to the character this card plays as {{char}} (in a multi-character card, other characters keep their own names). Keep existing macros exactly: {{char}}, {{user}}, <START>.`;
+}
+
+/** How every fix the extension suggests is phrased: card-description style positive directives. */
+const FIX_STYLE_RULE = [
+    'FIX WRITING STYLE — every ready-to-paste fix ("paste", "fix_paste", "card_paste", "text", "content", "rewrite", "after") is written like a card description: positive directives that state what {{char}} does, how {{char}} talks and how {{char}} reacts (Korean: "~해라" / "~한다"; English: "{{char}} does X" or "Do X").',
+    '- Describe the wanted behavior instead of banning the unwanted one. Instead of "Don\'t be too polite to {{user}}." write "{{char}} talks bluntly in short sentences and uses casual speech with {{user}}."',
+    '- Use a negative directive (Don\'t / never / ~하지 마라) ONLY for a real character break: something that contradicts who {{char}} is in canon or in the creator\'s intent. Even then, follow it with what {{char}} does instead.',
+    '- Korean explanations of a fix ("fix", "how", "fix_note") also say what to write or add, not only what to remove.',
+].join('\n');
+
+function pasteLangRule(cd, { keys = false, fixStyle = true } = {}) {
+    const s = getSettings();
+    const fixRule = fixStyle ? FIX_STYLE_RULE : '';
+    const origin = sourceOrigin(cd);
+    const orig = {
+        ja: 'This is a Japanese work: the first time each proper noun appears in a paste, write Korean followed by the Japanese original in parentheses, e.g. 무라사키바라 아츠시(紫原敦), 요센(陽泉); afterwards Korean only.',
+        en: 'This is an English-language work: the first time each proper noun appears in a paste, write Korean followed by the English original in parentheses, e.g. 해리 포터(Harry Potter), 호그와트(Hogwarts); afterwards Korean only.',
+        ko: 'This is a Korean work: proper nouns in Korean only.',
+        other: 'Proper nouns in Korean only.',
+        unknown: 'Work out from the reference/card whether the work is Japanese, English-language or Korean: for a Japanese work add the Japanese original in parentheses at the first mention (e.g. 무라사키바라 아츠시(紫原敦)), for an English-language work add the English original (e.g. 해리 포터(Harry Potter)), for a Korean work Korean only.',
+    }[origin];
+    const lines = s.pasteKeepLines !== false
+        ? 'Spoken lines inside quotes (sample dialogue, example messages, catchphrases, first-message dialogue) stay in the language the character speaks in the chat, so the voice and dialect are preserved.'
+        : 'Spoken lines are written in English too.';
+    const keyLine = keys ? 'Lorebook trigger KEYWORDS are an exception: they stay in the languages people actually type in chat (Korean names, nicknames, plus original-script names).' : '';
+    if (s.pasteLang === 'card') {
+        const lang = cardMainLanguage();
+        return [
+            `PASTE TEXT LANGUAGE: ready-to-paste card/lorebook text ("paste", "text", "content", "rewrite") is written in the SAME language and style as the card${lang ? ` (this card is written mainly in ${lang})` : ''}. When a paste goes into one specific field, match that field's language and formatting. Do not translate the card. Explanations stay in Korean.`,
+            `- ${macroNameRule()}`,
+            keyLine,
+            fixRule,
+        ].filter(Boolean).join('\n');
+    }
+    if (s.pasteLang === 'ko') return ['PASTE TEXT LANGUAGE: ready-to-paste card/lorebook text ("paste", "text", "content", "rewrite") is written in Korean. Explanations stay in Korean.', orig, `- ${macroNameRule()}`, keyLine, fixRule].filter(Boolean).join('\n');
+    return [
+        'PASTE TEXT LANGUAGE — overrides any other instruction about the language of ready-to-paste text ("paste", "text", "content", "rewrite", new lore entries):',
+        '- Write it in concise English to save tokens: compact descriptive or imperative sentences, no filler, no Korean grammar. Explanations, problems and reasons stay in Korean.',
+        '- Proper nouns (people, nicknames, places, schools, teams, organizations, techniques, items, titles) are NOT translated or romanized into English: write them in Korean.',
+        `- ${orig}`,
+        `- ${lines}`,
+        `- ${macroNameRule()}`,
+        keyLine ? `- ${keyLine}` : '',
+        fixRule,
+    ].filter(Boolean).join('\n');
+}
+
+/** Extra guidance: the creator's direction + change discipline + proven style + protected parts. */
+function funGuard(charData) {
+    const s = getSettings();
+    const parts = [botTypeGuide(charData), caehGuide(charData), changeDiscipline(charData), FUN_PRINCIPLES].filter(Boolean);
+    if (s.funReference) parts.push(`CREATOR'S PROVEN FUN STYLE (their own bot that plays well — match this approach):\n${truncate(s.funReference, 1800)}`);
+    const protect = charData?.funProfile?.protect || [];
+    if (protect.length) {
+        parts.push(`PROTECTED PARTS OF THIS CARD (do not remove, shorten or dilute):\n${protect.slice(0, 20).map(p => `- ${p.what}${p.quote ? `: "${truncate(p.quote, 160)}"` : ''}`).join('\n')}`);
+    }
+    return parts.join('\n\n');
+}
+
+const FUN_IMPACT_DOC = '"fun_impact": "+"|"0"|"-" (does this change make the roleplay MORE fun, neutral, or LESS fun?), "fun_note": "<one line: how it affects fun>", "continuity": "safe"|"risk" (risk = the character would feel noticeably different in an ongoing chat: voice, attitude or distance toward {{user}} changes)';
+
+function contBadge(c) {
+    return String(c ?? '').trim() === 'risk' ? `<span class="bt-tag bt-cont-risk" title="적용하면 하던 채팅에서 성격·말투가 달라진 게 티 날 수 있어요">${ico('link-slash')}이어하기 주의</span>` : '';
+}
+
+function funBadge(impact, note = '') {
+    const k = String(impact ?? '').trim();
+    if (k === '+') return `<span class="bt-tag bt-fun-up" title="${escapeHtml(note)}">${ico('face-smile')}재미 ↑</span>`;
+    if (k === '-' || k === '−') return `<span class="bt-tag bt-fun-down" title="${escapeHtml(note)}">${ico('triangle-exclamation')}재미 ↓ 주의</span>`;
+    return '';
+}
+
+function collectCard(char) {
+    const c = ctx();
+    let fields = {};
+    try {
+        fields = c.getCharacterCardFields?.() ?? {};
+    } catch (e) {
+        console.warn(LOG, 'getCharacterCardFields failed', e);
+    }
+    const parts = [];
+    const add = (label, v) => { if (v && String(v).trim()) parts.push(`### ${label}\n${String(v).trim()}`); };
+    add('Name', char?.name);
+    add('Description', fields.description ?? char?.description);
+    add('Personality', fields.personality ?? char?.personality);
+    add('Scenario', fields.scenario ?? char?.scenario);
+    add('First message', fields.firstMessage ?? char?.first_mes);
+    add('Example dialogue', fields.mesExamples ?? char?.mes_example);
+    add('System prompt', fields.system);
+    add('Post-history instructions', fields.jailbreak);
+    add("Character's note", fields.charDepthPrompt);
+
+    if (getSettings().includeLorebook) {
+        const entries = char?.data?.character_book?.entries ?? [];
+        const lore = entries
+            .filter(e => e && e.enabled !== false && e.content)
+            .map(e => `- [${arr(e.keys).slice(0, 4).join(', ') || e.comment || 'entry'}] ${String(e.content).trim()}`)
+            .join('\n');
+        add('Embedded lorebook', truncate(lore, 8000));
+    }
+    return parts.join('\n\n');
+}
+
+function collectChatLog(limit) {
+    const { chat } = ctx();
+    return chat
+        .filter(m => m && !m.is_system && typeof m.mes === 'string')
+        .slice(-limit)
+        .map(m => `${m.is_user ? '[USER] ' : '[BOT] '}${m.name}: ${truncate(m.mes, 1500)}`)
+        .join('\n\n');
+}
+
+/**
+ * The chat part that gets graded. Each item keeps its index in ctx().chat (= SillyTavern's
+ * message number / mesid), so evidence can point back to the exact message.
+ * range = { from, to } picks messages by number; otherwise the last `limit` messages.
+ */
+function evalSlice(limit, range = null) {
+    const list = arr(ctx().chat).map((m, idx) => ({ m, idx })).filter(({ m }) => m && !m.is_system && typeof m.mes === 'string');
+    if (range) return { list, part: list.filter(x => x.idx >= range.from && x.idx <= range.to), head: list.filter(x => x.idx < range.from) };
+    const part = list.slice(-Math.max(1, Number(limit) || 20));
+    return { list, part, head: list.slice(0, list.length - part.length) };
+}
+
+const evalLine = ({ m, idx }, n) => `[#${idx}] ${m.is_user ? '[USER] ' : '[BOT] '}${m.name}: ${truncate(m.mes, n)}`;
+
+/** Message numbers that appear in a numbered chat log. */
+function logMsgIds(log) {
+    return new Set([...String(log || '').matchAll(/^\[#(\d+)\]/gm)].map(x => Number(x[1])));
+}
+
+/**
+ * Chat log for grading, every message numbered [#N]. When the graded part does not reach the
+ * start of the chat, the opening (first bot message + the first few {{user}} messages) is added on
+ * top, because that is where {{user}} usually sets up the situation ("we are already close", time skips…).
+ */
+function collectEvalChatLog(limit, range = null) {
+    const { part, head } = evalSlice(limit, range);
+    const tail = part.map(x => evalLine(x, 1500)).join('\n\n');
+    if (!head.length) return tail;
+    const opening = chatOpeningItems(head);
+    if (!opening.length) return tail;
+    const openText = opening.map(x => evalLine(x, 800)).join('\n\n');
+    return `[Chat opening — sets up the situation; earlier than the graded part]\n${openText}\n\n[… messages skipped …]\n\n[${range ? 'Chosen messages' : 'Recent messages'} — grade these]\n${tail}`;
+}
+
+/** From messages that come before the part a prompt shows: the first bot message + the first few {{user}} messages. */
+function chatOpeningItems(head) {
+    const opening = [];
+    const firstBot = head.find(x => !x.m.is_user);
+    if (firstBot && head.indexOf(firstBot) < 2) opening.push(firstBot);
+    opening.push(...head.filter(x => x.m.is_user).slice(0, 3));
+    return opening.sort((a, b) => a.idx - b.idx);
+}
+
+/**
+ * The chat opening as its own prompt block when it lies before the last `limit` messages, else ''.
+ * For prompts built on collectChatLog: {{user}} usually sets up the situation there.
+ */
+function chatOpeningBlock(limit) {
+    const opening = chatOpeningItems(evalSlice(limit).head);
+    if (!opening.length) return '';
+    return `[Chat opening — sets up the situation (relationship, time, AU, OOC notes); context only, earlier than the messages below]\n${opening.map(({ m }) => `${m.is_user ? '[USER] ' : '[BOT] '}${m.name}: ${truncate(m.mes, 800)}`).join('\n\n')}`;
+}
+
+/**
+ * Checks a message-number range against the open chat. Swaps a reversed range, clamps it to the
+ * chat and returns { from, to, note } — or { error } when nothing in it can be graded.
+ */
+function resolveEvalRange(from, to) {
+    const last = arr(ctx().chat).length - 1;
+    if (last < 0) return { error: '채팅에 메시지가 없어요' };
+    let a = Number.isFinite(Number(from)) && String(from).trim() !== '' ? Math.round(Number(from)) : 0;
+    let b = Number.isFinite(Number(to)) && String(to).trim() !== '' ? Math.round(Number(to)) : last;
+    if (a > b) [a, b] = [b, a];
+    const ca = Math.max(0, Math.min(last, a));
+    const cb = Math.max(0, Math.min(last, b));
+    const { part } = evalSlice(0, { from: ca, to: cb });
+    if (!part.some(x => !x.m.is_user)) return { error: `#${ca}~#${cb}에 봇 답장이 없어요. 범위를 넓혀 주세요.` };
+    const note = (ca !== a || cb !== b) ? `채팅 범위에 맞춰 #${ca}~#${cb}로 바꿨어요 (이 채팅은 #0~#${last})` : '';
+    return { from: ca, to: cb, note };
+}
+

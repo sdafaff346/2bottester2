@@ -1,0 +1,259 @@
+// ---------------------------------------------------------------------------
+// Restyle (기준 스타일로 고치기): rewrite this card in the creator's proven fun style
+// ---------------------------------------------------------------------------
+
+const RESTYLE_FIELDS = [
+    ['description', 'Description'],
+    ['personality', 'Personality'],
+    ['scenario', 'Scenario'],
+    ['first_mes', '첫 메시지'],
+    ['mes_example', '예시 대사'],
+    ['char_note', 'Character Note'],
+];
+
+const RESTYLE_LEVELS = {
+    light: { label: '살짝 — 연출·장치만 더하기', rule: 'Keep the existing structure and nearly all sentences. ADD the missing techniques from the style (directorial cues, visible state beats, replacement behaviors for prohibitions, running bits, a hook) and tighten wording. Length may grow by up to 25%.' },
+    normal: { label: '보통 — 스타일대로 다시 정리', rule: 'Reorganize the text so it follows the style\'s structure and techniques. Rewrite weak parts, keep strong parts. Length should stay within ±30% of the original.' },
+    bold: { label: '과감하게 — 새로 쓰기', rule: 'Rewrite from scratch in the style, using every fact of the original. Structure, order and phrasing may all change. Length within ±40%.' },
+};
+
+let restyleResults = {};
+
+// v4.9.0: the shape of a card field, measured locally (no AI, 0 tokens).
+const SHAPE_BULLET_RE = /^(?:[-*•·◦▪]|\d{1,2}[.)])\s/;
+const SHAPE_HEAD_RE = /^(?:#{1,6}\s|\[[^\]\n]{1,40}\]$|【[^】\n]{1,30}】$|<(?!START>)[A-Za-z_][\w-]*>$|={2,}|-{3,}$)/;
+const SHAPE_QUOTE_RE = /"[^"\n]{1,400}"|“[^”\n]{1,400}”|「[^」\n]{1,400}」|『[^』\n]{1,400}』/g;
+const SHAPE_ENDING = { question: ['질문', 'a question'], dialogue: ['대사', 'a spoken line'], narration: ['서술·행동', 'narration/action'] };
+
+function measureShape(text, key, tokens) {
+    const t = String(text || '').trim();
+    if (!t) return null;
+    const lines = t.split('\n').map(x => x.trim()).filter(Boolean);
+    const count = (re) => (t.match(re) || []).length;
+    const quoted = (t.match(SHAPE_QUOTE_RE) || []).reduce((a, q) => a + q.length, 0);
+    const sents = splitSentences(t);
+    const m = {
+        tokens: Number(tokens) || 0,
+        lines: lines.length,
+        bulletPct: Math.round(lines.filter(l => SHAPE_BULLET_RE.test(l)).length / lines.length * 100),
+        headings: lines.filter(l => SHAPE_HEAD_RE.test(l)).length,
+        brackets: count(/\[[^\]\n]{1,80}\]/g),
+        wpp: count(/[\p{L}\p{N}_]+\s*\(\s*"/gu) >= 3,
+        tags: count(/<\/?[A-Za-z_][\w-]*>/g) - count(/<START>/gi),
+        bold: count(/\*\*[^*\n]+\*\*/g),
+        actions: count(/(?<!\*)\*[^*\n]{2,}\*(?!\*)/g),
+        dialoguePct: Math.round(quoted / t.length * 100),
+        avgSentence: sents.length ? Math.round(sents.reduce((a, x) => a + x.length, 0) / sents.length) : 0,
+        short: (Number(tokens) || 0) < 30,
+    };
+    if (key === 'first_mes') {
+        const last = lines[lines.length - 1];
+        m.ending = /[?？][\s"”」』*)]*$/.test(last) ? 'question' : /["”」』][\s*)]*$/.test(last) ? 'dialogue' : 'narration';
+    }
+    if (key === 'mes_example') m.starts = count(/<START>/gi);
+    return m;
+}
+
+/** One line about a measured shape: Korean for the screen, English for prompts. */
+function shapeText(m, en = false) {
+    if (!m) return '';
+    const w = en
+        ? [`${m.tokens} tokens`, `${m.lines} lines`, `list lines ${m.bulletPct}%`, `headings ${m.headings}`, `quoted dialogue ${m.dialoguePct}% of characters`, `average sentence ${m.avgSentence} characters`]
+        : [`${m.tokens.toLocaleString()}토큰`, `${m.lines}줄`, `목록 ${m.bulletPct}%`, `제목 ${m.headings}개`, `대사 ${m.dialoguePct}%`, `문장 평균 ${m.avgSentence}자`];
+    if (m.wpp) w.push(en ? 'W++ style' : 'W++ 형식');
+    if (m.brackets) w.push(en ? `[brackets] ${m.brackets}` : `[대괄호] ${m.brackets}개`);
+    if (m.tags > 0) w.push(en ? `<tags> ${m.tags}` : `<태그> ${m.tags}개`);
+    if (m.bold) w.push(en ? `**bold** ${m.bold}` : `**굵게** ${m.bold}개`);
+    if (m.actions) w.push(en ? `*action* ${m.actions}` : `*행동* ${m.actions}개`);
+    if (m.starts !== undefined) w.push(en ? `<START> blocks ${m.starts}` : `<START> ${m.starts}개`);
+    if (m.greetings > 1) w.push(en ? `${m.greetings} greetings` : `인사말 ${m.greetings}개`);
+    if (m.ending) w.push(en ? `ends with ${SHAPE_ENDING[m.ending][1]}` : `끝맺음 ${SHAPE_ENDING[m.ending][0]}`);
+    if (m.short && !en) w.push('아주 짧아서 목표 수치로는 안 써요');
+    return w.join(en ? ', ' : ' · ');
+}
+
+/** Shapes of the fields restyle can work on (empty fields are left out). */
+async function measureCardShape(char) {
+    const out = {};
+    for (const [k] of RESTYLE_FIELDS) {
+        const text = rawCardValue(char, k);
+        if (!text.trim()) continue;
+        out[k] = measureShape(text, k, await countTokens(text));
+        if (k === 'first_mes') out[k].greetings = 1 + arr(char?.data?.alternate_greetings).filter(g => String(g).trim()).length;
+    }
+    return out;
+}
+
+/** Style rules must carry no character content: names become {{char}} / {{user}}. */
+function scrubStyleText(text, char) {
+    const u = userNameToMacro(text, char);
+    let out = u.text;
+    let n = u.n;
+    const name = String(char?.name || '').trim(); // full name only: a part such as "하루" is also an ordinary word
+    if (name.length >= 2 && !/\{\{/.test(name)) {
+        const re = new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9])`, 'gu');
+        out = out.replace(re, () => { n++; return '{{char}}'; });
+    }
+    return { text: out, n };
+}
+
+function restyleSource() {
+    const s = getSettings();
+    if (s.funReference) return { kind: 'saved', text: s.funReference, samples: s.funReferenceSamples || '', style: s.funReferenceStyle || null };
+    return null;
+}
+
+function restyleCardHtml() {
+    return `
+      <section class="bt-card" id="bt_restyle_card">
+        ${cardHead('Restyle', '기준 스타일로 고치기', '재미 분석에서 저장한 기준 스타일대로 이 봇의 카드를 고쳐 써요. 원작 설정·말투·호칭은 이 캐릭터 그대로 두고, 재미를 만드는 형식만 가져와요.')}
+        <div id="bt_restyle_src" class="bt-restyle-src"></div>
+        <div class="bt-restyle-fields" id="bt_restyle_fields">
+          ${RESTYLE_FIELDS.map(([k, label]) => `<label class="bt-fixcheck bt-restyle-pick"><input type="checkbox" value="${k}" ${k === 'description' || k === 'first_mes' ? 'checked' : ''}><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span><span>${label}</span></label>`).join('')}
+        </div>
+        ${field('고치는 정도', `<select id="bt_restyle_level" class="bt-input">${Object.entries(RESTYLE_LEVELS).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}</select>`)}
+        <div class="bt-actions">
+          <button type="button" id="bt_restyle_run" class="bt-btn bt-btn-primary bt-btn-wide">${ico('wand-magic-sparkles')}<span>기준 스타일로 고치기</span></button>
+        </div>
+      </section>
+      <div id="bt_restyle_results" class="bt-result"></div>`;
+}
+
+function renderRestyleSource() {
+    const el = $id('restyle_src');
+    if (!el) return;
+    const src = restyleSource();
+    const btn = $id('restyle_run');
+    if (!src) {
+        el.innerHTML = `<p class="bt-note">${ico('circle-info')} 아직 기준 스타일이 없어요. 재밌게 잘 되는 봇을 열고 <b>재미 분석</b> → <b>기준 스타일로 저장</b>을 먼저 눌러주세요.</p>`;
+        if (btn) btn.classList.add('disabled');
+        return;
+    }
+    if (btn) btn.classList.remove('disabled');
+    const first = src.text.split('\n')[0];
+    const fields = src.style?.fields || {};
+    const perField = RESTYLE_FIELDS.filter(([k]) => fields[k]?.rules?.length || fields[k]?.shape).map(([k, label]) => `<div class="bt-restyle-fieldrules"><b>${escapeHtml(label)}</b>${fields[k].shape ? `<span class="bt-muted">${escapeHtml(shapeText(fields[k].shape))}</span>` : ''}${renderList(arr(fields[k].rules))}</div>`).join('');
+    el.innerHTML = `<details class="bt-disclosure bt-disclosure-sm"><summary><span>${ico('star')} 기준 스타일 ${escapeHtml(first.startsWith('(') ? first : '')}</span>${ico('chevron-down')}</summary><div class="bt-prose">${prose(src.text.replace(/^\(.*\)\n/, ''), 99)}</div>${perField}</details>`;
+}
+
+async function restyleText({ key, label, text, level, src, charData, context }) {
+    const L = RESTYLE_LEVELS[level] || RESTYLE_LEVELS.light;
+    const inTok = await countTokens(text);
+    const fs = src.style?.fields?.[key] || null; // v4.9.0: this field's own rules, skeleton and shape
+    const ref = fs?.shape && !fs.shape.short ? fs.shape : null;
+    const fieldRule = {
+        first_mes: 'This is the greeting: start in the middle of a small concrete situation with sensory detail, show the character\'s voice and a signature behavior, and end on something {{user}} can react to. Never speak or act for {{user}}.',
+        mes_example: 'These are example dialogues: keep the <START> blocks and {{user}}/{{char}} labels. Each example should show a DIFFERENT side of the character (normal mode, state change, gag, soft moment).',
+        scenario: 'This is the scenario: keep it short and situational.',
+        personality: 'This is the personality summary: behaviours and tells over adjectives.',
+    }[key] || '';
+    const system = [
+        'You are a roleplay-bot editor. Rewrite ONE field of a SillyTavern character card in the creator\'s proven FUN STYLE below.',
+        `[THE CREATOR'S FUN STYLE — rules to follow]\n${truncate(src.text, 2500)}`,
+        arr(fs?.rules).length ? `[RULES FOR THIS FIELD (${label}) in the reference bot — follow these first]\n${arr(fs.rules).map(x => `- ${x}`).join('\n')}` : '',
+        fs?.skeleton ? `[LAYOUT SKELETON of this field in the reference bot — copy the layout only. Fill every [placeholder] with THIS character's own facts; if the card has no fact for one, leave that part out. Never output a placeholder.]\n${truncate(fs.skeleton, 1200)}` : '',
+        ref ? `[SHAPE, measured by counting]\nReference bot: ${shapeText(ref, true)}\nThis field now: ${shapeText(measureShape(text, key, inTok), true)}\nMove this field's shape toward the reference (list vs prose share, headings, markers, dialogue share, sentence length${key === 'first_mes' ? ', how it ends' : ''}) wherever that keeps vivid prose vivid. The LENGTH still follows "How much to change", not the reference length.` : '',
+        src.samples && !fs?.skeleton ? `[What those rules look like in the reference bot — FORMAT examples only, never copy their content]\n${truncate(src.samples, 1500)}` : '',
+        FUN_PRINCIPLES,
+        `How much to change: ${L.rule}`,
+        fieldRule,
+        'HARD RULES:',
+        '- This character stays THIS character: keep every canon fact, name, relationship, first-person pronoun, dialect, catchphrase, speech level and way of addressing others exactly as in the original. Borrow only FORMAT and TECHNIQUE from the style — never the reference character\'s personality, lines, habits or setting.',
+        '- Do not invent new canon facts. You may add HOW-TO-SHOW cues, beats, triggers and hooks built from facts already in the card.',
+        '- Keep the SAME language as the original. Keep every macro exactly ({{char}}, {{user}}, <START>).',
+        '- Keep existing fun elements; never flatten vivid prose into dry lists.',
+        funGuard(charData),
+        NO_SHIP_RULE,
+        'Output format (no markdown fences):',
+        '<rewritten>',
+        'the full new text of this field',
+        '</rewritten>',
+        '<changes>',
+        '- one line per change and which style rule it follows (in Korean)',
+        '</changes>',
+    ].filter(Boolean).join('\n');
+    const prompt = [
+        context ? `[Rest of this card — context only, do NOT output]\n${truncate(context, 6000)}` : '',
+        `[${label} — rewrite this]\n${text}`,
+    ].filter(Boolean).join('\n\n');
+    const raw = await requestTagged({ system: withCustom(system, 'diet'), prompt, maxTokens: Math.round(inTok * 3) + 3000, lastTag: 'rewritten', label: `🪄 ${label}` });
+    const rewritten = pickTag(raw, 'rewritten');
+    if (!rewritten) throw new Error('고친 결과가 비어 있어요');
+    return { rewritten, changes: tagLines(raw, 'changes'), before: inTok, after: await countTokens(rewritten) };
+}
+
+function renderRestyleResults() {
+    const el = $id('restyle_results');
+    if (!el) return;
+    const keys = Object.keys(restyleResults);
+    if (!keys.length) { el.innerHTML = ''; return; }
+    el.innerHTML = keys.map(k => {
+        const r = restyleResults[k];
+        if (r.error) return `<section class="bt-card bt-card-warn">${cardHead('', escapeHtml(r.label), `실패: ${escapeHtml(r.error)}`)}</section>`;
+        const d = r.after - r.before;
+        return `<section class="bt-card">
+            <div class="bt-diet-head"><h4>${ico('wand-magic-sparkles')} ${escapeHtml(r.label)}</h4><span class="bt-diet-tok">${r.before.toLocaleString()} → <b>${r.after.toLocaleString()}</b> 토큰 <span class="bt-delta ${d <= 0 ? 'up' : 'down'}">${d > 0 ? '+' : ''}${d}</span></span></div>
+            ${r.changes?.length ? `<div class="bt-restyle-changes"><span>바뀐 점</span>${renderList(r.changes)}</div>` : ''}
+            <details class="bt-disclosure bt-disclosure-sm"><summary><span>원래 내용 보기</span>${ico('chevron-down')}</summary><pre class="bt-paste">${escapeHtml(r.original)}</pre></details>
+            <pre class="bt-paste bt-diet-out">${escapeHtml(r.rewritten)}</pre>
+            <div class="bt-actions bt-actions-end">
+                <button type="button" class="bt-btn bt-btn-sm bt-restyle-copy" data-key="${k}">${ico('copy')}<span>복사</span></button>
+                <button type="button" class="bt-btn bt-btn-sm bt-btn-primary bt-restyle-apply" data-key="${k}">${ico('file-import')}<span>적용</span></button>
+            </div>
+        </section>`;
+    }).join('') + '<p class="bt-note">적용한 뒤 <b>A/B 비교</b>로 실제 롤플이 더 재밌어졌는지 확인해 보세요.</p>';
+    el.querySelectorAll('.bt-restyle-copy').forEach(b => b.addEventListener('click', () => copyText(restyleResults[b.dataset.key]?.rewritten || '')));
+    el.querySelectorAll('.bt-restyle-apply').forEach(b => b.addEventListener('click', async () => {
+        const r = restyleResults[b.dataset.key];
+        if (!r) return;
+        const ok = await applyReplace({ kind: 'field', field: b.dataset.key, label: r.label }, r.rewritten, { tag: '스타일 수정' });
+        if (ok) { b.classList.add('disabled'); b.querySelector('span').textContent = '적용됨'; runDoctorLocal(true); refreshDietList(); }
+    }));
+}
+
+async function runRestyle() {
+    if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
+    const char = getCurrentCharacter();
+    if (!char) { btError('1:1 캐릭터 채팅을 열어주세요'); return; }
+    const src = restyleSource();
+    if (!src) { toastr.warning('먼저 재미 분석에서 기준 스타일을 저장해 주세요'); return; }
+    const keys = [...document.querySelectorAll('#bt_restyle_fields input:checked')].map(x => x.value);
+    if (!keys.length) { toastr.warning('고칠 칸을 골라주세요'); return; }
+    const level = $id('restyle_level').value;
+    const charData = await loadCharData(char);
+    const all = RESTYLE_FIELDS.map(([k, label]) => ({ k, label, text: rawCardValue(char, k) }));
+    running = true;
+    stopRequested = false;
+    updateRunState();
+    restyleResults = {};
+    try {
+        const picked = all.filter(f => keys.includes(f.k));
+        for (const [i, f] of picked.entries()) {
+            if (stopRequested) break;
+            if (!f.text.trim()) { restyleResults[f.k] = { label: f.label, error: '비어 있는 칸이에요' }; renderRestyleResults(); continue; }
+            const context = all.filter(x => x.k !== f.k && x.text.trim()).map(x => `### ${x.label}\n${truncate(x.text, 1500)}`).join('\n\n');
+            try {
+                const r = await withTimer(`🪄 (${i + 1}/${picked.length}) ${f.label} 기준 스타일로 고치는 중…`, restyleText({ key: f.k, label: f.label, text: f.text, level, src, charData, context }));
+                restyleResults[f.k] = { ...r, label: f.label, original: f.text };
+            } catch (e) {
+                restyleResults[f.k] = { label: f.label, error: e.message };
+            }
+            renderRestyleResults();
+        }
+        setStatus('✅ 기준 스타일로 고치기 완료 — 확인 후 적용하세요');
+        toastr.success('기준 스타일로 고친 결과가 나왔어요. 확인 후 적용하세요.');
+        setMinimized(false);
+        scrollPanelTo($id('restyle_results'));
+    } finally {
+        running = false;
+        updateRunState();
+    }
+}
+
+function bindRestyleUI() {
+    $id('restyle_run')?.addEventListener('click', runRestyle);
+    $id('restyle_level').value = 'light';
+    renderRestyleSource();
+}
+
+
