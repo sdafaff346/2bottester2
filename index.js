@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.11.2';
+const BT_VERSION = '4.11.3';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -7192,6 +7192,8 @@ function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = fal
         useChat && timed ? 'SPOILER WATCH: the [Story timepoint] block says up to where the character lives. List in "spoilers" every BOT reply that mentions or knows an event of the reference that happens AFTER that point: "msg" = its [#N] number, "quote" = the exact words from that reply (copy them, short), "event" = one Korean line naming the later event. Only events the reference clearly places later; nothing found → []. The creator\'s note wins over the timepoint.' : '',
         loreRef ? 'The linked lorebook is part of the reference for this bot\'s world.' : '',
         'top_fixes: the ids of the 1-3 failed/partial criteria whose fix would improve the bot most, most important first (weight and how often it breaks).',
+        // v4.11.3: most criteria pass; writing full notes for them made grading slow without helping the creator
+        `KEEP PASSES SHORT: spend the detail on "fail" and "partial" only. For "pass" give "evidence" as the shortest quote that proves it (about 60 characters at most)${useChat ? ' and its "evidence_msg"' : ''}; for "na" leave "evidence" empty. For "pass" and "na" leave "applies", "cause", "fix_where", "fix_paste", "fix_note"${canonRef ? ' and "canon_quote"' : ''} as "".${subq || canonRef ? ` Still give${subq ? ' every "answers" entry' : ''}${subq && canonRef ? ' and' : ''}${canonRef ? ' "canon_basis"' : ''} for every criterion that needs it, also for passes.` : ''}${subq ? ' A criterion with any "no" answer is never a "pass": write it out in full.' : ''}`,
         funGuard(charData),
         pasteLangRule(charData),
         NO_SHIP_RULE,
