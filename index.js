@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.11.0';
+const BT_VERSION = '4.11.1';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -156,6 +156,7 @@ const emptyCharData = () => ({ urls: [], refText: '', authorNote: '', history: [
 async function loadCharData(char) {
     if (!char) return emptyCharData();
     const { localforage } = SillyTavern.libs;
+    const loadedAt = Date.now();
     try {
         let data = await localforage.getItem(charKey(char));
         if (!data && getSettings().backupOn) {
@@ -164,19 +165,37 @@ async function loadCharData(char) {
             await restoreOnce();
             data = await localforage.getItem(charKey(char));
         }
-        return Object.assign(emptyCharData(), data || {});
+        const out = Object.assign(emptyCharData(), data || {});
+        Object.defineProperty(out, '_loadedAt', { value: loadedAt, enumerable: false }); // not stored
+        return out;
     } catch (e) {
         console.warn(LOG, 'load failed', e);
         return emptyCharData();
     }
 }
 
-async function saveCharData(char, data) {
+/**
+ * v4.11.1: fields the creator edits by hand while a long job runs (source tab, reply marks). A job saves the
+ * copy it loaded minutes earlier, so for these fields the stored value wins when it was saved after that load.
+ */
+const HAND_KEYS = ['urls', 'refText', 'refBackup', 'authorNote', 'timePoint', 'timePast', 'caehBase', 'caehCaution', 'anchorBind', 'anchorText', 'anchorTime', 'sourceLang', 'botKind', 'rosterText', 'marks'];
+const handSaved = new Map(); // charKey → { field: time of the last save that changed it on purpose }
+
+/** hand = the HAND_KEYS this save changes on purpose (they are written as given). */
+async function saveCharData(char, data, { hand = [] } = {}) {
     if (!char) return;
     const { localforage } = SillyTavern.libs;
     try {
+        const key = charKey(char);
+        const stamps = handSaved.get(key) || {};
+        const stale = HAND_KEYS.filter(k => !hand.includes(k) && (stamps[k] || 0) > (data._loadedAt || 0));
+        if (stale.length) {
+            const cur = (await localforage.getItem(key)) || {};
+            for (const k of stale) { if (Object.hasOwn(cur, k)) data[k] = cur[k]; else delete data[k]; }
+        }
         data._savedAt = Date.now(); // newest copy wins when backups from two devices are merged
-        await localforage.setItem(charKey(char), data);
+        await localforage.setItem(key, data);
+        if (hand.length) { const now = Date.now(); for (const k of hand) stamps[k] = now; handSaved.set(key, stamps); }
         scheduleBackup();
     } catch (e) {
         console.error(LOG, 'save failed', e);
@@ -339,7 +358,7 @@ function renderBackupStatus() {
     const s = getSettings();
     const parts = [];
     if (!s.backupOn) parts.push('자동 백업이 꺼져 있어요.');
-    if (s.backupLast) parts.push(`마지막 백업: ${new Date(s.backupLast).toLocaleString()} · ${(Number(s.backupLastSize || 0) / 1024).toFixed(0).toLocaleString()}KB`);
+    if (s.backupLast) parts.push(`마지막 백업: ${new Date(s.backupLast).toLocaleString()} · ${Math.round(Number(s.backupLastSize || 0) / 1024).toLocaleString()}KB`);
     else parts.push('아직 백업하지 않았어요.');
     el.innerHTML = `${escapeHtml(parts.join(' '))}${s.backupLastError ? `<br><span class="bt-backup-err">${ico('triangle-exclamation')} 마지막 시도 실패: ${escapeHtml(s.backupLastError)}</span>` : ''}`;
 }
@@ -412,15 +431,16 @@ function looksTruncated(t) {
 
 /** Closes dangling *action* / quotes so a cut-off line still renders cleanly. */
 function closeDangling(t) {
-    let s = String(t || '').trim();
-    if ((s.match(/"/g) || []).length % 2 === 1) s += '"';
-    if ((s.match(/\*/g) || []).length % 2 === 1) s += '*';
+    const s = String(t || '').trim();
+    const need = []; // v4.11.1: [where it was opened, closing text] — the mark opened last is closed first
+    if ((s.match(/"/g) || []).length % 2 === 1) need.push([s.lastIndexOf('"'), '"']);
+    if ((s.match(/\*/g) || []).length % 2 === 1) need.push([s.lastIndexOf('*'), '*']);
     const pairs = { '“': '”', '「': '」', '『': '』', '(': ')', '（': '）' };
     for (const [o, c] of Object.entries(pairs)) {
         const diff = s.split(o).length - s.split(c).length;
-        if (o !== c && diff > 0) s += c.repeat(diff);
+        if (o !== c && diff > 0) need.push([s.lastIndexOf(o), c.repeat(diff)]);
     }
-    return s;
+    return s + need.sort((a, b) => b[0] - a[0]).map(x => x[1]).join('');
 }
 
 // ---------------------------------------------------------------------------
@@ -1063,6 +1083,9 @@ async function applyTestPrompt() {
     const s = getSettings();
     const undo = [];
     const remember = { profile: '', preset: '', at: Date.now() };
+    // v4.11.1: the preset in use BEFORE any switch (a profile switch changes the preset too)
+    let origPreset = '';
+    if (s.testPreset) { try { origPreset = (await presetManager())?.getSelectedPresetName?.() || ''; } catch { /* read below */ } }
     if (s.testProfile) {
         const target = getProfiles().find(p => p.id === s.testProfile);
         const cur = currentProfile();
@@ -1082,9 +1105,15 @@ async function applyTestPrompt() {
             if (cur !== s.testPreset) {
                 await selectPresetByName(s.testPreset);
                 await sleep(300);
-                if (cur) { remember.preset = cur; undo.push(async () => { await selectPresetByName(cur); await sleep(200); }); }
+                const back = origPreset || cur;
+                if (back) { remember.preset = back; undo.push(async () => { await selectPresetByName(back); await sleep(200); }); }
             }
         } catch (e) { toastr.warning(`테스트용 프리셋으로 바꾸지 못했어요: ${e.message}`); }
+        // the test profile already brought the test preset: still go back to the preset used before
+        if (origPreset && remember.profile && !remember.preset && origPreset !== s.testPreset) {
+            remember.preset = origPreset;
+            undo.push(async () => { await selectPresetByName(origPreset); await sleep(200); });
+        }
     }
     // remembered in settings so an interrupted test (closed tab, crash) can be undone on the next start
     if (remember.profile || remember.preset) { s.testRestore = remember; saveSettings(); }
@@ -1092,7 +1121,8 @@ async function applyTestPrompt() {
     return async () => {
         if (done) return;
         done = true;
-        for (const f of undo.reverse()) { try { await f(); } catch (e) { console.warn(LOG, 'restore failed', e); } }
+        // profile back first (it loads its own preset), then the preset that was in use before the test
+        for (const f of undo) { try { await f(); } catch (e) { console.warn(LOG, 'restore failed', e); } }
         if (s.testRestore) { delete s.testRestore; saveSettings(); }
     };
 }
@@ -1103,8 +1133,8 @@ async function restoreInterruptedTestPrompt({ silent = false } = {}) {
     const r = s.testRestore;
     if (!r || running) return false;
     try {
-        if (r.preset) await selectPresetByName(r.preset);
         if (r.profile) await ctx().executeSlashCommandsWithOptions(`/profile ${r.profile}`);
+        if (r.preset) await selectPresetByName(r.preset);
         delete s.testRestore;
         saveSettings();
         if (!silent) toastr.info(`지난 테스트가 중간에 끊겨서 ${[r.preset && `프리셋 “${r.preset}”`, r.profile && `연결 “${r.profile}”`].filter(Boolean).join(', ')}(으)로 되돌려 놨어요.`, '봇 테스터', { timeOut: 8000 });
@@ -2007,6 +2037,10 @@ function parseJsonLoose(text, opener = '{') {
         if (opener === '{' ? (v && typeof v === 'object' && !Array.isArray(v)) : Array.isArray(v)) return v;
         throw new Error('형식 불일치');
     };
+    // v4.11.1: a complete answer followed by a note that has its own braces ("{...} 참고: {x}") — take the first
+    // whole value as it is (no repair, so a value cut short by a stray quote is never accepted here)
+    const first = firstJsonEnd(t);
+    if (first > 0) { try { return check(JSON.parse(t.slice(0, first + 1))); } catch { /* below */ } }
     for (const c of candidates) {
         try { return check(JSON.parse(c)); } catch { /* next */ }
         for (const variant of [c, escapeStrayQuotes(c)]) {
@@ -2018,6 +2052,24 @@ function parseJsonLoose(text, opener = '{') {
         }
     }
     throw new Error('JSON 파싱 실패');
+}
+
+/** Index of the bracket that closes the value `t` starts with, or -1. */
+function firstJsonEnd(t) {
+    let depth = 0, inStr = false, esc = false;
+    for (let i = 0; i < t.length; i++) {
+        const ch = t[i];
+        if (inStr) {
+            if (esc) esc = false;
+            else if (ch === '\\') esc = true;
+            else if (ch === '"') inStr = false;
+            continue;
+        }
+        if (ch === '"') inStr = true;
+        else if (ch === '{' || ch === '[') depth++;
+        else if ((ch === '}' || ch === ']') && --depth === 0) return i;
+    }
+    return -1;
 }
 
 /**
@@ -3529,11 +3581,14 @@ function updateRefCount() {
     if (curPage === 'source') renderNextStep();
 }
 
+let refreshSeq = 0;
 async function refreshPanelForChar() {
     if (!$id('panel')) return;
+    const seq = ++refreshSeq; // v4.11.1: a slower earlier refresh (another character) must not fill the panel last
     const char = getCurrentCharacter();
     $id('charname').textContent = char ? char.name : '캐릭터 없음';
     const data = await loadCharData(char);
+    if (seq !== refreshSeq) return;
     resolveCharWorld(char).catch(() => {});
     renderBotKindUI(data);
     $id('urls').value = arr(data.urls).join('\n');
@@ -3552,7 +3607,9 @@ async function refreshPanelForChar() {
     renderContResult(data.contLast);
     updateRefCount();
     renderHistory(arr(data.history));
-    renderVoiceForChar(await loadVoiceData(char));
+    const vd = await loadVoiceData(char);
+    if (seq !== refreshSeq) return;
+    renderVoiceForChar(vd);
     renderDoctorForChar(data);
     renderAbPanel(data);
     renderBenchNote(data);
@@ -3589,7 +3646,7 @@ async function saveSourceFromUI(notify) {
     data.botKind = $id('botkind').value;
     data.rosterText = $id('roster').value;
     if (data.anchorText !== $id('anchor').value) { data.anchorText = $id('anchor').value; data.anchorTime = data.anchorText ? Date.now() : 0; }
-    await saveCharData(char, data);
+    await saveCharData(char, data, { hand: ['urls', 'refText', 'authorNote', 'timePoint', 'timePast', 'caehBase', 'caehCaution', 'anchorBind', 'sourceLang', 'botKind', 'rosterText', 'anchorText', 'anchorTime'] });
     renderActiveStrip();
     if (timeChanged) renderCriteriaCard(data);
     if (notify) toastr.success(`${char.name}의 원작 자료를 저장했어요`);
@@ -7029,7 +7086,7 @@ async function openMarkDialog(mesid) {
     if (kind && MARK_KIND[kind]) m[mesid] = { kind, note, hash: hashText(live.mes), time: Date.now() };
     else delete m[mesid];
     if (Object.keys(m).length) d.marks[chatId] = m; else delete d.marks[chatId];
-    await saveCharData(char, d);
+    await saveCharData(char, d, { hand: ['marks'] });
     toastr.success(kind ? `#${mesid} 답장을 ${MARK_KIND[kind].label}(으)로 표시했어요` : `#${mesid} 표시를 지웠어요`, '', { timeOut: 2200 });
     await refreshMarksUI();
 }
@@ -7060,7 +7117,7 @@ async function clearChatMarks() {
     }
     const d = await loadCharData(char);
     if (d.marks) delete d.marks[chatId];
-    await saveCharData(char, d);
+    await saveCharData(char, d, { hand: ['marks'] });
     await refreshMarksUI();
     toastr.info('이 채팅의 표시를 지웠어요');
 }
@@ -8055,7 +8112,7 @@ function userNameToMacro(text, char) {
  * name for {{user}} in card-text keys (paste, fix_paste, card_paste, content, and text next to field/changes).
  * Quotes of the chat (line, quote, evidence) are left as they are.
  */
-const CARD_TEXT_KEYS = new Set(['paste', 'fix_paste', 'card_paste', 'content']);
+const CARD_TEXT_KEYS = new Set(['paste', 'fix_paste', 'card_paste', 'content', 'rewrite', 'after']); // v4.11.1: + 말투 수정 줄, 카드 진단 After 예시
 function personaToMacroDeep(data) {
     if (!personaNames().length) return data;
     const char = getCurrentCharacter();
@@ -9366,7 +9423,7 @@ async function runReferenceDiet() {
         const cd = await loadCharData(char);
         cd.refBackup = ta.value; // what is on screen right now (may be unsaved edits)
         cd.refText = r.compressed;
-        await saveCharData(char, cd);
+        await saveCharData(char, cd, { hand: ['refText', 'refBackup'] });
         ta.value = r.compressed;
         updateRefCount();
         $id('ref_undo').style.display = '';
@@ -9388,7 +9445,7 @@ async function undoReferenceDiet() {
     if (!cd.refBackup) return;
     cd.refText = cd.refBackup;
     cd.refBackup = '';
-    await saveCharData(char, cd);
+    await saveCharData(char, cd, { hand: ['refText', 'refBackup'] });
     $id('reftext').value = cd.refText;
     updateRefCount();
     $id('ref_undo').style.display = 'none';
