@@ -12,7 +12,7 @@ const chatOpeningBlock = () => ''; const collectChatLog = () => ''; const stripR
 const parseJsonLoose = (t) => JSON.parse(t); let stopRequested = false; const looksTruncated = () => false; const LOG = '';
 const callLLM = async ({ system, prompt }) => { globalThis.__btSent = { system, prompt }; return '["a","b"]'; };`;
 const NAMES = ['pickFocus', 'cleanTesterOutput', 'testerNames', 'testerSystemPrompt', 'creatorInstrBlock', 'timePointBlock',
-    'testerContextBlocks', 'parseJsonArrayLoose', 'generateTestBatch', 'generateTestMessage', 'benchInstrSame'];
+    'testerContextBlocks', 'parseJsonArrayLoose', 'generateTestBatch', 'generateTestMessage', 'benchInstrSame', 'plainNarration?'];
 
 test('v4.11.4: 추가 지시가 테스트 메시지 지시 맨 끝(“지금 써라” 바로 앞)에 들어가고, 먼저 따르라는 규칙이 붙음', async () => {
     const f = await load(NAMES, STUBS);
@@ -42,4 +42,15 @@ test('v4.11.4: 추가 지시를 바꾸면 저장된 기준 대본을 다시 쓰�
     assert.strictEqual(f.benchInstrSame({ instr: '연애 감정 위주로' }), false);
     globalThis.__btS = { customInstruction: '' };
     assert.strictEqual(f.benchInstrSame({}), true, '지시가 없던 예전 대본은 지시가 없을 때 그대로 씀');
+});
+
+test('v4.13.1: 테스트 메시지는 대사만 큰따옴표, 묘사는 별표 없이', async () => {
+    const f = await load([...NAMES.filter(n => n !== 'plainNarration?'), 'plainNarration'], STUBS);
+    assert.strictEqual(f.plainNarration('*문 앞에서 기다린다* "오늘 연습 있어?"'), '문 앞에서 기다린다 "오늘 연습 있어?"');
+    assert.strictEqual(f.plainNarration('그는 **조용히** 웃었다 *.* “같이 가자.”'), '그는 조용히 웃었다. "같이 가자."');
+    assert.strictEqual(f.cleanTesterOutput('{{user}}: *손을 흔든다* "안녕"', '{{user}}', '봇'), '손을 흔든다 "안녕"');
+    globalThis.__btS = { scenario: 'daily', language: '한국어', userStyle: 'basic', customInstruction: '' };
+    const sys = f.testerSystemPrompt('{{user}}', '봇', '한국어');
+    assert.match(sys, /ONLY spoken words inside straight double quotes/);
+    assert.doesNotMatch(sys, /may be written in \*asterisks\*/);
 });

@@ -78,7 +78,8 @@ async function translateScript(script, lang, cd) {
     const L = TEST_LANGS[lang];
     const system = withCustom([
         `You translate roleplay test messages that a user ({{user}}) sends to a character bot into ${L.name}.`,
-        '- Keep the meaning, intent, tone, length and the *action* / "dialogue" formatting of every line. Do not add, merge, split or drop lines.',
+        '- Keep the meaning, intent, tone and length of every line. Do not add, merge, split or drop lines.',
+        '- Format: ONLY spoken words go inside straight double quotes "like this"; actions and narration stay plain sentences with no asterisks or other marks. Use straight double quotes in every language (also Japanese and Chinese).',
         '- Write it the way a real user who roleplays in that language would type: natural, not stiff textbook language.',
         `- Keep {{char}} and {{user}} macros as they are. Character and place names use their usual form in ${L.name}${lang === 'ja' ? ' (original Japanese names when the work is Japanese)' : ''}.`,
         lang === 'en_gb' ? '- Use British spelling and vocabulary (colour, mum, flat, queue).' : lang === 'en_us' ? '- Use American spelling and vocabulary (color, mom, apartment, line).' : '',
@@ -95,7 +96,7 @@ async function translateScript(script, lang, cd) {
     for (let attempt = 0; attempt < 2; attempt++) {
         const raw = await requestJsonComplete({ system, prompt, profileId: s.evalProfile, maxTokens: 4000, label: `🌐 테스트 대본을 ${L.label}(으)로 옮기는 중…`, expect: ['lines'] });
         const lines = translatedLines(raw, script.length);
-        if (lines) return lines.map(x => x.replace(/^\/+/, '')); // never let a line run as a slash command
+        if (lines) return lines.map(x => plainNarration(x.replace(/^\/+/, ''))); // never let a line run as a slash command
     }
     throw new Error(`${L.label} 대본의 줄 수가 원래 대본과 달라요. 다시 해 주세요.`);
 }

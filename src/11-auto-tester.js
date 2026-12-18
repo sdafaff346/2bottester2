@@ -67,7 +67,20 @@ function cleanTesterOutput(text, userName, charName) {
     t = t.trim();
     if (/^["“].*["”]$/s.test(t) && !t.slice(1, -1).includes('"')) t = t.slice(1, -1).trim();
     t = t.replace(/^\/+/, ''); // never let it run as a slash command
-    return t;
+    return plainNarration(t);
+}
+
+/**
+ * v4.13.1: the creator's chat format — spoken words in straight double quotes, narration as plain text.
+ * Removes every asterisk (*action*, **bold**) and turns curly double quotes into straight ones.
+ */
+function plainNarration(text) {
+    return String(text ?? '')
+        .replace(/\*+/g, '')
+        .replace(/[“”]/g, '"')
+        .replace(/[ \t]{2,}/g, ' ')
+        .replace(/ +([.,!?…])/g, '$1')
+        .trim();
 }
 
 function testerNames() {
@@ -83,8 +96,8 @@ function testerSystemPrompt(userName, charName, language) {
         `You are a QA tester for a fan-made roleplay character bot. You are role-playing as "${userName}" talking to "${charName}".`,
         `Your purpose: write messages that reveal whether ${charName} is portrayed faithfully to the ORIGINAL work (speech style, personality, backstory, relationships, values).`,
         'Rules:',
-        `- Write in ${language}. Each message is 1–3 sentences and MUST be complete (close every *action* and every quote).`,
-        '- Short actions may be written in *asterisks*.',
+        `- Write in ${language}. Each message is 1–3 sentences and MUST be complete (close every quote).`,
+        '- FORMAT (v4.13.1): put ONLY spoken words inside straight double quotes, like "오늘 연습 있어?". Write actions and narration as plain sentences with NO asterisks or other marks around them, like: 그는 문 앞에서 기다렸다. "오늘 연습 있어?" Never use *asterisks*.',
         `- Never write ${charName}'s lines or narrate ${charName}'s actions.`,
         '- No explanations, no labels, no name prefix.',
         '- Use concrete names/events from the reference when it helps probe accuracy.',
@@ -362,9 +375,11 @@ async function runTest(turnsOverride, opts = {}) {
         const total = script ? script.length : turns;
         for (let i = 0; i < total; i++) {
             if (stopRequested) break;
-            const msg = script
+            let msg = script
                 ? script[i]
                 : await withTimer(`🧪 ${i + 1}/${total}턴: 테스트 메시지 작성 중…`, generateTestMessage(i, total, charData));
+            if (!msg) throw new Error('테스트 메시지 생성 결과가 비어 있어요');
+            msg = plainNarration(msg); // saved scripts from before v4.13.1 may still have *actions*
             if (!msg) throw new Error('테스트 메시지 생성 결과가 비어 있어요');
             if (stopRequested) break;
             await withTimer(`💬 ${opts.role ? `[${opts.role}] ` : ''}${i + 1}/${total}턴: 봇 응답 대기 중…`, sendAsUserAndWait(msg));
