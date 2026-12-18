@@ -334,13 +334,16 @@ async function runTest(turnsOverride, opts = {}) {
     updateRunState();
     if (s.autoMinimize && isNarrow()) setMinimized(true);
 
-    const run = { id: Date.now(), time: Date.now(), role: opts.role || '', script: [], replies: [], chatId: '', eval: null, epoch: charData.cardEpoch || 0, cardHash: cardHashNow(char) };
+    const run = { id: Date.now(), time: Date.now(), role: opts.role || '', ...(opts.lang ? { lang: opts.lang } : {}), script: [], replies: [], chatId: '', eval: null, epoch: charData.cardEpoch || 0, cardHash: cardHashNow(char) };
     // v4.8: the bench script is written from the criteria sheet and ignores the test type, so the story-driving test and greeting tests write their own messages
     const useBench = s.benchScript && !opts.noBench && s.scenario !== 'drive';
     let handedOff = false;
     let restorePrompt = async () => {};
     try {
-        restorePrompt = await applyTestPrompt();
+        const restoreBase = await applyTestPrompt();
+        // v4.13.0: a language test asks the bot to reply in that language, only while this run lasts
+        const restoreLang = opts.lang ? applyLangPrompt(opts.lang) : async () => {};
+        restorePrompt = async () => { await restoreLang(); await restoreBase(); };
         if (s.newChat || fixedScript || opts.forceNewChat || useBench) {
             await ctx().executeSlashCommandsWithOptions('/newchat');
             await sleep(500);
@@ -384,7 +387,7 @@ async function runTest(turnsOverride, opts = {}) {
         const keepA = arr(cd.runs).find(r => r.id === cd.abBaselineId);
         cd.runs = [run, ...arr(cd.runs)].slice(0, 12);
         if (keepA && !cd.runs.includes(keepA)) cd.runs.push(keepA);
-        if (!cd.abBaselineId || !cd.runs.some(r => r.id === cd.abBaselineId)) cd.abBaselineId = run.id;
+        if (!opts.noBaseline && (!cd.abBaselineId || !cd.runs.some(r => r.id === cd.abBaselineId))) cd.abBaselineId = run.id;
         await saveCharData(char, cd);
         renderAbPanel(cd);
 
@@ -394,7 +397,7 @@ async function runTest(turnsOverride, opts = {}) {
             running = false;
             updateRunState();
             handedOff = true;
-            const entry = await runEvaluation({ useChat: true, messages: run.script.length * 2, twice: !!opts.verify });
+            const entry = await runEvaluation({ useChat: true, messages: run.script.length * 2, twice: !!opts.verify, testLang: opts.lang || '' });
             if (entry) {
                 const cd2 = await loadCharData(char);
                 const r = arr(cd2.runs).find(x => x.id === run.id);

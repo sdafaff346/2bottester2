@@ -36,6 +36,7 @@ const defaultSettings = Object.freeze({
     panelWidth: null,        // user-resized width (desktop only)
     panelHeight: null,       // user-resized height (desktop only)
     language: '한국어',
+    testLangs: [],          // v4.13.0: languages for 언어별 테스트 (ko, ja, en_us, en_gb, zh); empty = one test in 'language'
     refMaxChars: 15000,
     evalMessages: 20,
     includeLorebook: true,

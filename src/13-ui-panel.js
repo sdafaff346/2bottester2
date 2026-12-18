@@ -236,6 +236,7 @@ ${legacyCardHtml()}
             <option value="batch">빠르게 — 한 번에 미리 작성</option>
             <option value="adaptive">자연스럽게 — 매 턴 답장을 보고 작성</option>
           </select>`)}
+        ${testLangPickHtml()}
         ${field('추가 지시', '<textarea id="bt_custom" class="bt-input" rows="2" placeholder="예) 라이벌 이야기를 꼭 꺼내줘 / 연애 감정 반응 위주로"></textarea>', '선택')}
         <div class="bt-switches">
           ${toggle('newchat', '새 채팅에서 테스트', '기존 채팅은 건드리지 않아요 (추천)')}
@@ -249,6 +250,7 @@ ${legacyCardHtml()}
         <p class="bt-note bt-bench-note" id="bt_bench_note"></p>
         <p class="bt-note bt-testprompt-note" id="bt_testprompt_note"></p>
       </section>
+      <div id="bt_lang_results_box" class="bt-result"></div>
 
       <section class="bt-card">
         ${cardHead('Evaluate only', '바로 평가하기', '이미 대화해 둔 채팅이 있다면 테스트 없이 평가할 수 있어요.')}
@@ -681,8 +683,10 @@ function bindPanel() {
     // Test page
     $id('run').addEventListener('click', async () => {
         await saveSourceFromUI(false);
-        runTest();
+        if (pickedTestLangs().length) runLangTests();
+        else runTest();
     });
+    bindTestLangs();
     $id('stop').addEventListener('click', stopTest);
     $id('stop_f')?.addEventListener('click', stopTest);
     $id('stop_h')?.addEventListener('click', (e) => { e.stopPropagation(); stopTest(); });

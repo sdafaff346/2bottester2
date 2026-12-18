@@ -184,7 +184,7 @@ async function requestJsonOnce({ system, prompt, profileId = '', maxTokens = 400
 }
 
 
-async function runEvaluation({ useChat = true, messages = 0, twice = false, range = null } = {}) {
+async function runEvaluation({ useChat = true, messages = 0, twice = false, range = null, testLang = '' } = {}) {
     await flushCardSaves();
     if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
     const char = getCurrentCharacter();
@@ -259,6 +259,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
         `[Character card]\n${collectCard(char)}`,
         useChat ? `[${range ? `Chat log — messages #${range.from} to #${range.to}` : `Test chat log (last ${evalLimit} messages)`}]\n${chatLog}` : '',
         marksPromptBlock(marks),
+        useChat && testLang ? langEvalBlock(testLang, charData) : '',
         'Now output the JSON evaluation.',
     ].filter(Boolean).join('\n\n');
 
@@ -328,6 +329,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
             time: Date.now(),
             mode: useChat ? 'chat' : 'card',
             chatId,
+            lang: useChat && testLang ? testLang : undefined,
             scriptKey: useChat ? hashText(evalUserLines(evalLimit, range).join('\n')) : '',
             range: range || undefined,
             marksUsed: marks.length ? { good: marks.filter(x => x.kind === 'good').length, bad: marks.filter(x => x.kind === 'bad').length } : undefined,

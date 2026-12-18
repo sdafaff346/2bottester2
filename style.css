@@ -2478,3 +2478,15 @@
 @media (max-width: 420px) {
     #bt_panel .bt-whole-big { font-size: 24px; }
 }
+
+/* v4.13.0 언어별 테스트 */
+#bt_panel .bt-lang-picks { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+#bt_panel .bt-lang-pick { align-items: center; font-size: 13.5px; }
+#bt_panel .bt-lang-table-wrap { overflow-x: auto; }
+#bt_panel .bt-lang-table { width: 100%; border-collapse: collapse; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+#bt_panel .bt-lang-table th, #bt_panel .bt-lang-table td { padding: 8px 6px; border-bottom: 1px solid var(--bt-line); text-align: left; white-space: nowrap; }
+#bt_panel .bt-lang-table thead th { font-size: 12px; font-weight: 600; color: var(--bt-muted); }
+#bt_panel .bt-lang-table tbody th { font-weight: 650; }
+#bt_panel .bt-lang-notes { margin-top: 12px; }
+#bt_panel .bt-lang-note { margin: 8px 0 0; }
+#bt_panel .bt-lang-notes li { overflow-wrap: anywhere; }

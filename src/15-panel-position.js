@@ -296,6 +296,7 @@ async function refreshPanelForChar() {
     renderDoctorForChar(data);
     renderAbPanel(data);
     renderBenchNote(data);
+    renderLangResults(data);
     renderAbCompare(data);
     renderApplyLog(data);
     dietResults = {};
@@ -569,7 +570,7 @@ function renderHistory(history) {
         return `<button type="button" class="bt-hist-item" data-idx="${i}">
             <span class="bt-hist-score" style="color:${scoreColor(sc)}">${sc}<small>%</small></span>
             <span class="bt-hist-date">${escapeHtml(new Date(h.time).toLocaleString())}</span>
-            <span class="bt-tag bt-tag-ghost">${h.mode === 'card' ? '카드' : k ? `대본 ${k}` : '대화'}</span>
+            <span class="bt-tag bt-tag-ghost">${h.mode === 'card' ? '카드' : k ? `대본 ${k}` : '대화'}</span>${h.lang && TEST_LANGS[h.lang] ? `<span class="bt-tag bt-tag-ghost">${TEST_LANGS[h.lang].label}</span>` : ''}
         </button>`;
     }).join('');
     el.querySelectorAll('.bt-hist-item').forEach(item => item.addEventListener('click', () => {
