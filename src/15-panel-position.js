@@ -248,6 +248,7 @@ function updateRunState() {
     }
     document.querySelectorAll('#bt_panel .bt-vset-btn').forEach(b => b.classList.toggle('disabled', running));
     $id('restyle_run')?.classList.toggle('disabled', running || !restyleSource());
+    for (const id of ['whole_run', 'whole_fix', 'whole_applyall']) $id(id)?.classList.toggle('disabled', running);
     $id('panel')?.classList.toggle('bt-busy', running);
     renderActiveStrip();
     if (running) { $id('ab_runb')?.classList.add('disabled'); $id('ab_pin')?.classList.add('disabled'); }

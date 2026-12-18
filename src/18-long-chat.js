@@ -245,7 +245,7 @@ function renderSwipeResult(entry) {
 function doctorPageHtml() {
     return `
     <div class="bt-page" data-page="doctor" style="display:none">
-      <nav class="bt-jump" aria-label="진단 바로가기">${[['doc_main', '진단하기'], ['restyle_card', '기준 스타일'], ['longchat_card', '긴 채팅'], ['dedup_card', '중복 정리'], ['diet_card', '토큰 다이어트'], ['applylog_card', '적용 기록']].map(([id, l]) => `<button type="button" class="bt-jump-btn" data-to="bt_${id}">${l}</button>`).join('')}</nav>
+      <nav class="bt-jump" aria-label="진단 바로가기">${[['doc_main', '진단하기'], ['whole_card', '전체 검사'], ['restyle_card', '기준 스타일'], ['longchat_card', '긴 채팅'], ['dedup_card', '중복 정리'], ['diet_card', '토큰 다이어트'], ['applylog_card', '적용 기록']].map(([id, l]) => `<button type="button" class="bt-jump-btn" data-to="bt_${id}">${l}</button>`).join('')}</nav>
 ${rescueCardHtml()}
       <section class="bt-card" id="bt_doc_main">
         ${cardHead('Card doctor', '카드 진단', '토큰이 과하지 않은지, GPT·Claude·Gemini가 캐릭터를 잘 연기할 수 있는 카드인지, 실제 롤플에서 아쉬운 점이 뭔지 찾아줘요.')}
@@ -277,6 +277,7 @@ ${rescueCardHtml()}
         </div>
         <p class="bt-note">토큰 수는 지금 연결된 모델의 토크나이저 기준이에요. GPT·Claude·Gemini끼리는 ±10~20% 정도 차이 나요.</p>
       </section>
+${wholeCardHtml()}
 ${kindDoctorHtml()}
       <div id="bt_doc_fun" class="bt-result"></div>
       <div id="bt_doc_greet" class="bt-result"></div>
@@ -451,6 +452,7 @@ function renderDoctorForChar(data) {
     renderDedup();
     renderRescue();
     renderFunAnalysis(data);
+    renderWholeForChar(data);
     renderDoctorCard(data?.doctor?.card);
     renderDoctorChat(data?.doctor?.chat);
     renderGreetDoctor(data?.doctor?.greet);
@@ -470,5 +472,6 @@ function bindDoctorPage() {
     $id('memrun').addEventListener('click', runMemoryCheck);
     $id('swiperun').addEventListener('click', runSwipeCheck);
     bindDedup();
+    bindWholeCard();
 }
 

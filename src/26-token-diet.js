@@ -460,7 +460,7 @@ function dietKeywordNote(keys, { msgs = null, first = '', quietOk = false } = {}
 
 // --- replace-apply with backup ---
 
-async function applyReplace(item, newText, { tag = '요약', note = '', noun = '' } = {}) {
+async function applyReplace(item, newText, { tag = '요약', note = '', noun = '', ask = true } = {}) {
     const nounText = noun || `${tag}본`;
     const char = getCurrentCharacter();
     if (!char) return;
@@ -469,7 +469,7 @@ async function applyReplace(item, newText, { tag = '요약', note = '', noun = '
     let text = newText;
     let verify = false;
     if (item.kind === 'field' && (verifying || running)) { toastr.warning('지금은 테스트·검증이 진행 중이에요. 끝난 뒤 적용해 주세요.'); return false; }
-    if (c.callGenericPopup) {
+    if (ask && c.callGenericPopup) { // ask=false: the caller already confirmed (e.g. "apply all")
         const wrap = document.createElement('div');
         wrap.className = 'bt-apply-dialog';
         wrap.innerHTML = `
