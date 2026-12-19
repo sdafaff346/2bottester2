@@ -57,6 +57,10 @@ const defaultSettings = Object.freeze({
     nsfwLevel: 'medium',     // soft | medium | explicit
     nsfwSections: '',        // one section per line ('' = default list)
     nsfwUseInEval: false,
+    // v4.14.0 봇 만들기 틀
+    buildTemplates: [],      // [{ id, name, text }] formats the creator saved
+    buildMust: null,         // required sections (null = all of BUILD_MUST)
+    buildNsfw: false,        // put an NSFW section in the Description (only while nsfwOn)
     // readability
     textSize: 'md',          // sm | md | lg | xl
     // v3.3 safer applying

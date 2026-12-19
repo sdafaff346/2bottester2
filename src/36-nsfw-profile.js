@@ -240,6 +240,7 @@ function bindNsfwUI() {
         const ch = getCurrentCharacter();
         const vd = ch ? await loadVoiceData(ch) : null;
         renderNsfwProfile(vd?.nsfwProfile || null, vd?.nsfwRequest || '');
+        fillBuildMust(); // v4.14.0: the NSFW tick in 봇 만들기 shows only while NSFW is on
     };
     const on = $id('nsfwon');
     on.checked = !!s.nsfwOn;

@@ -1764,6 +1764,18 @@
 #bt_panel .bt-build-flag b { color: var(--bt-fg); }
 #bt_panel .bt-build-flag small { color: var(--bt-muted); }
 #bt_panel .bt-build-out .bt-diet-out { max-height: 420px; overflow: auto; }
+#bt_panel .bt-build-checks {
+    display: grid; gap: 6px; margin: 10px 0; padding: 10px 12px; border-radius: 10px;
+    font-size: 12.5px; line-height: 1.6; background: var(--bt-surface-2); box-shadow: inset 3px 0 0 var(--bt-good);
+}
+#bt_panel .bt-build-checks.warn { box-shadow: inset 3px 0 0 var(--bt-warn); }
+#bt_panel .bt-build-checks b { color: var(--bt-fg); display: flex; align-items: center; gap: 6px; }
+#bt_panel .bt-build-checks ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
+#bt_panel .bt-build-checks li { display: flex; gap: 6px; align-items: baseline; }
+#bt_panel .bt-build-checks li.ok > i, #bt_panel .bt-build-checks li.ok > svg { color: var(--bt-good); }
+#bt_panel .bt-build-checks li.no > i, #bt_panel .bt-build-checks li.no > svg { color: var(--bt-warn); }
+#bt_panel .bt-build-checks small { color: var(--bt-muted); }
+#bt_panel #bt_build_mywrap .bt-stack { display: grid; gap: 8px; margin-top: 8px; }
 
 /* ==========================================================
    v4.0 — 평가 기준표 (criteria sheet + checklist results)
