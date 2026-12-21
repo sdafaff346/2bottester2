@@ -1776,6 +1776,59 @@
 #bt_panel .bt-build-checks li.no > i, #bt_panel .bt-build-checks li.no > svg { color: var(--bt-warn); }
 #bt_panel .bt-build-checks small { color: var(--bt-muted); }
 #bt_panel #bt_build_mywrap .bt-stack { display: grid; gap: 8px; margin-top: 8px; }
+#bt_panel #bt_build_card .bt-field + .bt-grid2 { margin-top: 14px; }
+/* v4.14.1: on a phone the header re-request/stop buttons squeezed the title to one letter per line while busy.
+   The footer has the same two buttons, so hide the header copies there and keep the title on one line. */
+#bt_panel .bt-title { white-space: nowrap; }
+@media (max-width: 480px) { #bt_panel .bt-header-btns .bt-reroll-h, #bt_panel .bt-header-btns .bt-stop-h { display: none !important; } }
+#bt_panel .bt-build-progress ol { list-style: none; margin: 10px 0; padding: 0; display: grid; gap: 8px; }
+#bt_panel .bt-build-progress li { display: flex; gap: 8px; align-items: baseline; font-size: 13px; color: var(--bt-muted); }
+#bt_panel .bt-build-progress li.now { color: var(--bt-fg); font-weight: 700; }
+#bt_panel .bt-build-progress li.now i { color: var(--bt-accent, var(--bt-good)); animation: bt-spin 1.2s linear infinite; }
+#bt_panel .bt-build-progress li.done i { color: var(--bt-good); }
+#bt_panel .bt-build-progress li small { color: var(--bt-faint); font-weight: 500; }
+#bt_panel .bt-build-error { box-shadow: inset 3px 0 0 var(--bt-warn); }
+#bt_panel .bt-build-error p { margin: 8px 0; font-size: 13px; }
+@media (prefers-reduced-motion: reduce) { #bt_panel .bt-build-progress li.now i { animation: none; } }
+/* v4.15.0: fact sheet rows, source chips, review, lorebook entries */
+#bt_panel .bt-build-facts .bt-fact-list { display: grid; gap: 6px; margin: 10px 0; max-height: 560px; overflow: auto; padding-right: 2px; }
+@media (max-width: 480px) { #bt_panel .bt-build-facts .bt-fact-list { max-height: none; overflow: visible; } } /* no scroll box inside the scrolling panel on a phone */
+#bt_panel .bt-fact-sec { margin: 8px 0 0; font-size: 12px; font-weight: 750; letter-spacing: 0.02em; color: var(--bt-accent-ink, var(--bt-accent)); }
+#bt_panel .bt-fact { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: start; padding: 8px; border-radius: 10px; background: var(--bt-surface); border: 1px solid var(--bt-line); }
+#bt_panel .bt-fact.off { opacity: 0.55; }
+#bt_panel .bt-fact.off .bt-fact-text { text-decoration: line-through; text-decoration-color: var(--bt-faint); }
+#bt_panel .bt-fact .bt-fixcheck { padding-top: 2px; }
+#bt_panel .bt-fact-main { display: grid; gap: 4px; min-width: 0; }
+#bt_panel .bt-fact-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+#bt_panel .bt-fact-text { min-height: 38px; resize: vertical; font-size: 13px; line-height: 1.5; padding: 6px 8px; }
+#bt_panel .bt-fact-src, #bt_panel .bt-fact-known {
+    display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; line-height: 1.6;
+    background: var(--bt-surface-3); color: var(--bt-muted); border: 1px solid var(--bt-line);
+}
+#bt_panel .src-canon .bt-fact-src { color: var(--bt-good); border-color: color-mix(in srgb, var(--bt-good) 45%, transparent); }
+#bt_panel .src-official .bt-fact-src { color: var(--bt-ok); border-color: color-mix(in srgb, var(--bt-ok) 45%, transparent); }
+#bt_panel .src-fan .bt-fact-src { color: var(--bt-bad); border-color: color-mix(in srgb, var(--bt-bad) 45%, transparent); }
+#bt_panel .src-guess .bt-fact-src { color: var(--bt-warn); border-color: color-mix(in srgb, var(--bt-warn) 45%, transparent); }
+#bt_panel .src-mine .bt-fact-src { color: var(--bt-accent-ink, var(--bt-accent)); border-color: var(--bt-accent-line); }
+#bt_panel .bt-fact-known { color: var(--bt-accent-ink, var(--bt-accent)); border-style: dashed; }
+#bt_panel .bt-fact-legend { display: flex; flex-wrap: wrap; gap: 4px; }
+#bt_panel .bt-fact-legend .bt-fact-src:nth-child(1) { color: var(--bt-good); }
+#bt_panel .bt-fact-legend .bt-fact-src:nth-child(2) { color: var(--bt-ok); }
+#bt_panel .bt-fact-legend .bt-fact-src:nth-child(3) { color: var(--bt-bad); }
+#bt_panel .bt-fact-legend .bt-fact-src:nth-child(4) { color: var(--bt-warn); }
+#bt_panel .bt-fact-legend .bt-fact-src:nth-child(5) { color: var(--bt-accent-ink, var(--bt-accent)); }
+#bt_panel .bt-fact-del { width: 32px; height: 32px; }
+#bt_panel .bt-build-review {
+    display: grid; gap: 6px; margin: 10px 0; padding: 10px 12px; border-radius: 10px;
+    font-size: 12.5px; line-height: 1.6; background: var(--bt-surface-2); box-shadow: inset 3px 0 0 var(--bt-good);
+}
+#bt_panel .bt-build-review.warn { box-shadow: inset 3px 0 0 var(--bt-accent); }
+#bt_panel .bt-build-review b { color: var(--bt-fg); display: flex; align-items: center; gap: 6px; }
+#bt_panel .bt-build-seg { display: flex; gap: 6px; flex-wrap: wrap; }
+#bt_panel .bt-build-lore { display: grid; gap: 8px; }
+#bt_panel .bt-build-loreitem { display: grid; gap: 6px; }
+#bt_panel .bt-build-loreitem .bt-paste { max-height: 180px; overflow: auto; margin: 0; }
+#bt_panel .bt-build-loreitem .bt-apply-warn { margin: 0; }
 
 /* ==========================================================
    v4.0 — 평가 기준표 (criteria sheet + checklist results)

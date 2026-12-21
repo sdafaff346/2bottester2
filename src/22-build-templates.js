@@ -138,18 +138,123 @@ function buildFactsKey(blocks) {
     return hashText(blocks.join('\n\n'));
 }
 
+/**
+ * v4.15.0 fact sources. fan = fan interpretation / memes / fanon (off by default, the creator ticks the lines they want).
+ * known = a widely known basic the model already knows → one line in the Description.
+ */
+const FACT_SRC = {
+    canon: { tag: '원작', label: '원작', on: true },
+    official: { tag: '공식', label: '공식 설정', on: true },
+    fan: { tag: '팬덤', label: '팬덤 해석', on: false },
+    guess: { tag: '추측', label: '추측', on: true },
+    mine: { tag: '내 설정', label: '내 설정', on: true }, // lines the creator adds by hand
+};
+const FACT_SECTIONS = ['정체', '외모', '시점', '성격', '말투', '호칭', '관계', '트리거', '좋아함·싫어함', '능력·약점', '장소·용어', '흔한 오해'];
+const FACTS_VERSION = 2;
+
 function factSheetSystem(name) {
     return withCustom([
         `You organize research material about ${name} into a FACT SHEET that a writer will use to write a roleplay character card. You do not write the card.`,
-        'Use the material. Add your own knowledge of the canon only when you are confident, and mark those lines [지식]. Mark facts from the material [자료]. Never invent.',
-        'Sections (Korean headings, keep each short and concrete):',
-        '정체 (name in Korean + original, age, affiliation, role) / 외모 (incl. looks that appear only in a certain mode) / 시점 (what has happened by the story timepoint, if one is given; leave out everything after it) / 성격 — as behavior, each with a canon scene as evidence / 말투 (first person, register, endings, verbal tics, catchphrases; exact quotes in the ORIGINAL language) / 호칭 (who {{char}} calls what, exact forms in the original and Korean; who gets a bare name) / 관계 / 트리거 (what changes them in canon, and how) / 좋아함·싫어함 / 능력·약점 / 흔한 오해·캐붕 위험 (fan misreadings, traits that get exaggerated).',
-        'Keep it under about 1800 words. Notes in Korean; quotes stay in their original language.',
+        'Tag EVERY line with its source, first thing on the line:',
+        '[원작] shown or stated in the original work itself (story, dialogue, scenes).',
+        '[공식] official side material: databooks, author interviews, official profiles, spin-offs.',
+        '[팬덤] fan interpretation, fanon, memes, jokes, popular headcanons, exaggerated running gags — even when a wiki states them. Wikis (나무위키 especially) mix memes and fan nicknames into the text: when a claim is a community joke, a meme, a nickname fans made, or an exaggeration of a canon trait, it is [팬덤], not [원작].',
+        '[추측] your own inference, or something you are not sure of.',
+        'Then add [앎] right after the source tag when the line is a widely known basic of this character that a large language model already knows well without help (name, affiliation, famous role, iconic look). Do not mark speech details, address forms, minor relationships or anything easily confused as [앎].',
+        'Use the material first. Add canon knowledge of your own only when you are confident; tag it truthfully. Never invent.',
+        'Personality lines describe behavior with a canon scene as evidence, and keep the OPPOSITE sides too (when the character is kind, cold, lazy, serious) so the sheet stays many-sided. Do not let one trait dominate the sheet.',
+        `Group lines under these headings, in this order, skipping empty ones: ${FACT_SECTIONS.map(x => `## ${x}`).join(' / ')}.`,
+        '시점 = what has happened by the story timepoint if one is given (leave out everything after it). 말투 = first person, register, endings, verbal tics; exact quotes stay in the ORIGINAL language. 호칭 = who the character calls what, exact forms with the original. 흔한 오해 = traits fans or models usually exaggerate or get wrong, and what is actually true.',
+        'One fact per line, "- [tag] text". Under about 1800 words. Notes in Korean.',
         NO_SHIP_RULE,
         'Output format (no markdown fences):',
-        '<facts>', 'the fact sheet', '</facts>',
+        '<facts>', '## 정체', '- [원작][앎] ...', '</facts>',
         '<gaps>', '- one line per important thing the material does not cover (in Korean); leave empty if none', '</gaps>',
     ].filter(Boolean).join('\n'), 'diet');
+}
+
+/** "## section" / "- [원작][앎] text" lines → rows. Untagged lines count as guesses. */
+function parseFactRows(text) {
+    const rows = [];
+    let sec = '기타';
+    const tagOf = Object.fromEntries(Object.entries(FACT_SRC).map(([k, v]) => [v.tag, k]));
+    for (const raw of String(text || '').split('\n')) {
+        const line = raw.trim();
+        if (!line) continue;
+        const h = line.match(/^#{1,4}\s*(.+)$/);
+        if (h) { sec = h[1].trim().slice(0, 30) || '기타'; continue; }
+        let t = line.replace(/^[-*•·]\s*/, '');
+        let src = 'guess';
+        let known = false;
+        for (let i = 0; i < 3; i++) {
+            const m = t.match(/^\[([^\]]{1,6})\]\s*/);
+            if (!m) break;
+            if (m[1] === '앎') known = true;
+            else if (tagOf[m[1]]) src = tagOf[m[1]];
+            else break;
+            t = t.slice(m[0].length);
+        }
+        t = t.trim();
+        if (!t) continue;
+        rows.push({ id: rows.length + 1, sec, src, known, text: t, on: FACT_SRC[src].on });
+    }
+    return rows;
+}
+
+/** The ticked rows, for the writer. Fan lines say so; known basics are marked for the one-line rule. */
+function factsForWriter(rows) {
+    const out = [];
+    let sec = '';
+    for (const r of arr(rows)) {
+        if (!r.on || !String(r.text || '').trim()) continue;
+        if (r.sec !== sec) { sec = r.sec; out.push(`## ${sec}`); }
+        const pre = { canon: '', official: '(official) ', fan: '(FAN INTERPRETATION — the creator chose to include it; present it as fan interpretation, not canon) ', guess: '(inferred) ', mine: '(creator\'s own setting — follow it, it overrides canon) ' }[r.src] || '';
+        out.push(`- ${pre}${r.text}${r.known ? ' [KNOWN]' : ''}`);
+    }
+    return out.join('\n');
+}
+
+const BUILD_DEPTH_RULE = 'DEPTH: write a real, many-sided person, not a gimmick. No single trait may dominate every scene: for each major trait say when it shows, how strongly, and what tempers or contradicts it, and keep those contradictions alive. Never exaggerate a canon trait into a running gag or caricature; keep proportions as in canon. Fan memes and fanon are NOT canon: use only the fan lines the creator ticked, and present them as fan interpretation.';
+
+const BUILD_KNOWN_RULE = 'KNOWN BASICS: lines marked [KNOWN] are basics the model already knows. Fold them all into ONE short line (e.g. "Canon: <work>, <role>; basic setting as in canon.") instead of spelling them out. Spend the saved tokens on what models get wrong: voice and speech details, address forms, triggers and behavior, and the corrections in 흔한 오해.';
+
+const BUILD_LORE_RULE = 'LOREBOOK: move relationships with minor characters, places, organizations and terms that only matter when they come up into 2-8 keyword lorebook entries in <lore>; keep the core personality, voice, address list and main relationships in the Description. Never put the same fact in both. Each entry: a short name, 2-5 trigger keys (Korean plus the original spelling; names people actually type), and content of 1-4 sentences in the same language and style as the Description.';
+
+/** <lore> JSON → [{ name, keys, content }], cleaned and capped. */
+function parseBuildLore(raw) {
+    const body = pickTag(raw, 'lore');
+    if (!body) return [];
+    let list = [];
+    try { list = parseJsonArrayLoose(body); } catch { return []; }
+    return arr(list).filter(x => x && typeof x === 'object').map(x => ({
+        name: String(x.name || x.comment || '').trim().slice(0, 60),
+        keys: arr(Array.isArray(x.keys) ? x.keys : String(x.keys || '').split(',')).map(k => String(k).trim()).filter(Boolean).slice(0, 8),
+        content: String(x.content || '').trim(),
+    })).filter(x => x.keys.length && x.content).map(x => ({ ...x, name: x.name || x.keys[0] })).slice(0, 8);
+}
+
+/** Keys of the new entries that the character's lorebook already uses (case-insensitive). */
+function loreKeyConflicts(newLore, entries) {
+    const have = new Map();
+    for (const e of Object.values(entries || {})) {
+        for (const k of arr(e?.key)) { const n = String(k).trim().toLowerCase(); if (n && !have.has(n)) have.set(n, e.comment || `#${e.uid}`); }
+    }
+    return arr(newLore).map(nl => arr(nl.keys).filter(k => have.has(String(k).trim().toLowerCase())).map(k => `${k} (${have.get(String(k).trim().toLowerCase())})`));
+}
+
+const BUILD_REVIEW_KINDS = ['근거 없음', '팬덤 밈', '과장', '한 면으로 몰기', '아는 정보 장황', '{{user}} 결정'];
+
+function buildReviewSystem() {
+    return withCustom([
+        'You review a SillyTavern character Description that was written from a FACT SHEET, and fix it. You protect the data from contamination.',
+        `Find problems of these kinds (use the Korean label): ${BUILD_REVIEW_KINDS.map(x => `[${x}]`).join(' ')}.`,
+        '[근거 없음] a claim that is in no ticked fact-sheet line. [팬덤 밈] a fan meme or fanon presented as canon (fan lines the creator ticked are fine only when presented as fan interpretation). [과장] a trait pushed beyond canon proportion, caricature, running gag. [한 면으로 몰기] one trait covering every scene with no tempering or contradicting side. [아는 정보 장황] [KNOWN] basics spelled out at length instead of one line. [{{user}} 결정] text that decides {{user}}\'s feelings, words or actions.',
+        'Quote the exact problem text from the Description. Then write the corrected full Description: change only what the problems need, keep the format, length, language and everything good.',
+        'If there is nothing to fix, leave <issues> and <fixed> empty.',
+        'Output format (no markdown fences, Korean in the notes):',
+        '<issues>', '- [label] "exact quote" → what you changed (Korean)', '</issues>',
+        '<fixed>', 'the full corrected Description, or empty', '</fixed>',
+    ].join('\n'), 'diet');
 }
 
 /** Checks that need no AI. Returns [{ok, label, note}]. */

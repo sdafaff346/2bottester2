@@ -61,6 +61,7 @@ const defaultSettings = Object.freeze({
     buildTemplates: [],      // [{ id, name, text }] formats the creator saved
     buildMust: null,         // required sections (null = all of BUILD_MUST)
     buildNsfw: false,        // put an NSFW section in the Description (only while nsfwOn)
+    buildLore: true,         // 봇 만들기 also writes lorebook entries (v4.15.0)
     // readability
     textSize: 'md',          // sm | md | lg | xl
     // v3.3 safer applying
