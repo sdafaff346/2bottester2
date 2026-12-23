@@ -90,6 +90,7 @@ async function runFunAnalysis() {
         const cd = await loadCharData(char);
         cd.funProfile = { time: Date.now(), result, protect: arr(result.protect).filter(p => p && p.what) };
         await saveCharData(char, cd);
+        if (getCurrentCharacter()?.avatar !== char.avatar) { setStatus(`✅ ${char.name} 재미 분석을 저장했어요 — 그 캐릭터를 열면 보여요`); return; }
         renderFunAnalysis(cd);
         setStatus(`✅ 재미 분석 완료 — 재미 ${pctText(result.fun)} · 보호 항목 ${cd.funProfile.protect.length}개 저장`);
         toastr.success('재미 분석 완료. 보호 항목은 이제 모든 제안·토큰 다이어트에서 지켜져요.');

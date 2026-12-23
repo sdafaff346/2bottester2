@@ -27,6 +27,18 @@ async function fullCharacter(avatar) {
     return local || null;
 }
 
+/**
+ * Main language of a text. Latin letters count as words (~4 letters), so an English card with Korean names or a
+ * Japanese name in parentheses stays English (v4.18.0).
+ */
+function textLanguage(text) {
+    const count = (re) => (String(text || '').match(re) || []).length;
+    const kana = count(/[ぁ-ゟ゠-ヿ]/g);
+    const han = count(/[㐀-鿿]/g);
+    const n = { 한국어: count(/[가-힣]/g), 일본어: kana ? kana + han : 0, 중국어: kana > han / 10 ? 0 : han, 영어: count(/[A-Za-z]/g) / 4 };
+    return Object.entries(n).sort((a, b) => b[1] - a[1])[0][0];
+}
+
 function describeFormat(text) {
     const t = String(text || '');
     const lines = t.split('\n').filter(l => l.trim());
@@ -39,7 +51,7 @@ function describeFormat(text) {
     if (/^\s*[\w가-힣 ]{1,20}:\s/m.test(t)) tags.push('항목: 값');
     const longParas = lines.filter(l => l.length > 140).length;
     if (longParas >= 2) tags.push('문단');
-    const lang = hangulRatio(t) > 0.5 ? '한국어' : /[ぁ-ゟ゠-ヿ]/.test(t) ? '일본어' : '영어';
+    const lang = textLanguage(t);
     return { tags, lang, lines: lines.length };
 }
 
@@ -71,10 +83,14 @@ function buildCardHtml() {
           ${field('길이', `<select id="bt_build_len" class="bt-input">${Object.entries(BUILD_LENS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>`, '기본 틀이면 보통')}
         </div>
         ${field('추가 요청', '<textarea id="bt_build_req" class="bt-input" rows="2" placeholder="예) 말투 부분을 자세히 / 현대 AU 기준으로 / 외모는 짧게"></textarea>', '선택')}
+        <details class="bt-disclosure bt-disclosure-sm"><summary><span>장면 시험에 쓸 말 바꾸기</span>${ico('chevron-down')}</summary>
+          <div class="bt-stack"><textarea id="bt_trial_lines" class="bt-input" rows="5" aria-label="장면 시험에 쓸 유저 대사" placeholder="${escapeHtml(TRIAL_LINES.join('\n'))}"></textarea>
+          <p class="bt-note">유저가 할 말을 한 줄에 하나씩, 3개까지 적어요. 비워 두면 위에 흐리게 보이는 말을 써요. 밋밋했던 장면을 넣으면 가장 정확해요.</p></div>
+        </details>
         <div class="bt-actions">
           <button type="button" id="bt_build_run" class="bt-btn bt-btn-primary bt-btn-wide">${ico('list-check')}<span>사실표 만들기</span></button>
         </div>
-        <p class="bt-note">① 사실표 만들기 → ② 원하면 캐해 방향 고르기 → ③ Description 쓰기 → ④ 원하면 검수하기 → ⑤ 로어북 만들기. 단계마다 AI를 1번 불러요. 로어북은 Description이 이미 있으면 바로 만들 수 있어요. 자료가 그대로면 저장된 사실표를 바로 열어요. 첫 메시지·예시 대화·고급 정의는 만들지 않아요. 넣을 때 원래 Description은 백업돼서 <b>도구 → 적용 기록</b>에서 되돌릴 수 있어요.</p>
+        <p class="bt-note">① 사실표 만들기 → ② 원하면 캐해 방향 고르기 → ③ Description 쓰기 → ④ 원하면 장면 시험·검수하기 → ⑤ 로어북 만들기. 단계마다 AI를 1번 불러요(장면 시험만 4번). 로어북은 Description이 이미 있으면 바로 만들 수 있어요. 자료가 그대로면 저장된 사실표를 바로 열어요. 첫 메시지·예시 대화·고급 정의는 만들지 않아요. 넣을 때 원래 Description은 백업돼서 <b>도구 → 적용 기록</b>에서 되돌릴 수 있어요.</p>
       </section>
       <div id="bt_build_facts" class="bt-result"></div>
       <div id="bt_build_dir" class="bt-result"></div>
@@ -199,13 +215,20 @@ async function fillBuildUI() {
     if ($id('build_work')) $id('build_work').value = char ? (await loadCharData(char)).workTitle || '' : '';
     renderBuildRef();
     if ($id('build_lore')) $id('build_lore').checked = s.buildLore !== false;
-    if (buildResult && buildResult.avatar !== char?.avatar) { buildResult = null; }
+    if (getCurrentCharacter()?.avatar !== char?.avatar) return; // switched again meanwhile: the newer call fills the page
+    if (buildResult?.avatar !== char?.avatar) {
+        const draft = char ? (await loadCharData(char)).buildDraft : null; // v4.18.0: an unused draft survives a switch or refresh
+        if (getCurrentCharacter()?.avatar !== char?.avatar) return;
+        buildResult = draft?.text && draft.avatar === char.avatar ? draft : null;
+    }
     if (buildFactsView?.avatar !== char?.avatar) {
+        if (factSaveTimer) await saveFactsNow();
         // a saved sheet opens by itself; stale = the material changed since it was made
         buildFactsView = null;
         const cd = char ? await loadCharData(char) : null;
         if (cd?.buildFacts?.v === FACTS_VERSION && arr(cd.buildFacts.rows).length) {
             const m = await gatherBuildMaterial(char, { save: false });
+            if (getCurrentCharacter()?.avatar !== char.avatar) return;
             buildFactsView = { avatar: char.avatar, facts: cd.buildFacts, stale: m.hasMaterial && cd.buildFacts.key !== buildFactsKey(m.blocks) };
         }
     }
@@ -274,7 +297,7 @@ function endBuildProgress() {
     renderBuildProgress();
 }
 
-const BUILD_BTN_LABEL = { build_run: '사실표 만들기', build_write: '이대로 Description 쓰기', build_review: '검수하기', build_dirmake: '캐해 방향 3개 보기', blore_run: '로어북 만들기', blore_verify: 'AI 지식 다시 확인' };
+const BUILD_BTN_LABEL = { build_run: '사실표 만들기', build_write: '이대로 Description 쓰기', build_review: '검수하기', build_dirmake: '캐해 방향 3개 보기', build_trial: '장면 시험', blore_run: '로어북 만들기', blore_verify: 'AI 지식 다시 확인' };
 
 function renderBuildProgress() {
     const p = buildProgress;
@@ -459,12 +482,12 @@ function saveFactsSoon() {
 async function saveFactsNow(v = buildFactsView) {
     clearTimeout(factSaveTimer);
     factSaveTimer = 0;
-    const char = getCurrentCharacter();
-    if (!v || !char || v.avatar !== char.avatar) return;
+    if (!v) return;
+    const char = { avatar: v.avatar }; // may no longer be the open one: the edit still belongs to it
     const cd = await loadCharData(char); // reload: keep anything the creator edited elsewhere meanwhile
     cd.buildFacts = { ...v.facts, rows: arr(v.facts.rows).map(r => ({ ...r, text: String(r.text || '').trim() })).filter(r => r.text), edited: true };
     v.facts.edited = true;
-    await saveCharData(char, cd);
+    await saveCharData(char, cd, { hand: ['buildFacts'] });
 }
 
 /** Step 1: the fact sheet. Opens the saved one when the material is the same (no AI call). */
@@ -491,6 +514,7 @@ async function runFacts({ force = false } = {}) {
             if (ans !== c.POPUP_RESULT.AFFIRMATIVE && ans !== true && ans !== 1) return;
         }
     }
+    if (running) return; // a second tap got here first while this one was preparing
     running = true;
     stopRequested = false;
     updateRunState();
@@ -509,7 +533,7 @@ async function runFacts({ force = false } = {}) {
         const facts = { v: FACTS_VERSION, key, rows, gaps: tagLines(raw, 'gaps'), familiar: familiarity(raw), version: truncate(pickTag(raw, 'version'), 120), time: Date.now(), edited: false };
         const cd2 = await loadCharData(char);
         cd2.buildFacts = facts;
-        await saveCharData(char, cd2);
+        await saveCharData(char, cd2, { hand: ['buildFacts'] });
         buildFactsView = { avatar: char.avatar, facts, stale: false };
         endBuildProgress();
         renderBuildResult();
@@ -535,6 +559,7 @@ async function runWrite() {
     const v = buildFactsView;
     if (!v || v.avatar !== char.avatar) { toastr.warning('먼저 “사실표 만들기”를 눌러 주세요'); return; }
     if (factSaveTimer) await saveFactsNow();
+    await saveDirection(); // an edit left a moment ago must be in what the writer reads
     const factText = factsForWriter(v.facts.rows);
     if (!factText.trim()) { toastr.warning('넣을 사실이 하나도 없어요. 사실표에서 넣을 줄을 체크해 주세요.'); return; }
     const m = await gatherBuildMaterial(char);
@@ -551,6 +576,7 @@ async function runWrite() {
     if (s.nsfwOn) s.buildNsfw = nsfw;
     saveSettings();
 
+    if (running) return; // a second tap got here first while this one was preparing
     running = true;
     stopRequested = false;
     updateRunState();
@@ -575,7 +601,7 @@ async function runWrite() {
         if (fmtText) refTok = await countTokens(fmtText).catch(() => 0);
         if (stopRequested) throw new Error('중단됨');
         const fmt = fmtText ? describeFormat(fmtText) : null;
-        const refLang = fmt ? { 한국어: 'Korean', 일본어: 'Japanese', 영어: 'English' }[fmt.lang] : 'Korean';
+        const refLang = fmt ? { 한국어: 'Korean', 일본어: 'Japanese', 중국어: 'Chinese', 영어: 'English' }[fmt.lang] : 'Korean';
         const outLang = lang === 'ko' ? 'Korean' : lang === 'en' ? 'English' : refLang;
         const origin = sourceOrigin(cd);
         const nounRule = {
@@ -585,7 +611,7 @@ async function runWrite() {
         }[origin] || 'Proper nouns in Korean; for a Japanese or English-language work add the original in parentheses at the first mention.';
         const targetTok = refTok
             ? Math.round(refTok * ({ ref: 1, short: 0.6, long: 1.5 }[len] || 1))
-            : ({ ref: 1000, short: 600, long: 1600 }[len] || 1000) + (must.length + (nsfw ? 1 : 0)) * 120;
+            : ({ ref: 1400, short: 800, long: 2200 }[len] || 1400) + (must.length + (nsfw ? 1 : 0)) * 120;
         const lostNsfw = !nsfw && m.useCur && hasNsfwPaste(m.cur, cd);
         const nsfwProfiles = nsfw ? buildNsfwProfiles(cd) : [];
         const system = withCustom([
@@ -633,15 +659,21 @@ async function runWrite() {
         if (!text) throw new Error('Description 결과가 비어 있어요');
         if (getCurrentCharacter()?.avatar !== char.avatar) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
         const after = await countTokens(text).catch(() => 0);
-        const checkOpts = { must, nsfw, userName: ctx().name1, targetTok, lostNsfw };
+        const checkOpts = { must, nsfw, targetTok, lostNsfw };
+        const grounds = [
+            m.caeh, chosenDirectionBlock(cd), botTypeGuide(cd), timePointBlock(cd),
+            req ? `[Creator's extra request]\n${req}` : '',
+            ...nsfwProfiles.map(({ who, p }) => `[Intimacy profile${who ? ` — ${who}` : ''}]\n${truncate(nsfwProfileText(p), 3000)}`),
+        ].filter(Boolean).join('\n\n');
         buildResult = {
-            avatar: char.avatar, text, refName, refTok, lostNsfw, checkOpts,
+            avatar: char.avatar, text, grounds, trial: null, refName, refTok, lostNsfw, checkOpts,
             format: tagLines(raw, 'format'), guessed: tagLines(raw, 'guessed'), missing: tagLines(raw, 'missing'),
             engine: tagLines(raw, 'engine'), splitLore: lore,
             before: m.cur.trim() ? await countTokens(m.cur).catch(() => 0) : 0, after,
-            checks: buildChecks(text, { ...checkOpts, tok: after }),
+            checks: buildChecks(text, { ...checkOpts, userName: ctx().name1, tok: after }),
             review: null, view: 'orig',
         };
+        await saveBuildDraft(buildResult);
         endBuildProgress();
         renderBuildResult();
         setStatus('✅ Description을 만들었어요 — 확인 후 넣어 주세요');
@@ -658,6 +690,16 @@ async function runWrite() {
 
 // --- review (button only) ---
 
+/** Puts a fixed version into the result. A run that finds nothing keeps the version fixed earlier (v4.18.0). */
+async function takeFixed(r, { issues, fixed, from }) {
+    const old = r.review?.fixed ? r.review : null;
+    const same = !fixed || fixed.trim() === (r.view === 'fixed' && old ? old.fixed : r.text).trim();
+    if (same) { r.review = { ...(old || { fixed: '', tok: 0, checks: [] }), issues: [], from }; return; }
+    const tok = await countTokens(fixed).catch(() => 0);
+    r.review = { issues, fixed, tok, checks: buildChecks(fixed, { ...r.checkOpts, userName: ctx().name1, tok }), from };
+    r.view = 'fixed';
+}
+
 async function runReview() {
     if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
     const char = getCurrentCharacter();
@@ -673,19 +715,19 @@ async function runReview() {
         const prompt = [
             `[Character: ${char.name}]`,
             `[Fact sheet — checked by the creator]\n${v && v.avatar === char.avatar ? factsForWriter(v.facts.rows) : '(not available — judge contamination, exaggeration and one-sidedness only)'}`,
+            r.grounds ? `[What else it was written from — valid grounds]\n${r.grounds}` : '',
             `[Description to review]\n${r.view === 'fixed' && r.review?.fixed ? r.review.fixed : r.text}`,
             'Now review and fix.',
-        ].join('\n\n');
+        ].filter(Boolean).join('\n\n');
         const raw = await requestTagged({ system: buildReviewSystem(), prompt, maxTokens: Math.max(6000, Math.round((r.after || 1000) * 2.5) + 2500), lastTag: 'fixed', label: '🔎 봇 만들기 · 검수하는 중…' });
         if (getCurrentCharacter()?.avatar !== char.avatar || buildResult !== r) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
         const fixed = pickTag(raw, 'fixed');
         const issues = tagLines(raw, 'issues');
-        const tok = fixed ? await countTokens(fixed).catch(() => 0) : 0;
-        r.review = { issues, fixed, tok, checks: fixed ? buildChecks(fixed, { ...r.checkOpts, tok }) : [] };
-        r.view = fixed ? 'fixed' : 'orig';
+        await takeFixed(r, { issues, fixed, from: 'review' });
+        await saveBuildDraft(r);
         endBuildProgress();
         renderBuildResult();
-        setStatus(issues.length ? `✅ 검수 끝 — ${issues.length}곳을 고친 판을 만들었어요` : '✅ 검수 끝 — 고칠 곳이 없어요');
+        setStatus(r.review.issues.length ? `✅ 검수 끝 — ${r.review.issues.length}곳을 고친 판을 만들었어요` : '✅ 검수 끝 — 고칠 곳이 없어요');
         scrollPanelTo($id('build_result'));
     } catch (e) {
         buildFail(e, '검수 실패', runReview);
@@ -694,6 +736,14 @@ async function runReview() {
         running = false;
         updateRunState();
     }
+}
+
+/** Keeps the written draft with the character until it is put into the card (v4.18.0). null clears it. */
+async function saveBuildDraft(r, avatar = r?.avatar) {
+    const char = { avatar };
+    const cd = await loadCharData(char);
+    cd.buildDraft = r ? structuredClone(r) : null;
+    await saveCharData(char, cd, { hand: ['buildDraft'] });
 }
 
 // --- result ---
@@ -715,10 +765,11 @@ function renderBuildResult() {
         <div class="bt-diet-head"><h4>${ico('pen-nib')} 새 Description</h4><span class="bt-diet-tok">${r.before ? `${r.before.toLocaleString()} → ` : ''}<b>${(tok || 0).toLocaleString()}</b> 토큰${r.refTok ? ` <small>(틀 ${r.refTok.toLocaleString()})</small>` : ''}</span></div>
         <p class="bt-note"><b>${escapeHtml(r.refName)}</b> 형식으로 썼어요.</p>
         ${rv ? `<div class="bt-build-review${rv.issues.length ? ' warn' : ''}">
-            <b>${ico(rv.issues.length ? 'magnifying-glass-chart' : 'circle-check')} 검수 ${rv.issues.length ? `· 고친 곳 ${rv.issues.length}개` : '· 고칠 곳 없음'}</b>
-            ${rv.issues.length ? renderList(rv.issues) : ''}
-            ${rv.fixed ? `<div class="bt-build-seg" role="group" aria-label="볼 판 고르기"><button type="button" class="bt-btn bt-btn-sm${useFixed ? '' : ' bt-btn-primary'}" data-view="orig" aria-pressed="${!useFixed}">처음 판</button><button type="button" class="bt-btn bt-btn-sm${useFixed ? ' bt-btn-primary' : ''}" data-view="fixed" aria-pressed="${useFixed}">검수한 판</button></div>` : ''}
+            <b>${ico(rv.issues.length ? 'magnifying-glass-chart' : 'circle-check')} ${rv.from === 'trial' ? '장면 시험' : '검수'} ${rv.issues.length ? `· 고친 곳 ${rv.issues.length}개` : '· 고칠 곳 없음'}</b>
+            ${rv.issues.length && rv.from !== 'trial' ? renderList(rv.issues) : ''}
+            ${rv.fixed ? `<div class="bt-build-seg" role="group" aria-label="볼 판 고르기"><button type="button" class="bt-btn bt-btn-sm${useFixed ? '' : ' bt-btn-primary'}" data-view="orig" aria-pressed="${!useFixed}">처음 판</button><button type="button" class="bt-btn bt-btn-sm${useFixed ? ' bt-btn-primary' : ''}" data-view="fixed" aria-pressed="${useFixed}">고친 판</button></div>` : ''}
           </div>` : ''}
+        ${trialHtml(r.trial)}
         ${checks.length ? `<div class="bt-build-checks${bad ? ' warn' : ''}"><b>${ico(bad ? 'circle-exclamation' : 'circle-check')} 자동 점검 ${bad ? `· 확인할 것 ${bad}개` : '· 모두 통과'}</b><ul>${checks.map(c => `<li class="${c.ok ? 'ok' : 'no'}">${ico(c.ok ? 'check' : 'triangle-exclamation')}<span>${escapeHtml(c.label)}${c.note ? ` <small>${escapeHtml(c.note)}</small>` : ''}</span></li>`).join('')}</ul></div>` : ''}
         ${arr(r.engine).length ? `<div class="bt-restyle-changes"><span>이 캐릭터를 움직이는 것</span>${renderList(r.engine)}</div>` : ''}
         ${r.format.length ? `<div class="bt-restyle-changes"><span>따라 한 형식</span>${renderList(r.format)}</div>` : ''}
@@ -728,13 +779,16 @@ function renderBuildResult() {
         <div class="bt-actions bt-actions-end">
           <button type="button" class="bt-btn bt-btn-sm" id="bt_build_copy">${ico('copy')}<span>복사</span></button>
           <button type="button" class="bt-btn bt-btn-sm" id="bt_build_review">${ico('magnifying-glass-chart')}<span>${rv ? '다시 검수' : '검수하기'}</span></button>
+          <button type="button" class="bt-btn bt-btn-sm" id="bt_build_trial">${ico('masks-theater')}<span>장면 시험</span></button>
           <button type="button" class="bt-btn bt-btn-sm" id="bt_build_again">${ico('rotate-right')}<span>다시 쓰기</span></button>
-          <button type="button" class="bt-btn bt-btn-sm bt-btn-primary" id="bt_build_apply">${ico('file-import')}<span>${rv?.fixed ? (useFixed ? '검수한 판 넣기' : '처음 판 넣기') : 'Description에 넣기'}</span></button>
+          <button type="button" class="bt-btn bt-btn-sm bt-btn-primary" id="bt_build_apply">${ico('file-import')}<span>${rv?.fixed ? (useFixed ? '고친 판 넣기' : '처음 판 넣기') : 'Description에 넣기'}</span></button>
         </div>
-        <p class="bt-note">${rv ? '' : '<b>검수하기</b>는 사실표와 한 줄씩 대조해서 근거 없는 말·팬덤 밈·과장·한 면으로 몰기를 찾아 고친 판을 만들어요(AI 1번). 누구에게나 맞는 밋밋한 말도 찾아요. '}${r.splitLore ? '조연·장소·용어는 빼 두었으니 아래 <b>로어북 만들기</b>로 이어서 만들어 주세요. ' : ''}넣은 뒤 <b>테스트</b>를 한 번 돌려서 말투·성격이 원하는 대로 나오는지 확인해 보세요.</p>
+        <p class="bt-note"><b>장면 시험</b>은 이 Description으로 평범한 장면 3개를 실제로 연기시켜 보고, 밋밋하게 나온 원인을 찾아 고친 판을 만들어요(AI 4번). ${rv ? '' : '<b>검수하기</b>는 사실표와 한 줄씩 대조해서 근거 없는 말·팬덤 밈·과장·한 면으로 몰기를 찾아 고친 판을 만들어요(AI 1번). 누구에게나 맞는 밋밋한 말도 찾아요. '}${r.splitLore ? '조연·장소·용어는 빼 두었으니 아래 <b>로어북 만들기</b>로 이어서 만들어 주세요. ' : ''}넣은 뒤 <b>테스트</b>를 한 번 돌려서 말투·성격이 원하는 대로 나오는지 확인해 보세요.</p>
       </section>`;
     $id('build_copy').addEventListener('click', () => copyText(text));
     $id('build_review').addEventListener('click', runReview);
+    $id('build_trial').addEventListener('click', () => runTrial('build'));
+    el.querySelector('[data-act="replay"]')?.addEventListener('click', () => runTrial('build', { replay: true }));
     $id('build_again').addEventListener('click', runWrite);
     el.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => { r.view = b.dataset.view; renderBuildResult(); }));
     $id('build_apply').addEventListener('click', async () => {
@@ -745,9 +799,10 @@ function renderBuildResult() {
                 if (ans !== c.POPUP_RESULT.AFFIRMATIVE && ans !== true && ans !== 1) return;
             }
         }
-        const ok = await applyReplace({ kind: 'field', field: 'description', label: 'Description' }, text, { tag: '새로 쓴', noun: '새 Description', note: `틀: ${r.refName} (형식만)${useFixed ? ' · 검수한 판' : ''}` });
+        const ok = await applyReplace({ kind: 'field', field: 'description', label: 'Description' }, text, { tag: '새로 쓴', noun: '새 Description', note: `틀: ${r.refName} (형식만)${useFixed ? ' · 고친 판' : ''}` });
         if (ok) {
             const b = $id('build_apply');
+            await saveBuildDraft(null, r.avatar);
             if (b) { b.classList.add('disabled'); b.querySelector('span').textContent = '넣었어요'; }
             refreshBuildSources();
             runDoctorLocal(true);
@@ -761,6 +816,10 @@ function bindBuildUI() {
     $id('build_ref')?.addEventListener('change', () => { getSettings().buildRef = $id('build_ref').value; saveSettings(); renderBuildRef(); });
     $id('build_filter')?.addEventListener('input', () => { const before = $id('build_ref').value; fillBuildRefOptions(); if ($id('build_ref').value !== before) renderBuildRef(); });
     for (const id of ['build_lang', 'build_len']) $id(id)?.addEventListener('change', () => { const s = getSettings(); s.buildLang = $id('build_lang').value; s.buildLen = $id('build_len').value; saveSettings(); });
+    if ($id('trial_lines')) {
+        $id('trial_lines').value = getSettings().trialLines || '';
+        $id('trial_lines').addEventListener('change', () => { getSettings().trialLines = $id('trial_lines').value.trim(); saveSettings(); });
+    }
     $id('build_mysave')?.addEventListener('click', saveMyTemplate);
     // material typed on the same page: refresh the ticks once the creator leaves the box (it is saved then)
     for (const id of ['reftext', 'authornote', 'caehbase', 'caehcaution', 'anchor']) $id(id)?.addEventListener('change', () => setTimeout(() => refreshBuildSources(), 300));

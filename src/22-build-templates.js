@@ -167,9 +167,9 @@ function factSheetSystem(name, { know = true, material = true } = {}) {
             : material ? 'Use the material first. Add canon knowledge of your own only when you are confident; tag it [AI]. Never invent.'
                 : 'There is NO reference material: write from what you know of the work, every line tagged [AI] (or [팬덤] / [추측]). Write only what you are sure of. A short true sheet is far better than a long one with invented scenes, quotes or names; list what you do not remember in <gaps>. Never write an exact quote unless you are certain of the wording.',
         know ? 'VERSION: works often have several versions (comic / film / anime / game / remake). Follow the version the creator named; otherwise pick the one the material or the name points to and never mix versions. Report it in <version>.' : '',
-        'Personality lines describe behavior with a canon scene as evidence, and keep the OPPOSITE sides too (when the character is kind, cold, lazy, serious) so the sheet stays many-sided. Do not let one trait dominate the sheet.',
+        'Personality lines describe behavior with a canon scene as evidence, and keep the OPPOSITE sides too (when the character is kind, cold, lazy, serious) so the sheet stays many-sided; for each side that surprises people, say what brings it out. Do not let one trait dominate the sheet.',
         `Group lines under these headings, in this order, skipping empty ones: ${FACT_SECTIONS.map(x => `## ${x}`).join(' / ')}.`,
-        '시점 = what has happened by the story timepoint if one is given (leave out everything after it). 말투 = first person, register, endings, verbal tics; exact quotes stay in the ORIGINAL language. 호칭 = who the character calls what, exact forms with the original. 흔한 오해 = traits fans or models usually exaggerate or get wrong, and what is actually true.',
+        '시점 = what has happened by the story timepoint if one is given (leave out everything after it). 말투 = first person, register, endings, verbal tics; exact quotes stay in the ORIGINAL language and say who they are said to and in what situation; prefer a few real lines from different moods over a list of speech features. 호칭 = who the character calls what, exact forms with the original. 흔한 오해 = traits fans or models usually exaggerate or get wrong, and what is actually true.',
         'One fact per line, "- [tag] text". Under about 1800 words. Notes in Korean.',
         NO_SHIP_RULE,
         'Output format (no markdown fences):',
@@ -183,7 +183,7 @@ function factSheetSystem(name, { know = true, material = true } = {}) {
 function parseFactRows(text) {
     const rows = [];
     let sec = '기타';
-    const tagOf = Object.fromEntries(Object.entries(FACT_SRC).map(([k, v]) => [v.tag, k]));
+    const tagOf = Object.fromEntries(Object.entries(FACT_SRC).flatMap(([k, v]) => [[v.tag, k], [v.label, k]])); // some models write the label: [AI 지식]
     for (const raw of String(text || '').split('\n')) {
         const line = raw.trim();
         if (!line) continue;
@@ -193,7 +193,7 @@ function parseFactRows(text) {
         let src = 'guess';
         let known = false;
         for (let i = 0; i < 3; i++) {
-            const m = t.match(/^\[([^\]]{1,6})\]\s*/);
+            const m = t.match(/^\[\s*([^\]]{1,6}?)\s*\]\s*/);
             if (!m) break;
             if (m[1] === '앎') known = true;
             else if (tagOf[m[1]]) src = tagOf[m[1]];
@@ -223,7 +223,7 @@ function factsForWriter(rows) {
 const BUILD_DEPTH_RULE = 'DEPTH: write a real, many-sided person, not a gimmick. No single trait may dominate every scene: for each major trait say when it shows, how strongly, and what tempers or contradicts it, and keep those contradictions alive. Never exaggerate a canon trait into a running gag or caricature; keep proportions as in canon. Fan memes and fanon are NOT canon: use only the fan lines the creator ticked, and present them as fan interpretation. Many-sided does not mean mild: keep pride, pettiness, cruelty, selfishness and other faults at full canon strength, and never smooth the contradictions into a nice, balanced person.';
 
 // v4.17.0: a correct Description can still read like anyone's
-const BUILD_ALIVE_RULE = 'ALIVE, NOT JUST CORRECT: before writing, find in the sheet (a) what the character wants and what they do instead of admitting it, (b) 4-6 ordinary situations where they react differently from a stock version of their type, (c) what in {{user}} gets under their skin and what {{user}} has to earn. Put these on the page as "when X → does Y (not Z)" cues with a visible gesture or a short line. SWAP TEST every sentence: if it would fit ten other characters, replace it with the specific thing or cut it. Adjective lists, summaries of character growth and "but actually kind" explanations are filler.';
+const BUILD_ALIVE_RULE = 'ALIVE, NOT JUST CORRECT: before writing, find in the sheet (a) what the character wants and what they do instead of admitting it, (b) 4-6 ordinary situations where they react differently from a stock version of their type, (c) what in {{user}} gets under their skin and what {{user}} has to earn. Put these on the page as "when X → does Y (not Z)" cues with a visible gesture or a short line. SWAP TEST every sentence: if it would fit ten other characters, replace it with the specific thing or cut it. Adjective lists, summaries of character growth and "but actually kind" explanations are filler. THE OTHER SIDE rarely shows unless the card says exactly how: for the 1-2 sides that surprise people, write what brings it out, how strong it gets, what it looks or sounds like (one short line), and when it does NOT show. INITIATIVE: 2-3 things {{char}} starts without being asked. FAULTS as method: say what they want out of it and how they do it (dodging, needling, half-truths, using a favor), because models replace scheming and selfishness with plain shouting. VARIETY: give each main trait two or three different ways to show, and say a tic or catchphrase is occasional; one repeated gesture gets old in ten replies. VOICE: a few real sample lines teach it better than a long list of speech features, so keep speech rules short and let the lines carry it.';
 
 const BUILD_KNOWN_RULE = 'KNOWN BASICS: lines marked [KNOWN] are basics the model already knows. Fold them all into ONE short line (e.g. "Canon: <work>, <role>; basic setting as in canon.") instead of spelling them out. Spend the saved tokens on what models get wrong: voice and speech details, address forms, triggers and behavior, and the corrections in 흔한 오해.';
 
@@ -238,6 +238,9 @@ function loreKeyConflicts(newLore, entries) {
     return arr(newLore).map(nl => arr(nl.keys).filter(k => have.has(String(k).trim().toLowerCase())).map(k => `${k} (${have.get(String(k).trim().toLowerCase())})`));
 }
 
+/** The Description was written from more than the sheet; the reviewer must see the same (v4.18.0). */
+const REVIEW_BASIS_RULE = 'BASIS: besides the fact sheet, the creator\'s characterization, cautions, chosen reading, extra request and intimacy profile (when given) are valid grounds, and they outrank the sheet. A gesture, a sample line or a "when X → does Y" cue that only SHOWS a fact from these is not [근거 없음]: keep it. [근거 없음] is for new events, relationships, history, habits or preferences.';
+
 const BUILD_REVIEW_KINDS = ['근거 없음', '팬덤 밈', '과장', '한 면으로 몰기', '누구나 맞는 말', '긴장 없음', '아는 정보 장황', '{{user}} 결정'];
 
 function buildReviewSystem() {
@@ -245,6 +248,7 @@ function buildReviewSystem() {
         'You review a SillyTavern character Description that was written from a FACT SHEET, and fix it. You protect the data from contamination and the character from becoming bland.',
         `Find problems of these kinds (use the Korean label): ${BUILD_REVIEW_KINDS.map(x => `[${x}]`).join(' ')}.`,
         '[근거 없음] a claim that is in no ticked fact-sheet line. [팬덤 밈] a fan meme or fanon presented as canon (fan lines the creator ticked are fine only when presented as fan interpretation). [과장] a trait pushed beyond canon proportion, caricature, running gag. [한 면으로 몰기] one trait covering every scene with no tempering or contradicting side. [누구나 맞는 말] a line that would fit ten other characters (adjective lists, "cares in their own way"): replace it with the specific reaction, habit or line the sheet gives. [긴장 없음] nothing the character wants, hides or resists toward {{user}}, or everything is already warm and settled: add the friction the sheet supports. [아는 정보 장황] [KNOWN] basics spelled out at length instead of one line. [{{user}} 결정] text that decides {{user}}\'s feelings, words or actions.',
+        REVIEW_BASIS_RULE,
         'Quote the exact problem text from the Description. Then write the corrected full Description: change only what the problems need, keep the format, length, language and everything good.',
         'If there is nothing to fix, leave <issues> and <fixed> empty.',
         'Output format (no markdown fences, Korean in the notes):',

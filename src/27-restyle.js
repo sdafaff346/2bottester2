@@ -18,6 +18,15 @@ const RESTYLE_LEVELS = {
 };
 
 let restyleResults = {};
+let restyleAvatar = ''; // the character the results belong to
+
+/** v4.18.0: results of another character must not stay on screen: 적용 would write them into the open card. */
+function syncRestyle(char) {
+    if (!restyleAvatar || restyleAvatar === char?.avatar) return;
+    restyleResults = {};
+    restyleAvatar = '';
+    renderRestyleResults();
+}
 
 // v4.9.0: the shape of a card field, measured locally (no AI, 0 tokens).
 const SHAPE_BULLET_RE = /^(?:[-*•·◦▪]|\d{1,2}[.)])\s/;
@@ -164,9 +173,9 @@ async function restyleText({ key, label, text, level, src, charData, context, ma
         fs?.skeleton ? `[LAYOUT SKELETON of this field in the reference bot — copy the layout only. Fill every [placeholder] with THIS character's own facts; if the card has no fact for one, leave that part out. Never output a placeholder.]\n${truncate(fs.skeleton, 1200)}` : '',
         ref ? `[SHAPE, measured by counting]\nReference bot: ${shapeText(ref, true)}\nThis field now: ${shapeText(measureShape(text, key, inTok), true)}\nMove this field's shape toward the reference (list vs prose share, headings, markers, dialogue share, sentence length${key === 'first_mes' ? ', how it ends' : ''}) wherever that keeps vivid prose vivid. The LENGTH still follows "How much to change", not the reference length.` : '',
         src.samples && !fs?.skeleton ? `[What those rules look like in the reference bot — FORMAT examples only, never copy their content]\n${truncate(src.samples, 1500)}` : '',
-        FUN_PRINCIPLES,
         `How much to change: ${L.rule}`,
         fieldRule,
+        key === 'description' ? BUILD_ALIVE_RULE : '',
         'HARD RULES:',
         '- This character stays THIS character: keep every canon fact, name, relationship, first-person pronoun, dialect, catchphrase, speech level and way of addressing others exactly as in the original. Borrow only FORMAT and TECHNIQUE from the style — never the reference character\'s personality, lines, habits or setting.',
         '- Do not invent new canon facts. You may add HOW-TO-SHOW cues, beats, triggers and hooks built from facts in the card or in [Facts about this character].',
@@ -209,19 +218,25 @@ function renderRestyleResults() {
         return `<section class="bt-card">
             <div class="bt-diet-head"><h4>${ico('wand-magic-sparkles')} ${escapeHtml(r.label)}</h4><span class="bt-diet-tok">${r.before.toLocaleString()} → <b>${r.after.toLocaleString()}</b> 토큰 <span class="bt-delta ${d <= 0 ? 'up' : 'down'}">${d > 0 ? '+' : ''}${d}</span></span></div>
             ${r.map?.length ? `<div class="bt-restyle-changes"><span>재미 장치를 이 캐릭터로 옮긴 것</span>${renderList(r.map)}</div>` : ''}
+            ${k === 'description' ? trialHtml(r.trial) : ''}
             ${r.changes?.length ? `<div class="bt-restyle-changes"><span>바뀐 점</span>${renderList(r.changes)}</div>` : ''}
             <details class="bt-disclosure bt-disclosure-sm"><summary><span>원래 내용 보기</span>${ico('chevron-down')}</summary><pre class="bt-paste">${escapeHtml(r.original)}</pre></details>
             <pre class="bt-paste bt-diet-out">${escapeHtml(r.rewritten)}</pre>
             <div class="bt-actions bt-actions-end">
+                ${k === 'description' ? `<button type="button" class="bt-btn bt-btn-sm bt-restyle-trial">${ico('masks-theater')}<span>장면 시험</span></button>` : ''}
                 <button type="button" class="bt-btn bt-btn-sm bt-restyle-copy" data-key="${k}">${ico('copy')}<span>복사</span></button>
                 <button type="button" class="bt-btn bt-btn-sm bt-btn-primary bt-restyle-apply" data-key="${k}">${ico('file-import')}<span>적용</span></button>
             </div>
         </section>`;
     }).join('') + '<p class="bt-note">적용한 뒤 <b>A/B 비교</b>로 실제 롤플이 더 재밌어졌는지 확인해 보세요.</p>';
+    el.querySelector('.bt-restyle-trial')?.addEventListener('click', () => runTrial('restyle'));
+    el.querySelector('[data-act="replay"]')?.addEventListener('click', () => runTrial('restyle', { replay: true }));
+    el.querySelector('[data-act="trialback"]')?.addEventListener('click', () => { const r = restyleResults.description; [r.rewritten, r.trial.other] = [r.trial.other, r.rewritten]; [r.after, r.trial.otherTok] = [r.trial.otherTok, r.after]; r.trial.useFixed = !r.trial.useFixed; renderRestyleResults(); });
     el.querySelectorAll('.bt-restyle-copy').forEach(b => b.addEventListener('click', () => copyText(restyleResults[b.dataset.key]?.rewritten || '')));
     el.querySelectorAll('.bt-restyle-apply').forEach(b => b.addEventListener('click', async () => {
         const r = restyleResults[b.dataset.key];
         if (!r) return;
+        if (getCurrentCharacter()?.avatar !== restyleAvatar) { toastr.warning('다른 캐릭터의 결과라서 넣지 않았어요'); return; }
         const ok = await applyReplace({ kind: 'field', field: b.dataset.key, label: r.label }, r.rewritten, { tag: '스타일 수정' });
         if (ok) { b.classList.add('disabled'); b.querySelector('span').textContent = '적용됨'; runDoctorLocal(true); refreshDietList(); }
     }));
@@ -239,24 +254,33 @@ async function runRestyle() {
     const charData = await loadCharData(char);
     const all = RESTYLE_FIELDS.map(([k, label]) => ({ k, label, text: rawCardValue(char, k) }));
     const material = characterMaterial(charData);
+    if (running) return; // a second tap got here first while this one was preparing
     running = true;
     stopRequested = false;
     updateRunState();
     restyleResults = {};
+    restyleAvatar = char.avatar;
     try {
         const picked = all.filter(f => keys.includes(f.k));
         for (const [i, f] of picked.entries()) {
-            if (stopRequested) break;
+            if (stopRequested || restyleAvatar !== char.avatar) break;
             if (!f.text.trim()) { restyleResults[f.k] = { label: f.label, error: '비어 있는 칸이에요' }; renderRestyleResults(); continue; }
             const context = all.filter(x => x.k !== f.k && x.text.trim()).map(x => `### ${x.label}\n${truncate(x.text, 1500)}`).join('\n\n');
             try {
                 const r = await withTimer(`🪄 (${i + 1}/${picked.length}) ${f.label} 기준 스타일로 고치는 중…`, restyleText({ key: f.k, label: f.label, text: f.text, level, src, charData, context, material }));
+                if (restyleAvatar !== char.avatar) break;
                 restyleResults[f.k] = { ...r, label: f.label, original: f.text };
             } catch (e) {
+                if (restyleAvatar !== char.avatar) break;
+                if (e.message === '중단됨') break;
                 restyleResults[f.k] = { label: f.label, error: e.message };
             }
             renderRestyleResults();
         }
+        if (restyleAvatar !== char.avatar) { setStatus('캐릭터가 바뀌어서 고치기 결과를 버렸어요'); return; }
+        const done = Object.values(restyleResults).filter(r => !r.error).length;
+        if (stopRequested) { setStatus(`⏹ 기준 스타일로 고치기를 중단했어요${done ? ` (${done}칸은 끝났어요)` : ''}`); return; }
+        if (!done) { setStatus('❌ 기준 스타일로 고치기 실패 — 아래 이유를 확인해 주세요'); scrollPanelTo($id('restyle_results')); return; }
         setStatus('✅ 기준 스타일로 고치기 완료 — 확인 후 적용하세요');
         toastr.success('기준 스타일로 고친 결과가 나왔어요. 확인 후 적용하세요.');
         setMinimized(false);

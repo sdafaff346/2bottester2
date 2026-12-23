@@ -2574,3 +2574,9 @@
 #bt_panel .bt-lang-notes { margin-top: 12px; }
 #bt_panel .bt-lang-note { margin: 8px 0 0; }
 #bt_panel .bt-lang-notes li { overflow-wrap: anywhere; }
+
+/* v4.18.0: 장면 시험 */
+#bt_panel .bt-trial { min-width: 0; }
+#bt_panel .bt-trial-reply { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--bt-surface); border: 1px solid var(--bt-line); min-width: 0; }
+#bt_panel .bt-trial-reply small { color: var(--bt-muted); font-size: 12px; }
+#bt_panel .bt-trial-reply p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.6; }

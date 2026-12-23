@@ -5,7 +5,7 @@ const { load } = require('./harness');
 
 const NAMES = ['stripReasoning', 'parseJsonLoose', 'parseJsonArrayLoose', 'truncate', 'hashText', 'BUILD_TEMPLATES', 'BUILD_MUST', 'buildRefKind', 'myTemplates', 'pickedMust', 'buildNsfwOn',
     'buildNsfwProfiles', 'buildVoiceProfiles', 'hasNsfwPaste', 'buildNsfwRule', 'buildFactsKey', 'buildChecks', 'factSheetSystem',
-    'FACT_SRC', 'FACT_SECTIONS', 'parseFactRows', 'factsForWriter', 'BUILD_DEPTH_RULE', 'BUILD_KNOWN_RULE', 'loreKeyConflicts', 'BUILD_REVIEW_KINDS', 'buildReviewSystem'];
+    'FACT_SRC', 'FACT_SECTIONS', 'parseFactRows', 'factsForWriter', 'BUILD_DEPTH_RULE', 'BUILD_KNOWN_RULE', 'loreKeyConflicts', 'BUILD_REVIEW_KINDS', 'REVIEW_BASIS_RULE?', 'buildReviewSystem'];
 const STUBS = `const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);
 const getSettings = () => globalThis.__btBuild.settings;
 const NSFW_LEVELS = { soft: { rule: 'SOFT-RULE' }, medium: { rule: 'MEDIUM-RULE' }, explicit: { rule: 'EXPLICIT-RULE' } };

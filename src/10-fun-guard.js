@@ -21,6 +21,9 @@ const FUN_PRINCIPLES = [
     '10. Only-this-character reactions: in an ORDINARY situation the character does something a stock version of the type would not. SWAP TEST: a line that would fit ten other characters ("cares in his own way", "cold but warm inside") is filler; replace it with the specific thing this one does, when, and what it looks like.',
     '11. Live tension: something the character wants, what stands in its way, and what they do instead of admitting it. It must be playable in small daily scenes, not only in big drama.',
     '12. Friction that lasts: left alone, models drift into agreeable, quickly warm, everything settled within one reply. Say what stays unresolved, what {{user}} has to earn, and how the character pushes back, dodges or changes the subject.',
+    // v4.18.0
+    '13. Variety: the same trait shows in different ways. A tic, catchphrase or gesture used in every reply stops being charming; vary it or hold it back.',
+    '14. Initiative: the character starts things (asks, interrupts, leaves, brings something up) instead of only answering {{user}}.',
     'Rules for advice: prefer adding "how to show it" cues over wiki facts; never suggest deleting or flattening the items above; never turn vivid prose into dry lists; a change that is more canon-accurate but less playable is a bad change.',
 ].join('\n');
 

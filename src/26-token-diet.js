@@ -483,6 +483,7 @@ async function applyReplace(item, newText, { tag = '요약', note = '', noun = '
         if (res !== c.POPUP_RESULT.AFFIRMATIVE && res !== true && res !== 1) return false;
         text = wrap.querySelector('textarea').value;
         verify = !!wrap.querySelector('.bt-apply-vcheck')?.checked;
+        if (getCurrentCharacter()?.avatar !== char.avatar) { toastr.warning('그사이 캐릭터가 바뀌어서 적용하지 않았어요'); return false; }
     }
     try {
         if (item.kind === 'lore') {

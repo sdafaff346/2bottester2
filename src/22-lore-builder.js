@@ -12,7 +12,7 @@ const LORE_SRC_LABEL = { sheet: '자료', desc: 'Description', ai: 'AI 지식' }
 const LORE_MAX = 15;
 const LORE_MAX_CONSTANT = 3;
 const LORE_KEYS_PER_LANG = 12;
-const LORE_SCRIPT = { ko: /[가-힣]/, ja: /[぀-ヿ㐀-鿿]/, zh: /[㐀-鿿]/, en: /[A-Za-z]/ };
+const LORE_SCRIPT = { ko: /[가-힣]/, ja: /[぀-ヿ㐀-鿿]/, zh: /^(?![\s\S]*[぀-ヿ])[\s\S]*[㐀-鿿]/, en: /[A-Za-z]/ };
 // words that come up in almost any chat: as plain keywords they would fire all the time
 const LORE_COMMON = new Set('학교 친구 가족 엄마 아빠 형 누나 오빠 언니 동생 선생님 집 방 사람 오늘 내일 어제 지금 밥 물 말 손 눈 너 나 우리 그 저 이 그녀 그는 여자 남자 사랑 마음 생각 시간 school friend family home house room people today love time you me him her she he the and food water hand eyes 学校 友達 家族 先生 今日 私 君 僕 俺 人 家 朋友 老师 今天 我 你 他 她'.split(' '));
 
@@ -118,6 +118,7 @@ function parseLoreDraft(raw, langs, names = {}) {
 /** What the creator should look at in an entry as it stands now. */
 function loreEntryNotes(e, langs, names = {}, conflicts = []) {
     const out = [];
+    if (e.applied && e.stale) out.push('로어북에 넣은 뒤에 고쳤어요. 로어북에는 고치기 전 내용이 들어 있어요. 적용 기록에서 되돌리면 다시 넣을 수 있어요');
     const { dropped } = testLoreKeys(e.keys, { fire: e.fire, nofire: e.nofire, ...names });
     for (const d of dropped) out.push(`<code>${escapeHtml(d.key)}</code> ${escapeHtml(d.why)}`);
     if (!e.keys.length && !e.constant) out.push('키워드가 없어서 켜질 수 없어요');
@@ -215,7 +216,10 @@ function markLoreApplied(cd) {
     if (!loreView) return;
     const live = new Set(arr(cd?.applyLog).filter(x => !x.undone).map(x => x.id));
     const undone = new Set(arr(cd?.applyLog).filter(x => x.undone).map(x => x.id));
-    for (const e of loreView.set.entries) e.applied = !!e.logId && (live.has(e.logId) || (e.applied && !undone.has(e.logId)));
+    for (const e of loreView.set.entries) {
+        e.applied = !!e.logId && (live.has(e.logId) || (e.applied && !undone.has(e.logId)));
+        if (!e.applied) delete e.stale;
+    }
 }
 
 function syncLoreApplied(cd) {
@@ -238,7 +242,7 @@ async function findLoreConflicts(char) {
 function loreItemNotesHtml(e, i) {
     const notes = loreEntryNotes(e, loreView.set.langs, loreNames(), arr(loreView.conflicts?.[i]));
     return notes.length ? `<div class="bt-build-flag warn"><b>${ico('triangle-exclamation')} 확인할 것</b><ul class="bt-list">${notes.map(n => `<li>${n}</li>`).join('')}</ul></div>`
-        : `<p class="bt-note bt-blore-ok">${ico('circle-check')} 키워드 시험 통과</p>`;
+        : `<p class="bt-note bt-blore-ok">${ico('circle-check')} ${e.constant && !e.keys.length ? '상시라서 키워드 없이도 켜져요' : '키워드 시험 통과'}</p>`;
 }
 
 function renderLoreSet() {
@@ -310,6 +314,7 @@ function bindLoreMaker() {
         const x = entryOf(ev.target);
         if (!x.e) return;
         const act = ev.target.dataset.act;
+        if (x.e.applied && !x.e.stale && ['name', 'content', 'keys'].includes(act)) { x.e.stale = true; refresh(x); }
         if (act === 'name') x.e.name = ev.target.value;
         else if (act === 'content') { x.e.content = ev.target.value; delete x.e.check; }
         else if (act === 'keys') { x.e.keys = splitLoreKeys(ev.target.value); refresh(x); }
@@ -320,7 +325,7 @@ function bindLoreMaker() {
         const x = entryOf(ev.target);
         if (!x.e) return;
         if (ev.target.dataset.act === 'on') { x.e.on = ev.target.checked; x.box.classList.toggle('off', !x.e.on); }
-        else if (ev.target.dataset.act === 'type') { x.e.constant = ev.target.value === 'constant'; x.e.demoted = false; refresh(x); }
+        else if (ev.target.dataset.act === 'type') { x.e.constant = ev.target.value === 'constant'; x.e.demoted = false; if (x.e.applied) x.e.stale = true; refresh(x); }
         else if (ev.target.dataset.act !== 'content') return;
         renderLoreCounts();
         saveLoreSoon();
@@ -330,7 +335,7 @@ function bindLoreMaker() {
         const x = b ? entryOf(b) : {};
         if (!x.e) return;
         if (b.dataset.act === 'del') { loreView.set.entries.splice(x.i, 1); arr(loreView.conflicts).length && loreView.conflicts.splice(x.i, 1); }
-        else if (b.dataset.act === 'fix') { x.e.content = x.e.check.fixed; delete x.e.check; }
+        else if (b.dataset.act === 'fix') { x.e.content = x.e.check.fixed; delete x.e.check; if (x.e.applied) x.e.stale = true; }
         renderLoreSet();
         saveLoreSoon();
     });
@@ -343,7 +348,7 @@ function loreSystem({ langs, textLang, useAi, char, cd }) {
         `You write a SillyTavern lorebook for a fan-made roleplay bot of ${char.name}. The Description already carries the core character; the lorebook adds what is only needed when it comes up.`,
         'HOW IT WORKS: an entry\'s <content> is put into the prompt when one of its keywords appears in the recent chat (keyword entry), or always (constant entry). The AI never sees the entry name or its keywords, so each content must name its subject in the first words and make sense alone.',
         `WHAT TO WRITE: people and how {{char}} treats and addresses them, places, organizations, terms, abilities, past events, objects, situations with special behavior. As many as the material supports, at most ${LORE_MAX}. Never pad, never split one topic into several, never repeat what the Description or the existing lorebook already says.`,
-        'CONTENT: 2-5 dense sentences or short lines. Facts plus how they show in play: how {{char}} reacts, what they avoid saying, what it changes in the scene. Never decide {{user}}\'s feelings, words or actions. No sexual content. Keep faults and hostility at canon strength.',
+        'CONTENT: 2-5 dense sentences or short lines. Facts plus how they show in play: how {{char}} reacts, what they avoid saying, what it changes in the scene. Where behavior depends on the moment, write it as "when X → does Y; but not when Z" and keep the rule and its exception in the same entry. A PERSON entry says how {{char}} addresses them, what {{char}} wants from or hides from them, and one concrete way it shows. Hostile or scheming people: give their aim and method, not just "cruel". A PLACE or OBJECT entry gives something to do or notice there, not an encyclopedia line. Never decide {{user}}\'s feelings, words or actions. No sexual content. Keep faults and hostility at canon strength.',
         `TYPE — decide for each entry: "constant" only when the AI would play almost ANY scene wrong without it (a world rule, a permanent condition, the current era) and the Description does not say it; at most ${LORE_MAX_CONSTANT}, often zero. Everything else is "keyword". Irrelevant text in every reply makes replies worse. <why>: one short Korean line for the choice.`,
         `KEYWORDS — languages: ${langs.map(l => LORE_LANG_EN[l]).join(', ')}. For each of these languages give what people really type in chat: official name, common short name, nickname, how {{char}} calls them, usual spelling variants. At most ${LORE_KEYS_PER_LANG} per language, one per line. Give keywords for constant entries too. Never use ${char.name}'s own name, {{user}}, {{char}}, single characters or everyday words that come up in any chat.`,
         'Use a REGEX only when a plain word would also fire inside other words or in another meaning; otherwise a plain word. Format /pattern/ or /pattern/i, escape every slash inside as \\/. Korean attaches particles, so block wrong continuations with lookaround, e.g. /그림(?!자)/ (picture, not shadow) or /(?<![가-힣])샘(?=[^가-힣]|$|이|은|을|아)/. \\b works for Latin letters only, e.g. /\\b(Sam|Sammy)\\b/i. Do not use ^ or $ as anchors, nested repeats, or the g flag.',
@@ -352,7 +357,7 @@ function loreSystem({ langs, textLang, useAi, char, cd }) {
             : 'SOURCES: ONLY the given material. Add nothing from your own memory.',
         '<src>: "sheet" (fact sheet or reference), "desc" (the Description), or "ai". Lines the creator rejected are wrong or unwanted: never use them. Fan interpretation only where the sheet has it, and say so in the content.',
         'If a story timepoint is given, nothing after it has happened.',
-        caehGuide(cd), botTypeGuide(cd), NO_SHIP_RULE, macroNameRule(),
+        caehGuide(cd), chosenDirectionBlock(cd), botTypeGuide(cd), NO_SHIP_RULE, macroNameRule(),
         `LANGUAGE: <content> in ${textLang}. <name>, <why> and <ask> in Korean.`,
         'Output format (no markdown fences, no JSON):',
         useAi ? '<familiar>high | medium | low — how well you really know this character</familiar>\n<version>the work and version you followed (Korean, one line)</version>' : '',
@@ -370,12 +375,13 @@ async function runLoreMaker() {
     if (!src.length) { toastr.warning('무엇으로 만들지 하나 이상 골라 주세요'); return; }
     if (factSaveTimer) await saveFactsNow();
     await saveSourceFromUI(false);
+    await saveDirection();
     await flushLoreSave();
     const s = getSettings();
     const cd = await loadCharData(char);
     const facts = src.includes('sheet') && cd.buildFacts?.v === FACTS_VERSION ? arr(cd.buildFacts.rows) : [];
     const sheet = factsForWriter(facts);
-    const refText = src.includes('sheet') && !sheet.trim() ? String(cd.refText || '').trim() : '';
+    const refText = src.includes('sheet') ? String(cd.refText || '').trim() : '';
     const made = buildResult?.avatar === char.avatar ? (buildResult.view === 'fixed' && buildResult.review?.fixed) || buildResult.text : '';
     const desc = src.includes('desc') ? String(made || cardFieldsNow(char)?.description || '').trim() : '';
     const useAi = src.includes('ai');
@@ -385,6 +391,7 @@ async function runLoreMaker() {
         const r = await c.callGenericPopup('지금 로어북 초안이 새 초안으로 바뀌어요. 이미 로어북에 넣은 항목은 그대로 남아요. 계속할까요?', c.POPUP_TYPE.CONFIRM);
         if (r !== c.POPUP_RESULT.AFFIRMATIVE && r !== true && r !== 1) return;
     }
+    if (running) return; // a second tap got here first while this one was preparing
     running = true;
     stopRequested = false;
     updateRunState();
@@ -393,7 +400,7 @@ async function runLoreMaker() {
     try {
         const world = await resolveCharWorld(char).catch(() => '');
         const have = world ? Object.values((await loadWorld(world).catch(() => null))?.entries || {}).map(e => e.comment || arr(e.key).slice(0, 3).join(', ')).filter(Boolean) : [];
-        const lang = s.loreTextLang === 'ref' ? (/[가-힣]/.test(desc || cardFieldsNow(char)?.description || '가') ? 'ko' : 'en') : s.loreTextLang;
+        const lang = s.loreTextLang === 'ref' ? textLanguage(desc || cardFieldsNow(char)?.description || '가') : LORE_LANGS[s.loreTextLang];
         const prompt = [
             `[Character: ${char.name}]`,
             cd.workTitle ? `[Work and version, named by the creator]\n${cd.workTitle}` : '',
@@ -401,12 +408,12 @@ async function runLoreMaker() {
             cd.authorNote ? `[Creator's note — overrides canon]\n${truncate(cd.authorNote, 3000)}` : '',
             sheet.trim() ? `[Fact sheet — checked by the creator]\n${sheet}` : '',
             facts.some(r => !r.on) ? `[Lines the creator rejected — never use]\n${facts.filter(r => !r.on).map(r => `- ${r.text}`).join('\n')}` : '',
-            refText ? `[Reference material]\n${truncate(refText, Number(s.refMaxChars) || 15000)}` : '',
+            refText ? `${sheet.trim() ? '[Reference material — use it for the people, places, terms and events the fact sheet leaves out. The sheet wins when they differ. Wikis mix in fan jokes and memes: leave those out]' : '[Reference material]'}\n${truncate(refText, Number(s.refMaxChars) || 15000)}` : '',
             desc ? `[Description of this bot — do not repeat what it already says in full]\n${truncate(desc, 9000)}` : '',
             have.length ? `[Topics already in the linked lorebook — skip them]\n${truncate(have.map(x => `- ${x}`).join('\n'), 3000)}` : '',
             'Now write the lorebook.',
         ].filter(Boolean).join('\n\n');
-        const raw = await requestTagged({ system: loreSystem({ langs, textLang: lang === 'en' ? 'English (proper nouns: Korean spelling in parentheses at the first mention)' : 'Korean', useAi, char, cd }), prompt, maxTokens: 12000, lastTag: 'lore', label: '📚 봇 만들기 · 로어북 만드는 중…' });
+        const raw = await requestTagged({ system: loreSystem({ langs, textLang: { 영어: 'English (proper nouns: Korean spelling in parentheses at the first mention)', 일본어: 'Japanese', 중국어: 'Chinese' }[lang] || 'Korean', useAi, char, cd }), prompt, maxTokens: 12000, lastTag: 'lore', label: '📚 봇 만들기 · 로어북 만드는 중…' });
         if (stopRequested) throw new Error('중단됨');
         setBuildStep(1);
         const entries = parseLoreDraft(raw, langs, loreNames());

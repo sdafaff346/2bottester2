@@ -307,6 +307,7 @@ async function refreshPanelForChar() {
     if (data.history?.length) renderResult(data.history[0], ...comparablePrev(data.history, data.history[0]));
     else $id('result').innerHTML = resultEmptyHtml();
     setStatus(char ? '' : '캐릭터와 1:1 채팅을 열면 사용할 수 있어요.');
+    syncRestyle(char);
     fillBuildUI();
     renderCriteriaCard(data);
     renderActiveStrip();

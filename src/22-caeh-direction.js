@@ -40,16 +40,18 @@ let dirView = null; // { avatar, dir: { list, pick, time } }
 async function fillDirection(char) {
     if (dirView?.avatar !== char?.avatar) {
         const cd = char ? await loadCharData(char) : null;
+        if (getCurrentCharacter()?.avatar !== char?.avatar) return;
         dirView = arr(cd?.caehDir?.list).length ? { avatar: char.avatar, dir: cd.caehDir } : null;
     }
     renderDirection();
 }
 
 async function saveDirection() {
-    const char = getCurrentCharacter();
-    if (!char || dirView?.avatar !== char.avatar) return;
+    const v = dirView; // the one being saved, even if another character opens while this waits
+    if (!v) return;
+    const char = { avatar: v.avatar };
     const cd = await loadCharData(char);
-    cd.caehDir = dirView.dir;
+    cd.caehDir = v.dir;
     await saveCharData(char, cd, { hand: ['caehDir'] });
 }
 
@@ -59,10 +61,13 @@ function renderDirection() {
     const d = dirView?.avatar === getCurrentCharacter()?.avatar ? dirView?.dir : null;
     if (!d) { el.innerHTML = ''; return; }
     const none = !(d.pick >= 0);
+    const v = buildFactsView?.avatar === dirView.avatar ? buildFactsView : null;
+    const stale = !!(d.key && v && d.key !== hashText(factsForWriter(v.facts.rows)));
     el.innerHTML = `
       <section class="bt-card bt-dirs">
         <div class="bt-diet-head"><h4>${ico('masks-theater')} 캐해 방향</h4><span class="bt-diet-tok">${none ? '안 고름' : '<b>고름</b>'}</span></div>
         <p class="bt-note">같은 사실을 세 가지로 읽은 거예요. 마음에 드는 걸 고르면 Description 쓰기·고치기가 그 방향으로 가요. 글은 직접 고쳐도 되고, 안 골라도 돼요.</p>
+        ${stale ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} 이 방향을 만든 뒤 사실표가 바뀌었어요. 어긋난 내용이 없는지 보고, 있으면 고치거나 <b>다른 방향 3개</b>를 눌러 주세요.</p>` : ''}
         <div class="bt-stack" role="radiogroup" aria-label="캐해 방향">
           ${d.list.map((x, i) => `<article class="bt-dir${d.pick === i ? ' on' : ''}">
             <label class="bt-dir-pick"><input type="radio" name="bt_dir" value="${i}"${d.pick === i ? ' checked' : ''}><b>${escapeHtml(x.title)}</b></label>
@@ -87,6 +92,7 @@ async function runDirections() {
     const facts = factsForWriter(v.facts.rows);
     if (!facts.trim()) { toastr.warning('사실표에서 넣을 줄을 체크해 주세요'); return; }
     const old = dirView?.avatar === char.avatar ? arr(dirView.dir.list) : [];
+    if (running) return; // a second tap got here first while this one was preparing
     running = true;
     stopRequested = false;
     updateRunState();
@@ -98,8 +104,8 @@ async function runDirections() {
             'You help the creator of a fan-made roleplay bot find an interesting and TRUE reading of an existing character.',
             'Propose exactly 3 readings of the SAME facts. They must disagree about what matters most in this person: different want, different friction with {{user}}, different everyday scenes. Three wordings of one idea is a failure, and so is the first reading everybody would write.',
             'Every reading must rest on lines of the fact sheet: name them in <basis>. Do not add events, relationships, trauma or habits the sheet lacks. No fan memes unless the sheet has them.',
-            'core: what the character wants, and what they do instead of admitting it. tension: what about {{user}} gets under their skin, what {{user}} has to earn, what stays unresolved. scenes: 3 ORDINARY moments (a meal, a late reply, a small favor), each "when X → does Y, not the expected Z". balance: the side that contradicts this reading and keeps the person whole.',
-            'Specific and playable, no adjective lists, no summary of growth. Never decide {{user}}\'s feelings, words or actions. Keep faults at canon strength: do not make the character nicer.',
+            'core: what the character wants, and what they do instead of admitting it. tension: what about {{user}} gets under their skin, what {{user}} has to earn, what stays unresolved. scenes: 3 ORDINARY moments (a meal, a late reply, a small favor), each "when X → does Y, not the expected Z". balance: the side that contradicts this reading and keeps the person whole: what brings it out and how it looks when it does.',
+            'Specific and playable, no adjective lists, no summary of growth. Never decide {{user}}\'s feelings, words or actions. Keep faults at canon strength: do not make the character nicer. When a fault is scheming, selfish or evasive, show the method, not just anger.',
             BUILD_DEPTH_RULE, funStyleBlock(), caehGuide(cd), botTypeGuide(cd), macroNameRule(),
             'Write in natural, plain Korean. Output format (no markdown fences), three times:',
             '<dir>', '<title>short name of the reading</title>', '<core>1-2 sentences</core>', '<tension>1-2 sentences</tension>', '<scenes>', '- one line each', '</scenes>', '<balance>1 sentence</balance>', '<basis>', '- the fact lines it rests on', '</basis>', '</dir>',
@@ -111,7 +117,7 @@ async function runDirections() {
         const list = parseDirections(raw);
         if (!list.length) throw new Error('캐해 방향 결과가 비어 있어요');
         if (getCurrentCharacter()?.avatar !== char.avatar) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
-        dirView = { avatar: char.avatar, dir: { list, pick: -1, time: Date.now() } };
+        dirView = { avatar: char.avatar, dir: { list, pick: -1, time: Date.now(), key: hashText(facts) } };
         await saveDirection();
         endBuildProgress();
         renderDirection();
