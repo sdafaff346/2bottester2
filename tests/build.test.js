@@ -5,7 +5,7 @@ const { load } = require('./harness');
 
 const NAMES = ['stripReasoning', 'parseJsonLoose', 'parseJsonArrayLoose', 'truncate', 'hashText', 'BUILD_TEMPLATES', 'BUILD_MUST', 'buildRefKind', 'myTemplates', 'pickedMust', 'buildNsfwOn',
     'buildNsfwProfiles', 'buildVoiceProfiles', 'hasNsfwPaste', 'buildNsfwRule', 'buildFactsKey', 'buildChecks', 'factSheetSystem',
-    'FACT_SRC', 'FACT_SECTIONS', 'parseFactRows', 'factsForWriter', 'BUILD_DEPTH_RULE', 'BUILD_KNOWN_RULE', 'parseBuildLore', 'loreKeyConflicts', 'BUILD_REVIEW_KINDS', 'buildReviewSystem'];
+    'FACT_SRC', 'FACT_SECTIONS', 'parseFactRows', 'factsForWriter', 'BUILD_DEPTH_RULE', 'BUILD_KNOWN_RULE', 'loreKeyConflicts', 'BUILD_REVIEW_KINDS', 'buildReviewSystem'];
 const STUBS = `const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);
 const getSettings = () => globalThis.__btBuild.settings;
 const NSFW_LEVELS = { soft: { rule: 'SOFT-RULE' }, medium: { rule: 'MEDIUM-RULE' }, explicit: { rule: 'EXPLICIT-RULE' } };
@@ -122,20 +122,23 @@ test('쓰기 재료: 체크한 줄만, 팬덤은 팬덤 해석이라고, 앎은 
     assert.match(f.BUILD_DEPTH_RULE, /contradict/);
 });
 
-test('로어북 항목: JSON 읽기(쉼표 키도), 빈 것 버림, 8개까지, 기존 키워드 겹침 찾기', async () => {
+test('기존 로어북과 겹치는 키워드 찾기', async () => {
     const f = await get();
-    const raw = '<lore>[{"name":"요센 고교","keys":["요센","陽泉"],"content":"농구 명문"},{"comment":"","keys":"히무로, 타츠야","content":"형 같은 친구"},{"name":"빈 것","keys":[],"content":"x"},{"name":"내용 없음","keys":["a"],"content":""}]</lore>';
-    const lore = f.parseBuildLore(raw);
-    assert.strictEqual(lore.length, 2);
-    assert.deepStrictEqual(lore[1].keys, ['히무로', '타츠야']);
-    assert.strictEqual(lore[1].name, '히무로', '이름이 없으면 첫 키워드');
-    assert.deepStrictEqual(f.parseBuildLore('<lore>깨진 글</lore>'), []);
-    assert.deepStrictEqual(f.parseBuildLore('태그 없음'), []);
-    const many = `<lore>${JSON.stringify(Array.from({ length: 12 }, (_, i) => ({ name: `n${i}`, keys: [`k${i}`], content: 'c' })))}</lore>`;
-    assert.strictEqual(f.parseBuildLore(many).length, 8);
-    const conf = f.loreKeyConflicts(lore, { 0: { uid: 0, comment: '학교', key: ['요센'] }, 1: { uid: 1, key: ['다른 것'] } });
-    assert.deepStrictEqual(conf, [['요센 (학교)'], []]);
+    const lore = [{ keys: ['요센', '陽泉'] }, { keys: ['히무로'] }];
+    assert.deepStrictEqual(f.loreKeyConflicts(lore, { 0: { uid: 0, comment: '학교', key: ['요센'] }, 1: { uid: 1, key: ['다른 것'] } }), [['요센 (학교)'], []]);
     assert.deepStrictEqual(f.loreKeyConflicts(lore, undefined), [[], []]);
+});
+
+test('v4.17.0: AI 지식 출처 — 자료가 없으면 아는 것만, 끄면 자료만', async () => {
+    const f = await get();
+    const rows = f.parseFactRows('## 정체\n- [AI] 농구부 센터\n- [AI][앎] 키가 큼');
+    assert.deepStrictEqual(rows.map(r => [r.src, r.known, r.on]), [['ai', false, true], ['ai', true, true]]);
+    assert.match(f.factsForWriter(rows), /recalled by the AI[^\n]*농구부 센터/);
+    assert.match(f.factSheetSystem('봇', { know: true, material: false }), /NO reference material/);
+    assert.match(f.factSheetSystem('봇', { know: true, material: false }), /<familiar>/);
+    const only = f.factSheetSystem('봇', { know: false, material: true });
+    assert.match(only, /Use ONLY the material/);
+    assert.ok(!only.includes('[AI]') && !only.includes('<familiar>'));
 });
 
 test('검수 프롬프트: 데이터 오염 종류를 모두 찾고 고친 판을 따로 냄', async () => {

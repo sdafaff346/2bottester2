@@ -61,7 +61,10 @@ const defaultSettings = Object.freeze({
     buildTemplates: [],      // [{ id, name, text }] formats the creator saved
     buildMust: null,         // required sections (null = all of BUILD_MUST)
     buildNsfw: false,        // put an NSFW section in the Description (only while nsfwOn)
-    buildLore: true,         // 봇 만들기 also writes lorebook entries (v4.15.0)
+    buildLore: true,         // the Description leaves minor characters, places and terms to the lorebook (v4.15.0, v4.17.0)
+    buildKnow: true,         // 봇 만들기 may use what the AI itself knows about the work (tagged AI 지식, v4.17.0)
+    loreKeyLangs: ['ko', 'en'], // languages of the trigger keywords (ko | en | ja | zh)
+    loreTextLang: 'ref',     // language of the entry text: ref = same as the Description | ko | en
     // readability
     textSize: 'md',          // sm | md | lg | xl
     // v3.3 safer applying

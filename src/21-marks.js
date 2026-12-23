@@ -8,6 +8,7 @@
 const MARK_KIND = {
     good: { label: '좋음', icon: 'thumbs-up', en: 'GOOD (in character — correct behavior)' },
     bad: { label: '캐붕', icon: 'triangle-exclamation', en: 'OUT OF CHARACTER (breaks the character)' },
+    dull: { label: '노잼', icon: 'face-meh', en: 'BORING (may be in character, but flat to play with)' }, // v4.17.0
 };
 
 /** Current chat's stored marks: { [mesid]: { kind, note, hash, time } } */
@@ -47,7 +48,7 @@ function marksPromptBlock(marks) {
  * may not soften it again. Good marks are handled by the prompts (the grader and the re-check).
  */
 function applyCreatorMarks(items, raw, marks) {
-    const bad = arr(marks).filter(m => m.kind === 'bad');
+    const bad = arr(marks).filter(m => m.kind === 'bad' || m.kind === 'dull');
     if (!bad.length || !raw) return raw;
     const on = new Set(items.map(x => String(x.id)));
     const mapped = {};
@@ -64,14 +65,18 @@ function applyCreatorMarks(items, raw, marks) {
     };
     for (const m of bad) {
         let ids = mapped[m.idx] || [];
-        if (!ids.length && on.has('u_inchar')) ids = ['u_inchar'];
+        if (m.kind === 'dull') { // a boring reply counts against the fun criteria only
+            const fun = items.filter(x => x.group === CRIT_FUN_GROUP);
+            ids = ids.filter(id => fun.some(x => String(x.id) === id));
+            if (!ids.length) ids = [...fun].sort((a, b) => b.weight - a.weight).slice(0, 1).map(x => String(x.id));
+        } else if (!ids.length && on.has('u_inchar')) ids = ['u_inchar'];
         for (const id of ids) {
             const c = find(id);
             c.creator_mark = [...new Set([...arr(c.creator_mark), m.idx])];
             if (c.verdict === 'pass' || c.verdict === 'na' || !CRIT_VERDICT[c.verdict]) {
                 c.verdict = 'partial';
                 if (c.evidence_msg === null || c.evidence_msg === undefined || c.evidence_msg === '') c.evidence_msg = m.idx;
-                if (!c.cause) c.cause = `제작자가 #${m.idx} 답장을 캐붕으로 표시했어요${m.note ? `: ${m.note}` : ''}`;
+                if (!c.cause) c.cause = `제작자가 #${m.idx} 답장을 ${MARK_KIND[m.kind].label}으로 표시했어요${m.note ? `: ${m.note}` : ''}`;
             }
             if (c.overturned && (c.verdict === 'partial' || c.verdict === 'fail')) { delete c.overturned; delete c.recheck_note; }
         }
@@ -133,7 +138,7 @@ function decorateMessages() {
         if (!btn) {
             btn = document.createElement('div');
             btn.className = 'mes_button bt-mark-btn fa-solid fa-flag';
-            btn.title = '봇 테스터: 좋음 / 캐붕 표시';
+            btn.title = '봇 테스터: 좋음 / 캐붕 / 노잼 표시';
             btn.setAttribute('role', 'button');
             btn.tabIndex = 0;
             extra.prepend(btn);
@@ -174,9 +179,10 @@ async function openMarkDialog(mesid) {
         <div class="bt-mark-choices" role="radiogroup">
           <label><input type="radio" name="bt_mark_kind" value="good"> <i class="fa-solid fa-thumbs-up" aria-hidden="true"></i> 좋음 <small>이 캐릭터답게 잘 함. 채점에서 감점 근거로 쓰지 않아요</small></label>
           <label><input type="radio" name="bt_mark_kind" value="bad"> <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> 캐붕 <small>캐릭터가 깨짐. 관련 기준을 통과로 주지 않아요</small></label>
+          <label><input type="radio" name="bt_mark_kind" value="dull"> <i class="fa-solid fa-face-meh" aria-hidden="true"></i> 노잼 <small>캐릭터는 맞는데 재미없음. 재미 기준을 통과로 주지 않아요</small></label>
           <label><input type="radio" name="bt_mark_kind" value=""> 표시 없음</label>
         </div>
-        <label class="bt-mark-note-label">메모 <small>(선택) 왜 좋은지·왜 캐붕인지 적으면 채점이 더 정확해져요</small>
+        <label class="bt-mark-note-label">메모 <small>(선택) 왜 좋은지·캐붕인지·노잼인지 적으면 채점이 더 정확해져요</small>
           <textarea class="bt-mark-note" rows="3" placeholder="예) 여기서 존댓말을 쓰면 안 됨 / 원작 그대로의 반응"></textarea></label>
         ${cur && !curOk ? '<p class="bt-mark-stale">이 답장이 표시한 뒤에 바뀌어서(수정·다른 스와이프) 예전 표시는 채점에 안 써요. 다시 고르면 지금 답장에 표시돼요.</p>' : ''}
         <p class="bt-mark-foot">표시는 이 브라우저에만 저장되고 카드·채팅 파일에는 들어가지 않아요. 평가할 때 채점 범위 안에 있는 표시만 써요.</p>`;
@@ -210,7 +216,7 @@ function renderMarksSummary() {
     const stale = list.filter(x => !x.ok).length;
     if (!marksCache.key) { el.innerHTML = '<span>1:1 채팅을 열면 여기에 표시 개수가 나와요.</span>'; $id('marks_clear').style.display = 'none'; return; }
     el.innerHTML = list.length
-        ? `<span class="good">${ico('thumbs-up')} 좋음 ${n('good')}</span><span class="bad">${ico('triangle-exclamation')} 캐붕 ${n('bad')}</span>${stale ? `<span class="stale">바뀐 답장 ${stale}</span>` : ''}`
+        ? `<span class="good">${ico('thumbs-up')} 좋음 ${n('good')}</span><span class="bad">${ico('triangle-exclamation')} 캐붕 ${n('bad')}</span><span class="dull">${ico('face-meh')} 노잼 ${n('dull')}</span>${stale ? `<span class="stale">바뀐 답장 ${stale}</span>` : ''}`
         : '<span>아직 표시가 없어요.</span>';
     $id('marks_clear').style.display = list.length ? '' : 'none';
 }
@@ -221,7 +227,7 @@ async function clearChatMarks() {
     const chatId = c.getCurrentChatId?.() ?? '';
     if (!char || !chatId) return;
     if (c.callGenericPopup) {
-        const r = await c.callGenericPopup('이 채팅의 좋음·캐붕 표시를 모두 지울까요?', c.POPUP_TYPE.CONFIRM);
+        const r = await c.callGenericPopup('이 채팅의 좋음·캐붕·노잼 표시를 모두 지울까요?', c.POPUP_TYPE.CONFIRM);
         if (r !== c.POPUP_RESULT.AFFIRMATIVE && r !== true && r !== 1) return;
     }
     const d = await loadCharData(char);
@@ -276,7 +282,7 @@ function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = fal
         useChat ? MSG_NUMBER_RULE : '',
         useChat ? '"evidence_msg": the number N of the [#N] chat message your evidence quotes (a number that appears in the log), or null when the evidence is from the card.' : '',
         subq ? 'SUB-QUESTIONS: for every criterion that lists sub-questions, answer each one in "answers": {"q": <number>, "a": "yes"|"no"|"na", "evidence_msg": <N of the bot message that shows it>}. A "yes" needs the number of a BOT message. For a "no" because something never appeared although it should have, use null. "na" = the chat never gave the bot a chance, or the question\'s condition never held. The verdict is computed from these answers (all yes = pass, all no = fail, mixed = partial), so answer each one on its own. Whenever an answer is "no", also give cause and fix.' : '',
-        marks.length ? 'CREATOR MARKS: the creator judged some replies themselves (see [Creator\'s own judgments]). They are ground truth and override your own reading. A reply marked GOOD is correct behavior: never use it as evidence for "fail" or "partial". For every reply marked OUT OF CHARACTER, list in "creator_marks" the criteria it breaks (at least one; use "u_inchar" only when nothing more specific fits) and grade those criteria "fail" or "partial", never "pass".' : '',
+        marks.length ? 'CREATOR MARKS: the creator judged some replies themselves (see [Creator\'s own judgments]). They are ground truth and override your own reading. A reply marked GOOD is correct behavior: never use it as evidence for "fail" or "partial". For every reply marked OUT OF CHARACTER, list in "creator_marks" the criteria it breaks (at least one; use "u_inchar" only when nothing more specific fits) and grade those criteria "fail" or "partial", never "pass". For every reply marked BORING, list in "creator_marks" the criteria of the group "재미·몰입" it fails, grade them "fail" or "partial", and say in "cause" what made it predictable; do not deduct character accuracy for it.' : '',
         'For every "fail" and "partial": "cause" = which part of the card causes it or what the card is missing (name the field), and a fix that removes that cause: "fix_where" (field) and "fix_paste" (ready-to-paste text that directly fixes it; follow PASTE TEXT LANGUAGE) and "fix_note" (one Korean line: what the fix does).',
         'Be decisive. No hedging words (might, could, consider, 것 같다, 고려해 보세요). State the problem and the fix as facts and instructions.',
         'Do not grade anything outside the sheet. Do not invent canon beyond the reference.',
@@ -291,7 +297,7 @@ function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = fal
         pasteLangRule(charData),
         NO_SHIP_RULE,
         'Human-readable strings in natural Korean. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object:',
-        `{"summary": "<2-3 Korean sentences: the verdict in plain words>", "criteria": [{"id": "", "verdict": "pass"|"partial"|"fail"|"na", "applies": "", "evidence": "", "evidence_msg": null,${subq ? ' "answers": [{"q": 1, "a": "yes", "evidence_msg": null}],' : ''}${canonRef ? ' "canon_basis": "reference"|"creator"|"none", "canon_quote": "",' : ''} "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_paste": "", "fix_note": ""}], "top_fixes": ["<id>"], "strengths": ["<what works, short>"], "missing_info": ["<important canon facts the card lacks>"]${useChat && timed ? ', "spoilers": [{"msg": <N>, "quote": "", "event": ""}]' : ''}${marks.some(x => x.kind === 'bad') ? ', "creator_marks": [{"msg": <N>, "criteria": ["<id>"]}]' : ''}}`,
+        `{"summary": "<2-3 Korean sentences: the verdict in plain words>", "criteria": [{"id": "", "verdict": "pass"|"partial"|"fail"|"na", "applies": "", "evidence": "", "evidence_msg": null,${subq ? ' "answers": [{"q": 1, "a": "yes", "evidence_msg": null}],' : ''}${canonRef ? ' "canon_basis": "reference"|"creator"|"none", "canon_quote": "",' : ''} "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_paste": "", "fix_note": ""}], "top_fixes": ["<id>"], "strengths": ["<what works, short>"], "missing_info": ["<important canon facts the card lacks>"]${useChat && timed ? ', "spoilers": [{"msg": <N>, "quote": "", "event": ""}]' : ''}${marks.some(x => x.kind !== 'good') ? ', "creator_marks": [{"msg": <N>, "criteria": ["<id>"]}]' : ''}}`,
     ].filter(Boolean).join('\n');
 }
 
@@ -527,7 +533,7 @@ function criteriaResultHtml(entry, prevEntry) {
     const r = entry.result;
     const chatAttr = escapeHtml(entry.chatId || '');
     const goto = (x) => (x.msg !== null && x.msg !== undefined && entry.mode === 'chat' ? `<button type="button" class="bt-linkbtn bt-gotomsg" data-mes="${Number(x.msg)}" data-chat="${chatAttr}" title="채팅에서 이 메시지로 이동">${ico('location-arrow')} #${Number(x.msg)} 메시지 보기</button>` : '');
-    const markNote = (x) => (arr(x.creator_mark).length ? `<p class="bt-note bt-markuse">${ico('flag')} 내가 캐붕으로 표시한 답장(${arr(x.creator_mark).map(n => `#${n}`).join(', ')}) 때문에 통과로 줄 수 없어요.</p>` : '');
+    const markNote = (x) => (arr(x.creator_mark).length ? `<p class="bt-note bt-markuse">${ico('flag')} 내가 캐붕·노잼으로 표시한 답장(${arr(x.creator_mark).map(n => `#${n}`).join(', ')}) 때문에 통과로 줄 수 없어요.</p>` : '');
     const rows = r.criteria || [];
     const byId = Object.fromEntries(rows.map(x => [x.id, x]));
     const ch = critChanges(prevEntry?.result, r);

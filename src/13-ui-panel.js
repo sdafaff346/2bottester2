@@ -271,7 +271,7 @@ ${legacyCardHtml()}
         <div class="bt-marks">
           <div class="bt-marks-head"><b>${ico('flag')} 내가 표시한 답장</b><button type="button" id="bt_marks_clear" class="bt-linkbtn" style="display:none">이 채팅 표시 지우기</button></div>
           <div id="bt_marks_summary" class="bt-marks-summary"></div>
-          <p class="bt-note">봇 답장의 ⋯ 메뉴 → 깃발 버튼으로 <b>좋음</b>·<b>캐붕</b>을 표시하면, 채점 AI가 그 판단을 정답으로 따라요. 캐붕 표시가 있는 기준은 통과가 안 되고, 감점 재검토로도 취소되지 않아요.</p>
+          <p class="bt-note">봇 답장의 ⋯ 메뉴 → 깃발 버튼으로 <b>좋음</b>·<b>캐붕</b>·<b>노잼</b>을 표시하면, 채점 AI가 그 판단을 정답으로 따라요. 캐붕 표시가 있는 기준은 통과가 안 되고, 감점 재검토로도 취소되지 않아요.</p>
         </div>
       </section>
       <h4 class="bt-more-label">더 보기</h4>

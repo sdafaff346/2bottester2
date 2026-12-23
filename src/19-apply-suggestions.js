@@ -107,7 +107,8 @@ async function flushCardSaves() {
     return ok;
 }
 
-async function addLoreEntry(worldName, { comment, keys, content }) {
+/** extra = other entry options to set (constant, matchWholeWords…); restore = a whole entry removed earlier. */
+async function addLoreEntry(worldName, { comment, keys, content, extra = null, restore = null }) {
     const c = ctx();
     const data = await loadWorld(worldName);
     if (!data || typeof data.entries !== 'object') throw new Error('로어북을 불러오지 못했어요');
@@ -127,6 +128,8 @@ async function addLoreEntry(worldName, { comment, keys, content }) {
     entry.content = content;
     entry.constant = false;
     entry.disable = false;
+    if (extra) Object.assign(entry, extra);
+    if (restore) Object.assign(entry, structuredClone(restore), { uid: entry.uid, displayIndex: entry.displayIndex });
     await saveWorld(worldName, data);
     try { c.reloadWorldInfoEditor?.(worldName, true); } catch { /* optional */ }
     return entry.uid;

@@ -371,7 +371,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
             lang: useChat && testLang ? testLang : undefined,
             scriptKey: useChat ? hashText(evalUserLines(evalLimit, range).join('\n')) : '',
             range: range || undefined,
-            marksUsed: marks.length ? { good: marks.filter(x => x.kind === 'good').length, bad: marks.filter(x => x.kind === 'bad').length } : undefined,
+            marksUsed: marks.length ? { good: marks.filter(x => x.kind === 'good').length, bad: marks.filter(x => x.kind === 'bad').length, dull: marks.filter(x => x.kind === 'dull').length } : undefined,
             sheet: result.sheet || (s.evalMode === 'classic' ? 'classic' : ''),
             cardHash: cardHashNow(char),
             result,

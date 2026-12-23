@@ -1,0 +1,64 @@
+// v4.17.0 재미: reference style block, replies the analysis reads, 노잼 marks, character readings.
+'use strict';
+const assert = require('assert');
+const { load } = require('./harness');
+
+const STUBS = `const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);
+const getSettings = () => globalThis.__btFun; const ctx = () => ({ chat: [] }); const CRIT_VERDICT = { pass: 1, partial: 1, fail: 1, na: 1 };`;
+const get = () => load(['truncate', 'hashText', 'pickTag', 'tagLines', 'funStyleBlock', 'MARK_KIND', 'resolveMark', 'funReplies', 'deviceLines', 'applyCreatorMarks', 'CRIT_FUN_GROUP', 'DIR_FIELDS', 'parseDirections', 'chosenDirectionBlock', 'familiarity'], STUBS);
+
+test('기준 스타일: 재미 장치는 늘, 실제 답장은 글 쓰는 작업에만, 예전 스타일도 그대로 동작', async () => {
+    const f = await get();
+    globalThis.__btFun = { funReference: '' };
+    assert.strictEqual(f.funStyleBlock({ samples: true }), '');
+    globalThis.__btFun = { funReference: '짧은 규칙' };
+    assert.match(f.funStyleBlock(), /짧은 규칙/);
+    globalThis.__btFun = { funReference: '짧은 규칙', funReferenceStyle: { devices: ['딴청 — 들키면 → 물건을 만짐'], replies: ['컵을 돌렸다.'] } };
+    assert.match(f.funStyleBlock(), /딴청/);
+    assert.ok(!f.funStyleBlock().includes('컵을 돌렸다'));
+    assert.match(f.funStyleBlock({ samples: true }), /컵을 돌렸다/);
+    assert.match(f.funStyleBlock({ samples: true }), /NEVER reuse/);
+});
+
+test('재미 분석이 읽는 답장: 좋음 먼저, 노잼은 반례로, 첫 메시지·유저·시스템 글은 뺌', async () => {
+    const f = await get();
+    const chat = [{ mes: '첫 메시지' }, { is_user: true, mes: '안녕' }, { mes: '좋은 답장' }, { is_system: true, mes: '안내' }];
+    for (let i = 0; i < 12; i++) chat.push({ is_user: true, mes: `말${i}` }, { mes: `답${i}` });
+    const mark = (i, kind) => ({ [i]: { kind, note: '메모', hash: f.hashText(chat[i].mes) } });
+    const r = f.funReplies(chat, { ...mark(2, 'good'), ...mark(5, 'dull') });
+    assert.strictEqual(r.length, 10);
+    assert.deepStrictEqual([r[0].idx, r[0].kind, r[0].user], [2, 'good', '안녕']);
+    assert.strictEqual(r[1].kind, 'dull');
+    assert.ok(!r.some(x => ['첫 메시지', '안내', '안녕'].includes(x.mes)));
+    assert.deepStrictEqual(f.funReplies([], {}), []);
+    assert.deepStrictEqual(f.funReplies([{ mes: '첫 메시지' }], {}), []);
+});
+
+test('노잼 표시: 재미 기준만 통과를 막고 캐릭터 정확도는 안 깎음', async () => {
+    const f = await get();
+    const items = [{ id: 'u_inchar', group: '행동·반응 패턴', weight: 3 }, { id: 'f1', group: f.CRIT_FUN_GROUP, weight: 1 }, { id: 'f2', group: f.CRIT_FUN_GROUP, weight: 2 }];
+    const raw = { criteria: items.map(x => ({ id: x.id, verdict: 'pass' })), creator_marks: [{ msg: 4, criteria: ['u_inchar'] }] };
+    const v = (r) => Object.fromEntries(r.criteria.map(c => [c.id, c.verdict]));
+    assert.deepStrictEqual(v(f.applyCreatorMarks(items, raw, [{ idx: 4, kind: 'dull' }])), { u_inchar: 'pass', f1: 'pass', f2: 'partial' });
+    assert.deepStrictEqual(v(f.applyCreatorMarks(items, raw, [{ idx: 4, kind: 'bad' }])), { u_inchar: 'partial', f1: 'pass', f2: 'pass' });
+    assert.deepStrictEqual(v(f.applyCreatorMarks([items[0]], { criteria: [{ id: 'u_inchar', verdict: 'pass' }] }, [{ idx: 4, kind: 'dull' }])), { u_inchar: 'pass' });
+});
+
+test('캐해 방향: 읽기, 고른 것만 지시로, 안 고르면 없음', async () => {
+    const f = await get();
+    const one = (t) => `<dir><title>${t}</title><core>핵심</core><tension>긴장</tension><scenes>\n- 밥 먹을 때\n- 답장이 늦을 때\n</scenes><balance>반대</balance><basis>\n- 사실\n</basis></dir>`;
+    const list = f.parseDirections(`${one('가')}${one('나')}${one('다')}${one('라')}<dir><title>잘림</title>`);
+    assert.deepStrictEqual(list.map(d => d.title), ['가', '나', '다']);
+    assert.strictEqual(list[0].scenes, '밥 먹을 때\n답장이 늦을 때');
+    assert.strictEqual(f.chosenDirectionBlock({}), '');
+    assert.strictEqual(f.chosenDirectionBlock({ caehDir: { list, pick: -1 } }), '');
+    const b = f.chosenDirectionBlock({ caehDir: { list, pick: 1 } });
+    assert.ok(b.includes('- 나') && b.includes('밥 먹을 때 / 답장이 늦을 때') && !b.includes('- 가'));
+    assert.strictEqual(f.familiarity('<familiar>Low — 잘 모름</familiar>'), 'low');
+    assert.strictEqual(f.familiarity(''), '');
+});
+
+test('재미 장치 한 줄로 정리', async () => {
+    const f = await get();
+    assert.deepStrictEqual(f.deviceLines([{ name: '딴청', trigger: '들키면', beat: '물건을\n만짐', effect: '웃김', transfer: '질문' }, { name: '' }, 'x', null]), ['딴청 — 들키면 → 물건을 만짐 → 웃김 | 옮기기: 질문']);
+});

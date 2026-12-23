@@ -411,7 +411,7 @@ function suggestionHtml(sg, i, copyCls, applyCls = '') {
 function renderResult(entry, prevEntry, cmpNote = '') {
     const r = entry.result || {};
     const judged = Array.isArray(r.criteria) ? r.criteria.filter(x => x.verdict !== 'na').length : 0;
-    const scopeBits = [entry.range ? `메시지 #${entry.range.from}~#${entry.range.to}만 평가` : '', entry.marksUsed ? `내 표시 반영: 좋음 ${entry.marksUsed.good} · 캐붕 ${entry.marksUsed.bad}` : ''].filter(Boolean).join(' · ');
+    const scopeBits = [entry.range ? `메시지 #${entry.range.from}~#${entry.range.to}만 평가` : '', entry.marksUsed ? `내 표시 반영: 좋음 ${entry.marksUsed.good} · 캐붕 ${entry.marksUsed.bad}${entry.marksUsed.dull ? ` · 노잼 ${entry.marksUsed.dull}` : ''}` : ''].filter(Boolean).join(' · ');
     const judgeNote = (Array.isArray(r.criteria) ? `<p class="bt-note bt-cmp-note">${ico('list-check')} 채점된 기준 ${judged}/${r.criteria.length}개${judged < r.criteria.length ? ' — 대화에서 확인할 기회가 없던 기준은 점수에서 빠져요' : ''}${prevEntry ? ` · ${new Date(prevEntry.time).toLocaleString()} 결과와 같은 조건으로 비교` : ''}</p>` : '')
         + (scopeBits ? `<p class="bt-note bt-cmp-note">${ico('crosshairs')} ${escapeHtml(scopeBits)}</p>` : '');
     const cmpHtml = cmpNote ? `<p class="bt-note bt-cmp-note bt-cmp-warn">${ico('scale-unbalanced')} ${escapeHtml(cmpNote)}</p>` : '';

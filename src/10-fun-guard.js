@@ -17,6 +17,10 @@ const FUN_PRINCIPLES = [
     '7. Subtext and gap: what the character hides and how the body betrays it (eyes off, wrapper crushed, answers shorter).',
     '8. Scene hooks: greetings that start in the middle of a small concrete problem with sensory detail and end on something {{user}} can react to.',
     '9. Scarcity: rare modes / reveals kept rare so they stay exciting.',
+    // v4.17.0: why a card can score well and still be dull (generic lines, no tension, everything resolved at once)
+    '10. Only-this-character reactions: in an ORDINARY situation the character does something a stock version of the type would not. SWAP TEST: a line that would fit ten other characters ("cares in his own way", "cold but warm inside") is filler; replace it with the specific thing this one does, when, and what it looks like.',
+    '11. Live tension: something the character wants, what stands in its way, and what they do instead of admitting it. It must be playable in small daily scenes, not only in big drama.',
+    '12. Friction that lasts: left alone, models drift into agreeable, quickly warm, everything settled within one reply. Say what stays unresolved, what {{user}} has to earn, and how the character pushes back, dodges or changes the subject.',
     'Rules for advice: prefer adding "how to show it" cues over wiki facts; never suggest deleting or flattening the items above; never turn vivid prose into dry lists; a change that is more canon-accurate but less playable is a bad change.',
 ].join('\n');
 
@@ -143,11 +147,29 @@ function pasteLangRule(cd, { keys = false, fixStyle = true } = {}) {
     ].filter(Boolean).join('\n');
 }
 
-/** Extra guidance: the creator's direction + change discipline + proven style + protected parts. */
-function funGuard(charData) {
+/**
+ * v4.17.0: the saved reference style as one prompt block — its rules, the devices that made it fun and, for
+ * writing jobs (samples: true), real replies. Examples carry a style better than a description of it alone.
+ */
+function funStyleBlock({ samples = false } = {}) {
     const s = getSettings();
+    if (!String(s.funReference || '').trim()) return '';
+    const st = s.funReferenceStyle || {};
+    const parts = [`CREATOR'S PROVEN FUN STYLE (their own bot that plays well — match this approach):\n${truncate(s.funReference, 2500)}`];
+    const dev = arr(st.devices).map(x => String(x).trim()).filter(Boolean);
+    if (dev.length) parts.push(`FUN DEVICES of that bot (what happens in play and why it is fun). TRANSLATE each one: find what plays the same role for THIS character in their own facts. Skip a device that does not suit them; never import the other character's traits, habits or lines:\n${truncate(dev.map(x => `- ${x}`).join('\n'), 3000)}`);
+    const ex = arr(st.replies).map(x => String(x).trim()).filter(Boolean);
+    if (samples && ex.length) parts.push(`REAL REPLIES the creator enjoyed, from ANOTHER character. Study rhythm, how much is left unsaid, how narration and lines trade off, where the surprise lands. NEVER reuse their content, names, props or phrases:\n${ex.map((x, i) => `<<${i + 1}>>\n${truncate(x, 700)}`).join('\n')}`);
+    return parts.join('\n\n');
+}
+
+/** Extra guidance: the creator's direction + change discipline + proven style + protected parts. */
+function funGuard(charData, { style: withStyle = true } = {}) {
     const parts = [botTypeGuide(charData), caehGuide(charData), changeDiscipline(charData), FUN_PRINCIPLES].filter(Boolean);
-    if (s.funReference) parts.push(`CREATOR'S PROVEN FUN STYLE (their own bot that plays well — match this approach):\n${truncate(s.funReference, 1800)}`);
+    const style = withStyle ? funStyleBlock() : ''; // false: the caller already sent it with samples
+    if (style) parts.push(style);
+    const dir = chosenDirectionBlock(charData);
+    if (dir) parts.push(dir);
     const protect = charData?.funProfile?.protect || [];
     if (protect.length) {
         parts.push(`PROTECTED PARTS OF THIS CARD (do not remove, shorten or dilute):\n${protect.slice(0, 20).map(p => `- ${p.what}${p.quote ? `: "${truncate(p.quote, 160)}"` : ''}`).join('\n')}`);

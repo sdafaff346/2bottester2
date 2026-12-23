@@ -455,7 +455,14 @@ async function reapplyItem(char, itemId) {
     if (!item || !item.undone) return;
     try {
         if (item.kind === 'field') { writeField(item.field, item.after ?? ''); await flushCardSaves(); }
-        else if (item.kind === 'lore') item.uid = await addLoreEntry(item.world, { comment: (item.label || '').replace(/^로어북:\s*/, ''), keys: item.keys || ['봇 테스터'], content: item.after || '' });
+        else if (item.kind === 'lore') {
+            // v4.17.0: put back exactly what 되돌리기 removed (keywords, 상시, other options)
+            if (!item.removed && !arr(item.keys).length) throw new Error('예전 버전에서 되돌린 항목이라 키워드가 남아 있지 않아요');
+            item.uid = await addLoreEntry(item.world, item.removed
+                ? { restore: item.removed }
+                : { comment: (item.label || '').replace(/^로어북:\s*/, ''), keys: item.keys, content: item.after || '' });
+            delete item.removed;
+        }
         else throw new Error('이 종류는 다시 적용할 수 없어요');
         delete item.undone;
         item.verify = { ...(item.verify || {}), state: 'kept-manual', at: Date.now() };
@@ -521,6 +528,8 @@ async function undoApply(id, { quiet = false } = {}) {
             if (!e) { say.info('그 로어북 항목은 이미 없어요'); }
             else { e.key = [...arr(item.before)]; await saveWorld(item.world, data); try { c.reloadWorldInfoEditor?.(item.world, true); } catch { /* optional */ } say.success('로어북 키워드를 되돌렸어요'); }
         } else if (item.kind === 'lore') {
+            const gone = (await loadWorld(item.world))?.entries?.[item.uid];
+            if (gone) item.removed = structuredClone(gone);
             const ok = await removeLoreEntry(item.world, item.uid);
             say[ok ? 'success' : 'info'](ok ? '추가했던 로어북 항목을 지웠어요' : '그 로어북 항목은 이미 없어요');
         } else {
@@ -550,6 +559,7 @@ function applyBtn(cls, idx) {
 }
 
 function renderApplyLog(data) {
+    syncLoreApplied(data);
     const el = $id('apply_log');
     if (!el) return;
     const log = data?.applyLog || [];

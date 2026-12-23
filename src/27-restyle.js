@@ -103,6 +103,14 @@ function restyleSource() {
     return null;
 }
 
+/** What is known about this character beyond the card: the creator-checked fact sheet, else the raw material (v4.17.0). */
+function characterMaterial(cd) {
+    const rows = cd?.buildFacts?.v === FACTS_VERSION ? factsForWriter(cd.buildFacts.rows) : '';
+    if (rows.trim()) return `[Facts about this character — checked by the creator]\n${truncate(rows, 7000)}`;
+    const ref = String(cd?.refText || '').trim();
+    return ref ? `[Facts about this character — reference material]\n${truncate(ref, 7000)}` : '';
+}
+
 function restyleCardHtml() {
     return `
       <section class="bt-card" id="bt_restyle_card">
@@ -133,10 +141,12 @@ function renderRestyleSource() {
     const first = src.text.split('\n')[0];
     const fields = src.style?.fields || {};
     const perField = RESTYLE_FIELDS.filter(([k]) => fields[k]?.rules?.length || fields[k]?.shape).map(([k, label]) => `<div class="bt-restyle-fieldrules"><b>${escapeHtml(label)}</b>${fields[k].shape ? `<span class="bt-muted">${escapeHtml(shapeText(fields[k].shape))}</span>` : ''}${renderList(arr(fields[k].rules))}</div>`).join('');
-    el.innerHTML = `<details class="bt-disclosure bt-disclosure-sm"><summary><span>${ico('star')} 기준 스타일 ${escapeHtml(first.startsWith('(') ? first : '')}</span>${ico('chevron-down')}</summary><div class="bt-prose">${prose(src.text.replace(/^\(.*\)\n/, ''), 99)}</div>${perField}</details>`;
+    const devices = arr(src.style?.devices);
+    const old = src.style && !devices.length;
+    el.innerHTML = `${old || !src.style ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} 예전 방식으로 저장한 기준 스타일이라 <b>재미 장치</b>와 <b>실제 답장 예시</b>가 없어요. 재밌게 되는 봇의 채팅을 열고 재미 분석을 다시 한 뒤 저장해 주세요.</p>` : ''}<details class="bt-disclosure bt-disclosure-sm"><summary><span>${ico('star')} 기준 스타일 ${escapeHtml(first.startsWith('(') ? first : '')}</span>${ico('chevron-down')}</summary>${devices.length ? `<div class="bt-restyle-fieldrules"><b>재미 장치</b>${renderList(devices)}</div>` : ''}<div class="bt-prose">${prose(src.text.replace(/^\(.*\)\n/, ''), 99)}</div>${perField}${arr(src.style?.replies).length ? `<p class="bt-note">실제 답장 예시 ${arr(src.style.replies).length}개도 같이 써요.</p>` : ''}</details>`;
 }
 
-async function restyleText({ key, label, text, level, src, charData, context }) {
+async function restyleText({ key, label, text, level, src, charData, context, material = '' }) {
     const L = RESTYLE_LEVELS[level] || RESTYLE_LEVELS.light;
     const inTok = await countTokens(text);
     const fs = src.style?.fields?.[key] || null; // v4.9.0: this field's own rules, skeleton and shape
@@ -149,7 +159,7 @@ async function restyleText({ key, label, text, level, src, charData, context }) 
     }[key] || '';
     const system = [
         'You are a roleplay-bot editor. Rewrite ONE field of a SillyTavern character card in the creator\'s proven FUN STYLE below.',
-        `[THE CREATOR'S FUN STYLE — rules to follow]\n${truncate(src.text, 2500)}`,
+        funStyleBlock({ samples: true }),
         arr(fs?.rules).length ? `[RULES FOR THIS FIELD (${label}) in the reference bot — follow these first]\n${arr(fs.rules).map(x => `- ${x}`).join('\n')}` : '',
         fs?.skeleton ? `[LAYOUT SKELETON of this field in the reference bot — copy the layout only. Fill every [placeholder] with THIS character's own facts; if the card has no fact for one, leave that part out. Never output a placeholder.]\n${truncate(fs.skeleton, 1200)}` : '',
         ref ? `[SHAPE, measured by counting]\nReference bot: ${shapeText(ref, true)}\nThis field now: ${shapeText(measureShape(text, key, inTok), true)}\nMove this field's shape toward the reference (list vs prose share, headings, markers, dialogue share, sentence length${key === 'first_mes' ? ', how it ends' : ''}) wherever that keeps vivid prose vivid. The LENGTH still follows "How much to change", not the reference length.` : '',
@@ -159,12 +169,16 @@ async function restyleText({ key, label, text, level, src, charData, context }) 
         fieldRule,
         'HARD RULES:',
         '- This character stays THIS character: keep every canon fact, name, relationship, first-person pronoun, dialect, catchphrase, speech level and way of addressing others exactly as in the original. Borrow only FORMAT and TECHNIQUE from the style — never the reference character\'s personality, lines, habits or setting.',
-        '- Do not invent new canon facts. You may add HOW-TO-SHOW cues, beats, triggers and hooks built from facts already in the card.',
+        '- Do not invent new canon facts. You may add HOW-TO-SHOW cues, beats, triggers and hooks built from facts in the card or in [Facts about this character].',
+        '- First plan in <map>: for each fun device, what plays that role for THIS character (name the fact it comes from), or "안 맞음". Then write so that those reactions are really on the page. Copying only the layout is a failure: a tidy but interchangeable text is worse than the original.',
         '- Keep the SAME language as the original. Keep every macro exactly ({{char}}, {{user}}, <START>).',
         '- Keep existing fun elements; never flatten vivid prose into dry lists.',
-        funGuard(charData),
+        funGuard(charData, { style: false }),
         NO_SHIP_RULE,
         'Output format (no markdown fences):',
+        '<map>',
+        '- 장치 → 이 캐릭터에서는 이렇게 (근거) — in Korean, at most 8 lines',
+        '</map>',
         '<rewritten>',
         'the full new text of this field',
         '</rewritten>',
@@ -174,12 +188,13 @@ async function restyleText({ key, label, text, level, src, charData, context }) 
     ].filter(Boolean).join('\n');
     const prompt = [
         context ? `[Rest of this card — context only, do NOT output]\n${truncate(context, 6000)}` : '',
+        material,
         `[${label} — rewrite this]\n${text}`,
     ].filter(Boolean).join('\n\n');
-    const raw = await requestTagged({ system: withCustom(system, 'diet'), prompt, maxTokens: Math.round(inTok * 3) + 3000, lastTag: 'rewritten', label: `🪄 ${label}` });
+    const raw = await requestTagged({ system: withCustom(system, 'diet'), prompt, maxTokens: Math.round(inTok * 3) + 4500, lastTag: 'rewritten', isCut: (x) => !/<\/rewritten>/i.test(stripReasoning(String(x || ''))), label: `🪄 ${label}` });
     const rewritten = pickTag(raw, 'rewritten');
     if (!rewritten) throw new Error('고친 결과가 비어 있어요');
-    return { rewritten, changes: tagLines(raw, 'changes'), before: inTok, after: await countTokens(rewritten) };
+    return { rewritten, map: tagLines(raw, 'map'), changes: tagLines(raw, 'changes'), before: inTok, after: await countTokens(rewritten) };
 }
 
 function renderRestyleResults() {
@@ -193,6 +208,7 @@ function renderRestyleResults() {
         const d = r.after - r.before;
         return `<section class="bt-card">
             <div class="bt-diet-head"><h4>${ico('wand-magic-sparkles')} ${escapeHtml(r.label)}</h4><span class="bt-diet-tok">${r.before.toLocaleString()} → <b>${r.after.toLocaleString()}</b> 토큰 <span class="bt-delta ${d <= 0 ? 'up' : 'down'}">${d > 0 ? '+' : ''}${d}</span></span></div>
+            ${r.map?.length ? `<div class="bt-restyle-changes"><span>재미 장치를 이 캐릭터로 옮긴 것</span>${renderList(r.map)}</div>` : ''}
             ${r.changes?.length ? `<div class="bt-restyle-changes"><span>바뀐 점</span>${renderList(r.changes)}</div>` : ''}
             <details class="bt-disclosure bt-disclosure-sm"><summary><span>원래 내용 보기</span>${ico('chevron-down')}</summary><pre class="bt-paste">${escapeHtml(r.original)}</pre></details>
             <pre class="bt-paste bt-diet-out">${escapeHtml(r.rewritten)}</pre>
@@ -222,6 +238,7 @@ async function runRestyle() {
     const level = $id('restyle_level').value;
     const charData = await loadCharData(char);
     const all = RESTYLE_FIELDS.map(([k, label]) => ({ k, label, text: rawCardValue(char, k) }));
+    const material = characterMaterial(charData);
     running = true;
     stopRequested = false;
     updateRunState();
@@ -233,7 +250,7 @@ async function runRestyle() {
             if (!f.text.trim()) { restyleResults[f.k] = { label: f.label, error: '비어 있는 칸이에요' }; renderRestyleResults(); continue; }
             const context = all.filter(x => x.k !== f.k && x.text.trim()).map(x => `### ${x.label}\n${truncate(x.text, 1500)}`).join('\n\n');
             try {
-                const r = await withTimer(`🪄 (${i + 1}/${picked.length}) ${f.label} 기준 스타일로 고치는 중…`, restyleText({ key: f.k, label: f.label, text: f.text, level, src, charData, context }));
+                const r = await withTimer(`🪄 (${i + 1}/${picked.length}) ${f.label} 기준 스타일로 고치는 중…`, restyleText({ key: f.k, label: f.label, text: f.text, level, src, charData, context, material }));
                 restyleResults[f.k] = { ...r, label: f.label, original: f.text };
             } catch (e) {
                 restyleResults[f.k] = { label: f.label, error: e.message };
@@ -252,7 +269,7 @@ async function runRestyle() {
 
 function bindRestyleUI() {
     $id('restyle_run')?.addEventListener('click', runRestyle);
-    $id('restyle_level').value = 'light';
+    $id('restyle_level').value = 'normal'; // v4.17.0: 'light' only adds cues, so a flat card stayed flat
     renderRestyleSource();
 }
 

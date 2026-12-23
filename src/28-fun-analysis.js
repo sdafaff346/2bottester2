@@ -2,6 +2,34 @@
 // Fun analysis (재미 분석): why a card plays well, what must be protected
 // ---------------------------------------------------------------------------
 
+/**
+ * Replies the analysis reads (v4.17.0): fun happens in play, not in the card. The creator's 좋음 first,
+ * a few 캐붕·노잼 as counter-examples, then the latest ones. Each keeps the {{user}} line it answers.
+ */
+function funReplies(chat, marks, max = 10) {
+    const list = arr(chat);
+    const bots = list.map((m, idx) => ({ m, idx })).filter(({ m }) => !m.is_user && !m.is_system && String(m.mes || '').trim());
+    const kindAt = {};
+    for (const [i, mk] of Object.entries(marks || {})) { const at = resolveMark(Number(i), mk, list); if (at >= 0) kindAt[at] = mk; }
+    const of = (kinds, n) => bots.filter(x => kinds.includes(kindAt[x.idx]?.kind)).slice(-n);
+    const picked = [...of(['good'], 6), ...of(['bad', 'dull'], 3)];
+    const greeting = bots[0]?.idx;
+    for (const x of [...bots].reverse()) {
+        if (picked.length >= max) break;
+        if (!picked.includes(x) && !kindAt[x.idx] && x.idx !== greeting) picked.push(x);
+    }
+    return picked.sort((a, b) => a.idx - b.idx).map(({ m, idx }) => {
+        const prev = list.slice(0, idx).reverse().find(x => !x.is_system);
+        return { idx, kind: kindAt[idx]?.kind || '', note: String(kindAt[idx]?.note || ''), user: prev?.is_user ? String(prev.mes || '') : '', mes: String(m.mes) };
+    });
+}
+
+/** Devices as one editable line each: name — when → what the character does → why it is fun | how to carry it over. */
+function deviceLines(list) {
+    return arr(list).filter(x => x && typeof x === 'object' && (x.beat || x.name)).slice(0, 8)
+        .map(x => [`${x.name || '장치'} — ${[x.trigger, x.beat, x.effect].map(y => String(y || '').trim()).filter(Boolean).join(' → ')}`, x.card ? `카드: ${x.card}` : '', x.transfer ? `옮기기: ${x.transfer}` : ''].filter(Boolean).join(' | ').replace(/\s*\n\s*/g, ' '));
+}
+
 const ENGINE_STRENGTH = { strong: '강함', ok: '있음', weak: '약함', missing: '없음' };
 
 async function runFunAnalysis() {
@@ -18,6 +46,8 @@ async function runFunAnalysis() {
             .map(e => `- ${e.constant ? '[constant]' : `[keys: ${e.keys.slice(0, 4).join(', ')}]`} ${e.name}: ${truncate(e.content.replace(/\s+/g, ' '), e.constant ? 900 : 300)}`).join('\n');
         const cdDir = await loadCharData(char);
         const shapes = await measureCardShape(char).catch(() => ({})); // counting only; never blocks the analysis
+        const chatId = ctx().getCurrentChatId?.() ?? '';
+        const replies = funReplies(ctx().chat, chatMarks(cdDir, chatId));
         const system = [
             'You are a veteran roleplay-bot designer. The creator says this bot is genuinely FUN to roleplay with. Analyze WHY, at the level of format and technique, so the fun can be protected and reused.',
             caehGuide(cdDir),
@@ -25,9 +55,12 @@ async function runFunAnalysis() {
             FUN_PRINCIPLES,
             pasteLangRule(cdDir),
             'Find the concrete fun engines in THIS card (quote them), rate each, list what must never be cut, and suggest a few additions that would make it even more fun without flattening anything.',
+            replies.length ? 'READ THE CHAT FIRST. The fun shows in the replies; the card is only what caused it. Replies marked GOOD are what the creator enjoyed: they decide what counts as fun here, not your own taste. Replies marked BORING or OUT OF CHARACTER are counter-examples: say what the good ones do that these do not.' : 'There is no chat to read, so judge from the card alone.',
+            'devices: 4-8 fun devices at the level of PLAY, not layout. "trigger" = the kind of moment, "beat" = what the character does there that a stock character would not (contrast it with the predictable reaction), "effect" = what it makes the player feel or want to do next, "card" = what in the card text produces it, "transfer" = the question to ask when looking for the same role in a DIFFERENT character (e.g. "이 캐릭터가 들키기 싫을 때 손이 먼저 하는 일은?"). "uses compact sections" is layout, not a device. "msg" = the [#N] reply that shows it, or null.',
+            replies.length ? 'samples: the numbers of the 2-3 replies that best show this style (never a BORING or OUT OF CHARACTER one).' : '',
             'style_summary: write the creator\'s "fun formula" as 6-10 short, reusable rules (in Korean) that could guide edits to OTHER bots by the same creator.',
             'style_fields: for each field that has text, 2-5 short Korean rules about how THAT field is built (layout and order, list vs prose, length of each part, how lines and actions are written, how it ends), plus "skeleton": that field\'s layout with every piece of content replaced by a Korean placeholder in brackets (e.g. [외모 2줄], [말버릇이 드러나는 대사], [{{user}}가 반응할 거리]), at most 600 characters, keeping headings, markers, macros and line structure. A field with no text gets {"rules": [], "skeleton": ""}. Field keys: description, personality, scenario, first_mes (the first greeting), mes_example (example dialogues), char_note (Character\'s Note).',
-            'CONTENT-FREE: style_summary and style_fields must describe FORMAT and TECHNIQUE only, so they can guide a DIFFERENT character. Never write this character\'s name, personality traits (e.g. tsundere, cold, shy), relationships, catchphrases, lines, setting, world terms or plot; write "캐릭터"/{{char}} and {{user}} instead. Bad: "츤데레라서 말과 행동이 반대다". Good: "말과 행동이 어긋나는 갭을 행동 묘사로 보여 준다".',
+            'CONTENT-FREE: style_summary, style_fields and devices must describe FORMAT and TECHNIQUE only, so they can guide a DIFFERENT character. Never write this character\'s name, personality traits (e.g. tsundere, cold, shy), relationships, catchphrases, lines, setting, world terms or plot; write "캐릭터"/{{char}} and {{user}} instead. Bad: "츤데레라서 말과 행동이 반대다". Good: "말과 행동이 어긋나는 갭을 행동 묘사로 보여 준다".',
             'Everything human-readable in natural Korean; quotes of the card stay exactly as written; paste follows PASTE TEXT LANGUAGE.',
             NO_SHIP_RULE,
             'Limits: engines ≤ 10, protect ≤ 12, improve ≤ 5. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
@@ -35,6 +68,7 @@ async function runFunAnalysis() {
             ' "engines": [{"name": "<연출 지시|모드 전환 비트|단계별 에스컬레이션|언어별 말투 설계|대체 행동이 붙은 금지문|관계·호칭 시스템|반복 개그|시그니처 대사|서브텍스트·갭|장면 훅(첫 메시지)|희소성|기타>", "strength": "strong"|"ok"|"weak"|"missing", "evidence": "<카드 인용>", "why": "<왜 재밌게 만드는지>"}],',
             ' "protect": [{"what": "<element to protect>", "where": "<field / lorebook entry>", "quote": "<short quote>"}],',
             ` "improve": [{"idea": "", "why": "", "where": "description|first_mes|mes_example|lorebook|personality|scenario", "paste": "<ready-to-paste text (PASTE TEXT LANGUAGE rule)>", ${FUN_IMPACT_DOC}}],`,
+            ' "devices": [{"name": "<short Korean name>", "trigger": "", "beat": "", "effect": "", "card": "", "transfer": "", "msg": null}], "samples": [<N>],',
             ' "style_summary": "<fun formula, 6-10 lines, content-free>",',
             ' "style_fields": {"description": {"rules": ["<rule>"], "skeleton": "<layout with [placeholders]>"}, "personality": {…}, "scenario": {…}, "first_mes": {…}, "mes_example": {…}, "char_note": {…}}}',
         ].join('\n');
@@ -43,9 +77,16 @@ async function runFunAnalysis() {
             `[Greetings: ${greetings.length}]\n${greetings.slice(0, 4).map((g, i) => `--- ${i + 1}\n${truncate(g, 1400)}`).join('\n')}`,
             lore ? `[Lorebook]\n${lore}` : '',
             Object.keys(shapes).length ? `[Measured shape of each field (counted locally)]\n${Object.entries(shapes).map(([k, m]) => `- ${k}: ${shapeText(m, true)}`).join('\n')}` : '',
+            replies.length ? `[Replies from the open chat]\n${replies.map(x => `${x.user ? `[USER] ${truncate(x.user, 300)}\n` : ''}[#${x.idx}]${x.kind ? ` {${MARK_KIND[x.kind].en}${x.note ? ` — creator: ${x.note}` : ''}}` : ''} ${truncate(x.mes, 1100)}`).join('\n\n')}` : '',
             'Now output the JSON analysis.',
         ].filter(Boolean).join('\n\n');
         const result = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '🎭 이 봇이 왜 재밌는지 분석 중…' });
+        // the example text is copied from the chat itself, never from the AI's answer
+        const okIds = new Map(replies.filter(x => !['bad', 'dull'].includes(x.kind)).map(x => [x.idx, x]));
+        let ids = [...new Set(arr(result.samples).map(n => Number(String(n).replace(/^#/, ''))))].filter(n => okIds.has(n));
+        if (!ids.length) ids = [...okIds.values()].filter(x => x.kind === 'good').slice(-3).map(x => x.idx);
+        result.sample_texts = ids.slice(0, 3).map(n => truncate(okIds.get(n).mes, 700));
+        result.read = { replies: replies.length, good: replies.filter(x => x.kind === 'good').length };
         const cd = await loadCharData(char);
         cd.funProfile = { time: Date.now(), result, protect: arr(result.protect).filter(p => p && p.what) };
         await saveCharData(char, cd);
@@ -86,6 +127,8 @@ async function openStyleSaveDialog(r, fp) {
         <p class="bt-apply-note">다른 봇을 고칠 때 이 규칙을 따라요. 캐릭터 이름·성격·설정 같은 내용이 섞여 있으면 지우고 형식과 기법만 남겨 주세요. 규칙은 한 줄에 하나씩 써요.${scrubbed ? ` 캐릭터·유저 이름 ${scrubbed}곳은 {{char}}·{{user}}로 바꿔 뒀어요.` : ''}</p>
         ${sf ? '' : '<p class="bt-apply-note">이 분석은 예전 방식이라 칸별 규칙이 없어요. 재미 분석을 다시 하면 칸별 규칙과 형식 뼈대가 생겨요.</p>'}
         <label>공통 재미 규칙<textarea class="bt-style-general" rows="7">${escapeHtml(general)}</textarea></label>
+        <label>재미 장치 <small>한 줄에 하나. 다른 캐릭터로 옮길 때 가장 중요한 부분이에요</small><textarea class="bt-style-devices" rows="8">${escapeHtml(deviceLines(r.devices).map(clean).join('\n'))}</textarea></label>
+        <label>실제 답장 예시 <small>말맛과 리듬만 참고해요. 예시 사이는 --- 한 줄로 나눠요. 비워도 돼요</small><textarea class="bt-style-replies" rows="6">${escapeHtml(arr(r.sample_texts).map(clean).join('\n---\n'))}</textarea></label>
         ${rows.map(x => `
         <fieldset class="bt-style-field" data-key="${x.k}">
             <legend>${escapeHtml(x.label)}</legend>
@@ -108,7 +151,9 @@ async function openStyleSaveDialog(r, fp) {
     const s = getSettings();
     const name = char.name || '';
     s.funReference = `(${name} 기준)\n${gen}`;
-    s.funReferenceStyle = { name, time: Date.now(), fields };
+    const devices = wrap.querySelector('.bt-style-devices').value.split('\n').map(x => x.replace(/^\s*[-*•·]\s*/, '').trim()).filter(Boolean).slice(0, 10);
+    const replies = wrap.querySelector('.bt-style-replies').value.split(/^\s*-{3,}\s*$/m).map(x => truncate(x.trim(), 700)).filter(Boolean).slice(0, 4);
+    s.funReferenceStyle = { name, time: Date.now(), fields, devices, replies };
     // old analyses have no skeletons: keep the quoted samples as format examples, as before
     s.funReferenceSamples = Object.values(fields).some(f => f.skeleton) ? '' : arr(fp?.protect).filter(p => p.quote).slice(0, 10).map(p => `- ${p.what}: ${p.quote}`).join('\n');
     saveSettings();
@@ -149,6 +194,7 @@ function renderFunAnalysis(data) {
             </div>
         </section>
         ${r.summary ? `<section class="bt-card bt-summary">${ico('masks-theater')}<div class="bt-prose">${prose(r.summary)}</div></section>` : ''}
+        ${arr(r.devices).length ? `<section class="bt-card">${cardHead('Devices', '실제로 재미를 만드는 순간', r.read?.replies ? `이 채팅의 답장 ${r.read.replies}개를 읽고 찾았어요${r.read.good ? ` (좋음 표시 ${r.read.good}개)` : '. 재밌던 답장에 <b>좋음</b>을 표시하고 다시 분석하면 더 정확해져요'}.` : '채팅이 없어서 카드만 보고 찾았어요. 재밌던 채팅을 열고 다시 분석하면 더 정확해요.')}${renderList(deviceLines(r.devices))}</section>` : ''}
         ${engines ? `<section class="bt-card">${cardHead('Fun engines', '재미를 만드는 장치', '이 카드에서 롤플을 재밌게 만드는 형식이에요.')}<div class="bt-stack">${engines}</div></section>` : ''}
         ${protect ? `<section class="bt-card bt-card-accent">${cardHead('Protected', '지켜야 할 부분', '이 항목들은 이제 수정 제안·토큰 다이어트에서 지우거나 줄이지 않아요.')}<ul class="bt-list bt-protect">${protect}</ul></section>` : ''}
         ${improve ? `<section class="bt-card">${cardHead('Level up', '더 재밌게 만들기')}<div class="bt-stack">${improve}</div></section>` : ''}
