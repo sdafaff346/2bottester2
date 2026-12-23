@@ -624,6 +624,7 @@ async function runWrite() {
             'CONTENT: ONLY from the [Fact sheet] — the creator checked every line in it. Lines marked (inferred) or (recalled by the AI) may be used; list each (inferred) one you used in <guessed>, and also each fan-interpretation line. Do not add facts that are not in the sheet, not even canon you know; if the format needs something the sheet lacks, list it in <missing> instead. The creator\'s own lines and notes override canon.',
             BUILD_DEPTH_RULE,
             BUILD_ALIVE_RULE,
+            BUILD_OBEY_RULE,
             chosenDirectionBlock(cd),
             funStyleBlock({ samples: true }), // v4.17.0: the saved reference style now guides new bots too
             BUILD_KNOWN_RULE,
@@ -783,7 +784,7 @@ function renderBuildResult() {
           <button type="button" class="bt-btn bt-btn-sm" id="bt_build_again">${ico('rotate-right')}<span>다시 쓰기</span></button>
           <button type="button" class="bt-btn bt-btn-sm bt-btn-primary" id="bt_build_apply">${ico('file-import')}<span>${rv?.fixed ? (useFixed ? '고친 판 넣기' : '처음 판 넣기') : 'Description에 넣기'}</span></button>
         </div>
-        <p class="bt-note"><b>장면 시험</b>은 이 Description으로 평범한 장면 3개를 실제로 연기시켜 보고, 밋밋하게 나온 원인을 찾아 고친 판을 만들어요(AI 4번). ${rv ? '' : '<b>검수하기</b>는 사실표와 한 줄씩 대조해서 근거 없는 말·팬덤 밈·과장·한 면으로 몰기를 찾아 고친 판을 만들어요(AI 1번). 누구에게나 맞는 밋밋한 말도 찾아요. '}${r.splitLore ? '조연·장소·용어는 빼 두었으니 아래 <b>로어북 만들기</b>로 이어서 만들어 주세요. ' : ''}넣은 뒤 <b>테스트</b>를 한 번 돌려서 말투·성격이 원하는 대로 나오는지 확인해 보세요.</p>
+        <p class="bt-note"><b>장면 시험</b>은 이 Description으로 평범한 장면 3개를 실제로 연기시켜 보고, 밋밋하게 나온 원인을 찾아 고친 판을 만들어요(AI 4번). ${rv ? '' : '<b>검수하기</b>는 사실표와 한 줄씩 대조해서 근거 없는 말·팬덤 밈·과장·한 면으로 몰기를 찾아 고친 판을 만들어요(AI 1번). 누구에게나 맞는 밋밋한 말, 서로 부딪히거나 겹치는 규칙도 찾아요. '}${r.splitLore ? '조연·장소·용어는 빼 두었으니 아래 <b>로어북 만들기</b>로 이어서 만들어 주세요. ' : ''}넣은 뒤 <b>테스트</b>를 한 번 돌려서 말투·성격이 원하는 대로 나오는지 확인해 보세요.</p>
       </section>`;
     $id('build_copy').addEventListener('click', () => copyText(text));
     $id('build_review').addEventListener('click', runReview);

@@ -5,7 +5,7 @@ const { load } = require('./harness');
 
 const NAMES = ['stripReasoning', 'parseJsonLoose', 'parseJsonArrayLoose', 'truncate', 'hashText', 'BUILD_TEMPLATES', 'BUILD_MUST', 'buildRefKind', 'myTemplates', 'pickedMust', 'buildNsfwOn',
     'buildNsfwProfiles', 'buildVoiceProfiles', 'hasNsfwPaste', 'buildNsfwRule', 'buildFactsKey', 'buildChecks', 'factSheetSystem',
-    'FACT_SRC', 'FACT_SECTIONS', 'parseFactRows', 'factsForWriter', 'BUILD_DEPTH_RULE', 'BUILD_KNOWN_RULE', 'loreKeyConflicts', 'BUILD_REVIEW_KINDS', 'REVIEW_BASIS_RULE?', 'buildReviewSystem'];
+    'FACT_SRC', 'FACT_SECTIONS', 'parseFactRows', 'factsForWriter', 'BUILD_DEPTH_RULE', 'BUILD_KNOWN_RULE', 'loreKeyConflicts', 'BUILD_REVIEW_KINDS', 'REVIEW_BASIS_RULE?', 'buildReviewSystem', 'countRules?', 'BUILD_OBEY_RULE?'];
 const STUBS = `const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);
 const getSettings = () => globalThis.__btBuild.settings;
 const NSFW_LEVELS = { soft: { rule: 'SOFT-RULE' }, medium: { rule: 'MEDIUM-RULE' }, explicit: { rule: 'EXPLICIT-RULE' } };
@@ -85,6 +85,31 @@ test('자동 점검: 빠진 구역·{{user}} 결정·페르소나 이름·NSFW �
     assert.ok(f.buildChecks('{{char}}는 {{user}}가 원하는 것을 먼저 알아챈다.', {}).every(c => c.ok), '평범한 문장은 안 잡음');
     // {{user}} itself is never reported as a persona name
     assert.ok(f.buildChecks('{{user}}', { userName: '{{user}}' }).every(c => c.ok));
+});
+
+test('규칙 점검: 시키는 말과 막는 말만 세고, 성격 묘사·대사·제목은 안 셈', async () => {
+    const f = await get();
+    const n = t => f.countRules(t);
+    for (const t of ['그는 절대 웃지 않는다.', 'He never smiles at strangers.', '### SPEECH: 금지', '"하지 마라." "NEVER!"', '- 놀라면: 눈을 천천히 깜빡인다.', '외출 금지 구역을 순찰한다.', '그는 가수라 목을 아낀다.'])
+        assert.deepStrictEqual({ ...n(t), lone: n(t).lone.length }, { rules: 0, lone: 0, caps: 0 }, t);
+    for (const t of ['- 존댓말을 쓰지 마라.', '- Never use slang.', '1. Register: Do not soften the tone.', '- 반말 금지', '- 敬語は禁止。', '- 不要使用敬语。']) {
+        assert.strictEqual(n(t).rules, 1, t); assert.strictEqual(n(t).lone.length, 1, t);
+    }
+    for (const t of ['- 존댓말 대신 반말을 써라.', '- 길게 설명하지 마라. 짧게 끊어 말해라.', '- Never gasp; write a slow blink.', '- Never write {{user}}\'s lines.', '- {{user}}의 행동을 정하지 마라.'])
+        assert.strictEqual(n(t).lone.length, 0, t);
+    const many = f.buildChecks(Array(13).fill('- 짧게 말해라.').join('\n'), {});
+    assert.ok(many.some(c => !c.ok && c.label === '규칙 약 13개'));
+    assert.ok(f.buildChecks('- You MUST stay calm. NEVER shout.', {}).some(c => !c.ok && c.label.startsWith('대문자 강조')));
+    assert.ok(f.buildChecks('', {}).every(c => c.ok));
+});
+
+test('틀: 규칙을 적게 시키고 피할 모습을 이름으로 적게 하지 않음', async () => {
+    const f = await get();
+    const all = JSON.stringify(f.BUILD_TEMPLATES) + JSON.stringify(f.BUILD_MUST);
+    assert.ok(!/PROHIBITIONS|5-9|4-6 numbered|Not a \.\.\./.test(all));
+    assert.match(f.BUILD_OBEY_RULE, /about 8 rules/);
+    for (const k of ['모순', '겹침', '대안 없는 금지']) assert.ok([...f.BUILD_REVIEW_KINDS].includes(k), k);
+    assert.match(f.buildReviewSystem(), /NOT \[모순\]/); // a character's contradictions must survive the review
 });
 
 test('사실표: 출처 태그·AI가 앎 읽기, 팬덤은 기본으로 빠짐, 태그 없는 줄은 추측', async () => {

@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.18.0';
+const BT_VERSION = '4.19.0';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -8707,6 +8707,7 @@ async function runWrite() {
             'CONTENT: ONLY from the [Fact sheet] — the creator checked every line in it. Lines marked (inferred) or (recalled by the AI) may be used; list each (inferred) one you used in <guessed>, and also each fan-interpretation line. Do not add facts that are not in the sheet, not even canon you know; if the format needs something the sheet lacks, list it in <missing> instead. The creator\'s own lines and notes override canon.',
             BUILD_DEPTH_RULE,
             BUILD_ALIVE_RULE,
+            BUILD_OBEY_RULE,
             chosenDirectionBlock(cd),
             funStyleBlock({ samples: true }), // v4.17.0: the saved reference style now guides new bots too
             BUILD_KNOWN_RULE,
@@ -8866,7 +8867,7 @@ function renderBuildResult() {
           <button type="button" class="bt-btn bt-btn-sm" id="bt_build_again">${ico('rotate-right')}<span>다시 쓰기</span></button>
           <button type="button" class="bt-btn bt-btn-sm bt-btn-primary" id="bt_build_apply">${ico('file-import')}<span>${rv?.fixed ? (useFixed ? '고친 판 넣기' : '처음 판 넣기') : 'Description에 넣기'}</span></button>
         </div>
-        <p class="bt-note"><b>장면 시험</b>은 이 Description으로 평범한 장면 3개를 실제로 연기시켜 보고, 밋밋하게 나온 원인을 찾아 고친 판을 만들어요(AI 4번). ${rv ? '' : '<b>검수하기</b>는 사실표와 한 줄씩 대조해서 근거 없는 말·팬덤 밈·과장·한 면으로 몰기를 찾아 고친 판을 만들어요(AI 1번). 누구에게나 맞는 밋밋한 말도 찾아요. '}${r.splitLore ? '조연·장소·용어는 빼 두었으니 아래 <b>로어북 만들기</b>로 이어서 만들어 주세요. ' : ''}넣은 뒤 <b>테스트</b>를 한 번 돌려서 말투·성격이 원하는 대로 나오는지 확인해 보세요.</p>
+        <p class="bt-note"><b>장면 시험</b>은 이 Description으로 평범한 장면 3개를 실제로 연기시켜 보고, 밋밋하게 나온 원인을 찾아 고친 판을 만들어요(AI 4번). ${rv ? '' : '<b>검수하기</b>는 사실표와 한 줄씩 대조해서 근거 없는 말·팬덤 밈·과장·한 면으로 몰기를 찾아 고친 판을 만들어요(AI 1번). 누구에게나 맞는 밋밋한 말, 서로 부딪히거나 겹치는 규칙도 찾아요. '}${r.splitLore ? '조연·장소·용어는 빼 두었으니 아래 <b>로어북 만들기</b>로 이어서 만들어 주세요. ' : ''}넣은 뒤 <b>테스트</b>를 한 번 돌려서 말투·성격이 원하는 대로 나오는지 확인해 보세요.</p>
       </section>`;
     $id('build_copy').addEventListener('click', () => copyText(text));
     $id('build_review').addEventListener('click', runReview);
@@ -8934,14 +8935,14 @@ function bindBuildUI() {
 const BUILD_TEMPLATES = {
     rule: {
         label: '규칙형 — 말투·규칙 중심',
-        hint: '### 제목 구역마다 짧은 규칙 줄. 말투·호칭·금지·모드 단계·예시 대사가 촘촘해요.',
+        hint: '### 제목 구역마다 짧은 줄. 말투·호칭·모드 단계·예시 대사가 촘촘하고, 규칙은 꼭 필요한 것만 써요.',
         skeleton: [
             '### IDENTITY — name (Korean + original at the first mention), age, affiliation, role. 2-4 physical facts the narration should keep showing in scenes (size, signature look, posture). If a look appears only in one mode (hair tied back, glasses off, a weapon drawn), say it is a STATE CHANGE and when it happens.',
             '### SPEECH: REGISTER — the fixed register and with whom; the exceptions, or say there are none; what {{char}} does when a scene socially demands otherwise.',
-            '### SPEECH: PROHIBITIONS — the 5-9 things that break this voice fastest. Each item names the slip and, where it is not obvious, what to write instead.',
+            '### SPEECH: KEEP THE VOICE — the 3 places where this voice slips most easily, worst first. Write each as what {{char}} says or does there, not as a ban.',
             '### SIGNATURE LINE — the defining phrase or verb, its variants, when it appears and when it must not (only if the material has one).',
-            '### RULES — 4-6 numbered play rules (stay in character, third-person action lines, address list, register, escalation).',
-            'Style: "### HEADING" sections, short "- " lines, imperative and concrete. Dense, no prose paragraphs.',
+            '### RULES — 2-3 numbered play rules that no section above already covers, most important first. Drop the section if nothing is left to say.',
+            'Style: "### HEADING" sections, short "- " lines of concrete behavior; orders only where a rule is really needed. Dense, no prose paragraphs.',
         ],
     },
     profile: {
@@ -8959,7 +8960,7 @@ const BUILD_TEMPLATES = {
         skeleton: [
             '[{{char}}: name (original), alias if any. Franchise.] then one paragraph: who they are, WHERE in the story they are now (what has already happened by the timepoint), their current situation.',
             '[Core] what they want; what they know or believe about themselves.',
-            '[Facets — all real, none dominant] 5-7 one-line facets, each as behavior. Then "Contradictions to keep alive:" 2-3 pairs. Then one line naming the two flat versions to avoid ("Not a ..., not a ...").',
+            '[Facets — all real, none dominant] 5-7 one-line facets, each as behavior. Then "Contradictions to keep alive:" 2-3 pairs. Then one line for the two moments where a model would play them flat: what {{char}} does there instead. Describe that behavior; do not name the stereotype.',
             '[Speech] register and voice; write "(inferred)" in the heading when it is not from the material.',
             '[Body & powers] or [Abilities] with limits and weaknesses, only if relevant. [Appearance] per form or state.',
             'Style: bracketed headings, terse lines, semicolons. Shortest of the formats.',
@@ -8971,7 +8972,7 @@ const BUILD_TEMPLATES = {
 const BUILD_MUST = {
     guard: {
         label: '캐붕 방지 가이드',
-        rule: 'AI GUIDELINES (캐붕 방지) section: 3-6 items. Each names a way a model typically drifts with THIS character — flattening into a common archetype, inventing trauma or backstory, the wrong register, making them too sweet or too cruel, a canon trait exaggerated into a gimmick — and says what to write instead. Directives ("Write …", "Keep …"). Use "Never …" only for a real character break, and always give the replacement behavior with it.',
+        rule: 'AI GUIDELINES (캐붕 방지) section: 2-3 items, worst first; skip whatever another section already says. Each covers a way a model typically drifts with THIS character — flattening into a common archetype, inventing trauma or backstory, the wrong register, making them too sweet or too cruel, a canon trait exaggerated into a gimmick — and is written as what to do at that moment. Directives ("Write …", "Keep …"). Use "Never …" only for a real character break, and always give the replacement behavior with it.',
     },
     address: {
         label: '호칭표 + 상황별 예시 대사',
@@ -9156,6 +9157,9 @@ const BUILD_KNOWN_RULE = 'KNOWN BASICS: lines marked [KNOWN] are basics the mode
 
 const BUILD_LORE_RULE = 'LOREBOOK: a separate keyword lorebook is written in the next step. Leave relationships with minor characters, places, organizations and terms that only matter when they come up OUT of the Description; keep the core personality, voice, address list and main relationships in it.';
 
+// v4.19.0: a card with many or clashing rules is followed less (see README)
+const BUILD_OBEY_RULE = 'EASY TO OBEY: the more separate rules a card has, the fewer of them the model keeps. A RULE is a line that orders or forbids something; trait lines, "when X → does Y" cues, address entries, triggers and sample lines are not rules, so never cut those to save rules. Keep about 8 rules in the WHOLE Description, all sections together: say each thing once, in the section where it fits best, and merge rules that overlap. No two rules may ask for opposite things in the same situation; when both are true, give each its own condition (who, when). Contradictory FEELINGS are character, not clashing rules: keep them. Within a section put the most important and most easily broken point first. Write what to do; ban something only for a real character break, with the replacement in the same line. Add a reason of a few words only where the rule would look odd without it. Plain wording: no ALL-CAPS words for emphasis (headings are fine), no "CRITICAL", no exclamation marks to stress a rule. When a reference format is given, keep its sections and style, but still merge and trim the rules inside them.';
+
 /** Keys of the new entries that the character's lorebook already uses (case-insensitive). */
 function loreKeyConflicts(newLore, entries) {
     const have = new Map();
@@ -9168,13 +9172,13 @@ function loreKeyConflicts(newLore, entries) {
 /** The Description was written from more than the sheet; the reviewer must see the same (v4.18.0). */
 const REVIEW_BASIS_RULE = 'BASIS: besides the fact sheet, the creator\'s characterization, cautions, chosen reading, extra request and intimacy profile (when given) are valid grounds, and they outrank the sheet. A gesture, a sample line or a "when X → does Y" cue that only SHOWS a fact from these is not [근거 없음]: keep it. [근거 없음] is for new events, relationships, history, habits or preferences.';
 
-const BUILD_REVIEW_KINDS = ['근거 없음', '팬덤 밈', '과장', '한 면으로 몰기', '누구나 맞는 말', '긴장 없음', '아는 정보 장황', '{{user}} 결정'];
+const BUILD_REVIEW_KINDS = ['근거 없음', '팬덤 밈', '과장', '한 면으로 몰기', '누구나 맞는 말', '긴장 없음', '아는 정보 장황', '{{user}} 결정', '모순', '겹침', '대안 없는 금지'];
 
 function buildReviewSystem() {
     return withCustom([
         'You review a SillyTavern character Description that was written from a FACT SHEET, and fix it. You protect the data from contamination and the character from becoming bland.',
         `Find problems of these kinds (use the Korean label): ${BUILD_REVIEW_KINDS.map(x => `[${x}]`).join(' ')}.`,
-        '[근거 없음] a claim that is in no ticked fact-sheet line. [팬덤 밈] a fan meme or fanon presented as canon (fan lines the creator ticked are fine only when presented as fan interpretation). [과장] a trait pushed beyond canon proportion, caricature, running gag. [한 면으로 몰기] one trait covering every scene with no tempering or contradicting side. [누구나 맞는 말] a line that would fit ten other characters (adjective lists, "cares in their own way"): replace it with the specific reaction, habit or line the sheet gives. [긴장 없음] nothing the character wants, hides or resists toward {{user}}, or everything is already warm and settled: add the friction the sheet supports. [아는 정보 장황] [KNOWN] basics spelled out at length instead of one line. [{{user}} 결정] text that decides {{user}}\'s feelings, words or actions.',
+        '[근거 없음] a claim that is in no ticked fact-sheet line. [팬덤 밈] a fan meme or fanon presented as canon (fan lines the creator ticked are fine only when presented as fan interpretation). [과장] a trait pushed beyond canon proportion, caricature, running gag. [한 면으로 몰기] one trait covering every scene with no tempering or contradicting side. [누구나 맞는 말] a line that would fit ten other characters (adjective lists, "cares in their own way"): replace it with the specific reaction, habit or line the sheet gives. [긴장 없음] nothing the character wants, hides or resists toward {{user}}, or everything is already warm and settled: add the friction the sheet supports. [아는 정보 장황] [KNOWN] basics spelled out at length instead of one line. [{{user}} 결정] text that decides {{user}}\'s feelings, words or actions. [모순] two rules or facts that cannot both be followed in the same situation: give each its condition, or keep the one the fact sheet or the creator supports. Mixed feelings, a hidden side and tier changes are character, NOT [모순]: keep them. [겹침] the same rule stated in two or more places: keep the clearest one and remove the rest; also merge rules when there are clearly more than about 8 orders or bans in total. [대안 없는 금지] a ban with nothing to do instead: rewrite it as what {{char}} does, using only what the sheet supports. A line that protects {{user}}\'s own words and actions is fine as a ban.',
         REVIEW_BASIS_RULE,
         'Quote the exact problem text from the Description. Then write the corrected full Description: change only what the problems need, keep the format, length, language and everything good.',
         'If there is nothing to fix, leave <issues> and <fixed> empty.',
@@ -9182,6 +9186,26 @@ function buildReviewSystem() {
         '<issues>', '- [label] "exact quote" → what you changed (Korean)', '</issues>',
         '<fixed>', 'the full corrected Description, or empty', '</fixed>',
     ].join('\n'), 'diet');
+}
+
+/** Rough count of orders, bans and shouted words (v4.19.0). Quotes, headings and trait lines ("he never smiles") are not rules. */
+function countRules(text) {
+    const lines = String(text || '').split('\n').filter(l => !/^\s*#/.test(l))
+        .map(l => l.replace(/"[^"\n]*"|“[^”\n]*”|「[^」\n]*」|『[^』\n]*』/g, '""'));
+    const BAN = /^(?:never|do not|don['’]t|avoid)\b|\b(?:must not|mustn['’]t|should not|shouldn['’]t)\b|지\s*(?:마라|말라|마세요|말\s*것|말아야\s*한다)|(?:금지|안\s*(?:된다|돼))\s*$|(?:禁止|してはいけない|するな|しないこと|てはならない)$|^(?:不要|不得|禁止|严禁|嚴禁|绝不能|切勿)/i;
+    const ORDER = /^(?:always|write|keep|use|stay|treat|show|let|make|give|remember|ensure)\b|(?:[해써둬줘워켜쳐려봐]라|하라|(?:할|쓸|둘)\s*것|하세요|すること|しろ|せよ)\s*$/i;
+    const INSTEAD = /대신|말고|instead|rather|→|->|代わりに|而是/i;
+    const USER = /\{\{user\}\}(?:['’]s|의|を|の|的|를 대신|\s*대신)|(?:speak|act|decide|write|talk)\s+for\s+\{\{user\}\}/i;
+    let rules = 0; const lone = [];
+    for (const line of lines) {
+        const parts = line.split(/[.!?;](?=\s|$)|[。！？；]|:\s+|\s—\s/).map(p => p.replace(/^[\s\-*•\d.)(\[]+/, '').replace(/[\s*)\]]+$/, '')).filter(Boolean);
+        const bans = parts.filter(p => BAN.test(p));
+        const orders = parts.filter(p => !BAN.test(p) && ORDER.test(p));
+        rules += bans.length + orders.length;
+        if (bans.length && !orders.length && !INSTEAD.test(line) && !USER.test(line)) lone.push(line.replace(/^[\s\-*•]+/, '').trim());
+    }
+    const caps = lines.join('\n').match(/\b(?:MUST|NEVER|ALWAYS|CRITICAL|IMPORTANT|DO NOT|DON'T|ABSOLUTELY|ONLY|EVERY)\b/g) || [];
+    return { rules, lone, caps: caps.length };
 }
 
 /** Checks that need no AI. Returns [{ok, label, note}]. */
@@ -9202,6 +9226,10 @@ function buildChecks(text, { must = [], nsfw = false, userName = '', targetTok =
     const nm = String(userName || '').trim();
     const realName = nm && nm !== '{{user}}' && nm.length >= 2 && t.includes(nm);
     out.push({ ok: !realName, label: '페르소나 이름 없음', note: realName ? `"${nm}" 대신 {{user}}를 써야 해요` : '' });
+    const rc = countRules(t);
+    out.push({ ok: rc.rules <= 12, label: `규칙 약 ${rc.rules}개`, note: rc.rules <= 12 ? '시키거나 막는 문장 수' : '많으면 AI가 몇 개는 놓쳐요. 8개 안팎이 좋아요. 검수하기가 겹치는 규칙을 합쳐 줘요' });
+    out.push({ ok: !rc.lone.length, label: rc.lone.length ? `대안 없는 금지 ${rc.lone.length}개` : '대안 없는 금지 없음', note: rc.lone.length ? `대신 할 행동을 적어 주세요: ${truncate(rc.lone[0], 60)}` : '' });
+    if (rc.caps > 1) out.push({ ok: false, label: `대문자 강조 ${rc.caps}번`, note: 'MUST·NEVER 같은 강조가 많으면 그 규칙만 지나치게 지켜요. 보통 글씨로 써도 돼요' });
     if (targetTok && tok) {
         const r = tok / targetTok;
         out.push({ ok: r >= 0.6 && r <= 1.5, label: `길이 ${tok.toLocaleString()} 토큰`, note: `목표 약 ${targetTok.toLocaleString()} 토큰` });
