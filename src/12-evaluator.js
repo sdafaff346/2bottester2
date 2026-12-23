@@ -251,6 +251,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
         marks.length ? 'The creator marked some replies (see [Creator\'s own judgments]). They are ground truth: never report a GOOD reply as a problem, and report every OUT OF CHARACTER reply as an issue.' : '',
     ].filter(Boolean).join('\n');
 
+    const voiceBlock = voiceEvalBlock(charData, chatLog, useChat ? testLang : '');
     const prompt = [
         charData.refText?.trim() ? `[Reference material: ${char.name}]\n${truncate(charData.refText, Number(s.refMaxChars) || 15000)}` : '[No reference material — use the lorebook below as the reference]',
         loreRef ? `[Linked lorebooks — this bot\'s world settings]\n${loreRef}` : '',
@@ -260,6 +261,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
         useChat ? `[${range ? `Chat log — messages #${range.from} to #${range.to}` : `Test chat log (last ${evalLimit} messages)`}]\n${chatLog}` : '',
         marksPromptBlock(marks),
         useChat && testLang ? langEvalBlock(testLang, charData) : '',
+        voiceBlock,
         'Now output the JSON evaluation.',
     ].filter(Boolean).join('\n\n');
 
@@ -279,7 +281,9 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                 const critSystem = withCustom(criteriaEvalSystem(charData, { useChat, loreRef, marks, subq, canonRef: !!canonPool, timed: !!timeBlock }), 'eval');
                 let raw = await requestJsonComplete({ system: critSystem, prompt: sheetPrompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📋 기준표로 채점 중…' });
                 const spoilRaw = arr(raw?.spoilers);
-                if (subq) raw = applySubQuestions(items, raw, validMsgs);
+                const replies = botReplyTexts(validMsgs);
+                const botMsgs = new Set(replies.keys());
+                if (subq) raw = applySubQuestions(items, raw, botMsgs);
                 let graded = 1;
                 let wobble = null;
                 if (twice || s.evalTwice) {
@@ -287,17 +291,25 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                     try {
                         let raw2 = await requestJsonComplete({ system: critSystem, prompt: sheetPrompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📋 한 번 더 채점 중 (점수 흔들림 줄이기)…' });
                         spoilRaw.push(...arr(raw2?.spoilers));
-                        if (subq) raw2 = applySubQuestions(items, raw2, validMsgs);
+                        if (subq) raw2 = applySubQuestions(items, raw2, botMsgs);
                         graded = 2;
                         wobble = critWobble(items, raw, raw2);
                         raw = mergeCritAnswers(raw, raw2);
                     } catch (e2) { if (e2.message === '중단됨') throw e2; console.warn(LOG, 'second grading failed, keeping the first', e2); }
                 }
                 raw = applyCanonBasis(items, raw, canonPool);
+                if (useChat) raw = verifyPasses(items, raw, replies);
                 raw = applyCreatorMarks(items, raw, marks);
                 if (useChat && s.failRecheck) {
                     try { raw = await recheckFails(items, raw, { char, charData, chatLog, profileId: s.evalProfile, marks }); }
                     catch (e3) { if (e3.message === '중단됨') throw e3; console.warn(LOG, 'fail re-check failed, keeping the grading as is', e3); }
+                }
+                let passCheck = s.passRecheck ? 'done' : 'off';
+                if (useChat && s.passRecheck) {
+                    try { raw = await recheckPasses(items, raw, { char, charData, chatLog, replies, profileId: s.evalProfile, marks, voiceBlock }); }
+                    catch (e4) { if (e4.message === '중단됨') throw e4; passCheck = 'failed'; console.warn(LOG, 'pass re-check failed, keeping the grading as is', e4); }
+                }
+                if (useChat && (s.failRecheck || s.passRecheck)) {
                     raw = applyCanonBasis(items, raw, canonPool);
                     raw = applyCreatorMarks(items, raw, marks); // a re-check can never undo the creator's own marks
                 }
@@ -305,7 +317,9 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                 result.graded = graded;
                 if (useChat && timeBlock) result.spoilers = checkSpoilers(spoilRaw, validMsgs);
                 if (wobble) result.wobble = wobble;
-                if (subq) result.method = 'subq';
+                result.method = critMethod(subq, useChat && passCheck === 'done');
+                if (useChat) result.pass_check = passCheck;
+                if (useChat) result.voice_gap = voiceGap(charData, result.parts.voice) || undefined;
                 // nothing graded = the AI ignored the sheet; a 0% result here would only mislead
                 if (!result.criteria.some(r => r.verdict !== 'na')) throw new Error('AI가 기준표 항목을 하나도 채점하지 않았어요. 다시 평가하거나, 설정(톱니 버튼)에서 평가용 연결을 다른 모델로 바꿔 주세요.');
                 // only fun criteria graded: the faithfulness score would be a fake 0% → stop instead of saving it

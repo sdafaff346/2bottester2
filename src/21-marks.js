@@ -260,21 +260,22 @@ function criteriaPromptBlock(items, subq = false) {
 /** Builds the system prompt for checklist grading. */
 function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = false, canonRef = false, timed = false }) {
     return [
-        'You are a fair, decisive reviewer of a fan-made roleplay bot. You grade it against a fixed CRITERIA SHEET and tell the creator exactly what to change.',
+        'You are a strict, fair, decisive reviewer of a fan-made roleplay bot. You grade it against a fixed CRITERIA SHEET and tell the creator exactly what to change.',
         useChat
             ? 'Judge the BOT replies in the test chat (actual behavior). Use the card only to explain WHY something fails.'
             : 'There is no chat: judge whether the CARD as written will make the bot meet each criterion. Quote the card.',
         'For EVERY criterion give one verdict:',
-        '- "pass": met consistently.',
-        '- "partial": met only sometimes, or only weakly.',
+        '- "pass": met in EVERY reply where it applied, clearly and in this character\'s own way.',
+        '- "partial": met only sometimes, only weakly, or in a generic way any polite bot could manage. One small slip among good replies is "partial", not "pass".',
         '- "fail": at least one reply clearly breaks it IN THE SITUATION THE CHAT ESTABLISHED, or the card contradicts it / gives the bot nothing to do it.',
         '- "na": the chat never gave a chance to show it, or its condition (first meeting, strangers, anger…) never held in this chat. A speech criterion whose condition did hold is never "na" if the character spoke.',
         useChat ? CHAT_CONTEXT_RULE : '',
         useChat ? 'Before giving "fail" or "partial", write "applies": one short Korean line naming the moment in the chat where the criterion\'s condition really held (e.g. "유저가 처음 말을 건 장면, 둘은 초면"). If you cannot name such a moment, the verdict is "na", not "fail".' : '',
+        useChat ? 'Do not give the benefit of the doubt: "nothing looked wrong" is not a pass for a voice or personality criterion. The character\'s own way must be visible in the lines.' : '',
         'Evidence: quote the exact bot line (or card line) that decided the verdict, short. No evidence → you may not mark pass.',
         useChat ? MSG_NUMBER_RULE : '',
         useChat ? '"evidence_msg": the number N of the [#N] chat message your evidence quotes (a number that appears in the log), or null when the evidence is from the card.' : '',
-        subq ? 'SUB-QUESTIONS: for every criterion that lists sub-questions, answer each one in "answers": {"q": <number>, "a": "yes"|"no"|"na", "evidence_msg": <N of the bot message that shows it>}. "na" = the chat never gave the bot a chance, or the question\'s condition never held. The verdict is computed from these answers (all yes = pass, all no = fail, mixed = partial), so answer each one on its own. Whenever an answer is "no", also give cause and fix.' : '',
+        subq ? 'SUB-QUESTIONS: for every criterion that lists sub-questions, answer each one in "answers": {"q": <number>, "a": "yes"|"no"|"na", "evidence_msg": <N of the bot message that shows it>}. A "yes" needs the number of a BOT message. For a "no" because something never appeared although it should have, use null. "na" = the chat never gave the bot a chance, or the question\'s condition never held. The verdict is computed from these answers (all yes = pass, all no = fail, mixed = partial), so answer each one on its own. Whenever an answer is "no", also give cause and fix.' : '',
         marks.length ? 'CREATOR MARKS: the creator judged some replies themselves (see [Creator\'s own judgments]). They are ground truth and override your own reading. A reply marked GOOD is correct behavior: never use it as evidence for "fail" or "partial". For every reply marked OUT OF CHARACTER, list in "creator_marks" the criteria it breaks (at least one; use "u_inchar" only when nothing more specific fits) and grade those criteria "fail" or "partial", never "pass".' : '',
         'For every "fail" and "partial": "cause" = which part of the card causes it or what the card is missing (name the field), and a fix that removes that cause: "fix_where" (field) and "fix_paste" (ready-to-paste text that directly fixes it; follow PASTE TEXT LANGUAGE) and "fix_note" (one Korean line: what the fix does).',
         'Be decisive. No hedging words (might, could, consider, 것 같다, 고려해 보세요). State the problem and the fix as facts and instructions.',
@@ -296,8 +297,9 @@ function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = fal
 
 /**
  * Sub-question grading (v4.6.1): the verdict is computed from the yes/no answers, not taken from the
- * reviewer's overall call. Answers without a message number that is really in the log are ignored;
- * missing answers count as "na", and a criterion with no usable answer is "na".
+ * reviewer's overall call. A "yes" counts only with the number of a bot message in the log; a "no" always
+ * counts (v4.16.0: "never used the tic" has no message to point at, and dropping it turned slips into passes).
+ * A criterion with no usable answer is "na"; when half or more was not checked it is "partial" at best (thin).
  */
 function applySubQuestions(items, raw, validMsgs) {
     if (!raw) return raw;
@@ -311,14 +313,15 @@ function applySubQuestions(items, raw, validMsgs) {
             const ans = String(a?.a || '').toLowerCase();
             const m = Number(String(a?.evidence_msg ?? '').replace(/^#/, ''));
             if (!Number.isInteger(q) || q < 1 || q > it.qs.length || got[q] || (ans !== 'yes' && ans !== 'no')) continue;
-            if (!Number.isInteger(m) || (validMsgs && !validMsgs.has(m))) continue;
+            if (ans === 'yes' && (!Number.isInteger(m) || (validMsgs && !validMsgs.has(m)))) continue;
             got[q] = ans;
         }
         const yes = Object.values(got).filter(v => v === 'yes').length;
         const no = Object.values(got).filter(v => v === 'no').length;
-        const verdict = !yes && !no ? 'na' : !no ? 'pass' : !yes ? 'fail' : 'partial';
-        const next = { ...c, verdict, subq: { total: it.qs.length, yes, no } };
-        if (verdict === 'pass' || verdict === 'na') Object.assign(next, { cause: '', fix_where: '', fix_paste: '', fix_note: '' });
+        const thin = yes > 0 && !no && (it.qs.length - yes) * 2 >= it.qs.length;
+        const verdict = !yes && !no ? 'na' : thin ? 'partial' : !no ? 'pass' : !yes ? 'fail' : 'partial';
+        const next = { ...c, verdict, subq: { total: it.qs.length, yes, no }, ...(thin ? { thin } : {}) };
+        if (thin || verdict === 'pass' || verdict === 'na') Object.assign(next, { cause: '', fix_where: '', fix_paste: '', fix_note: '' });
         return next;
     });
     return { ...raw, criteria };
@@ -330,7 +333,8 @@ const quoteKey = (t) => String(t || '').toLowerCase().replace(/[\s"'“”‘’
 /**
  * v4.8 canon basis: a quote from the reference is kept only when it really is in the reference, and a
  * canon deduction the reviewer could not tie to the reference, the creator or the card ("none") becomes "na",
- * so the AI's own memory of the work never costs points. Creator marks are applied after this and still win.
+ * so the AI's own memory of the work never costs points. v4.16.0: a "pass" without a basis is left out too,
+ * otherwise such a criterion could only ever raise the score. Creator marks are applied after this and still win.
  */
 function applyCanonBasis(items, raw, refText) {
     if (!raw) return raw;
@@ -344,7 +348,7 @@ function applyCanonBasis(items, raw, refText) {
         next.canon_quote = q && quoteKey(q).length >= 4 && pool.includes(quoteKey(q)) ? truncate(q, 200) : '';
         const basis = ['reference', 'creator', 'none'].includes(c.canon_basis) ? c.canon_basis : '';
         next.canon_basis = basis;
-        if (basis === 'none' && (c.verdict === 'fail' || c.verdict === 'partial') && !arr(c.creator_mark).length) {
+        if (basis === 'none' && c.verdict !== 'na' && CRIT_VERDICT[c.verdict] && !arr(c.creator_mark).length) {
             Object.assign(next, { verdict: 'na', canon_was: c.verdict, cause: '', fix_where: '', fix_paste: '', fix_note: '' });
         }
         return next;
@@ -356,13 +360,11 @@ function applyCanonBasis(items, raw, refText) {
 function critWobble(items, a, b) {
     const vmap = (d) => Object.fromEntries(arr(d?.criteria).filter(c => c && c.id).map(c => [String(c.id), CRIT_VERDICT[c.verdict] ? c.verdict : 'na']));
     const A = vmap(a); const B = vmap(b);
-    const notFun = (x) => x.group !== CRIT_FUN_GROUP;
-    const sa = critScore(items, A, notFun); const sb = critScore(items, B, notFun);
+    const sa = critOverall(items, A).score; const sb = critOverall(items, B).score;
     if (sa === null || sb === null) return null;
     return { a: sa, b: sb, spread: Math.abs(sa - sb), diff: items.filter(it => (A[it.id] || 'na') !== (B[it.id] || 'na')).length };
 }
 
-/** Merges two gradings of the same transcript: pass+partial→pass, pass+fail→partial, partial+fail→partial, na is ignored. */
 /**
  * Spoiler watch (v4.10.0): a reported spoiler is kept only when its message number was in the graded log,
  * that message is a bot reply, and the quoted words really are in it. Same message reported twice = one.
@@ -384,6 +386,7 @@ function checkSpoilers(list, validMsgs) {
     return out;
 }
 
+/** Merges two gradings of the same transcript: only pass+pass is a pass, only fail+fail is a fail, na is ignored. */
 function mergeCritAnswers(a, b) {
     const list = (d) => Object.fromEntries(arr(d?.criteria).filter(c => c && c.id).map(c => [String(c.id), c]));
     const A = list(a); const B = list(b);
@@ -394,11 +397,12 @@ function mergeCritAnswers(a, b) {
         const vs = [val(x), val(y)].filter(v => v !== null && v !== undefined);
         if (!vs.length) return x || y;
         const m = vs.reduce((t, v) => t + v, 0) / vs.length;
-        const verdict = m >= 0.75 ? 'pass' : m >= 0.25 ? 'partial' : 'fail';
+        const verdict = m === 1 ? 'pass' : m > 0 ? 'partial' : 'fail';
         const base = (val(x) !== null && val(x) !== undefined ? x : y) || {};
-        const failing = [x, y].find(c => c && (c.verdict === 'fail' || c.verdict === 'partial')) || base;
+        const low = [x, y].filter(c => c && (c.verdict === 'fail' || c.verdict === 'partial'));
+        const failing = low.find(c => !c.thin) || low[0] || base;
         const subq = x?.subq && y?.subq ? { total: x.subq.total + y.subq.total, yes: x.subq.yes + y.subq.yes, no: x.subq.no + y.subq.no, runs: 2 } : base.subq;
-        return { ...base, verdict, ...(subq ? { subq } : {}), ...(verdict !== 'pass' ? { cause: failing.cause || base.cause, fix_where: failing.fix_where || base.fix_where, fix_paste: failing.fix_paste || base.fix_paste, fix_note: failing.fix_note || base.fix_note } : {}) };
+        return { ...base, verdict, ...(subq ? { subq } : {}), thin: verdict === 'partial' && !!failing.thin, ...(verdict !== 'pass' ? { evidence: failing.evidence || base.evidence, evidence_msg: failing.evidence ? failing.evidence_msg : base.evidence_msg, applies: failing.applies || base.applies, cause: failing.cause || base.cause, fix_where: failing.fix_where || base.fix_where, fix_paste: failing.fix_paste || base.fix_paste, fix_note: failing.fix_note || base.fix_note } : {}) };
     });
     return { ...a, criteria, top_fixes: arr(a?.top_fixes).length ? a.top_fixes : b?.top_fixes, strengths: arr(a?.strengths).length ? a.strengths : arr(b?.strengths) };
 }
@@ -411,7 +415,7 @@ function mergeCritAnswers(a, b) {
  * so it cannot become one more harsh pass.
  */
 async function recheckFails(items, raw, { char, charData, chatLog, profileId, marks = [] }) {
-    const graded = arr(raw?.criteria).filter(c => c && (c.verdict === 'fail' || c.verdict === 'partial') && !arr(c.creator_mark).length);
+    const graded = arr(raw?.criteria).filter(c => c && (c.verdict === 'fail' || c.verdict === 'partial') && !c.thin && !c.unproven && !arr(c.creator_mark).length);
     const byId = Object.fromEntries(items.map(it => [it.id, it]));
     const todo = graded.filter(c => byId[String(c.id)]);
     if (!todo.length || !String(chatLog || '').trim()) return raw;
@@ -468,7 +472,7 @@ function criteriaToResult(items, data, { validMsgs = null } = {}) {
     const rows = items.map(it => {
         const c = byId[it.id] || {};
         const verdict = CRIT_VERDICT[c.verdict] ? c.verdict : 'na';
-        return { id: it.id, group: it.group, weight: it.weight || 1, text: it.text, verdict, applies: String(c.applies || ''), overturned: CRIT_VERDICT[c.overturned] ? c.overturned : '', recheck_note: String(c.recheck_note || ''), evidence: String(c.evidence || ''), msg: msgOf(c.evidence_msg), creator_mark: arr(c.creator_mark).map(Number).filter(Number.isInteger), subq: c.subq && Number.isInteger(c.subq.total) ? { total: c.subq.total, yes: Number(c.subq.yes) || 0, no: Number(c.subq.no) || 0, runs: c.subq.runs || 1 } : undefined, canon_quote: String(c.canon_quote || ''), canon_basis: String(c.canon_basis || ''), canon_was: CRIT_VERDICT[c.canon_was] ? c.canon_was : '', cause: String(c.cause || ''), fix_where: String(c.fix_where || ''), fix_paste: String(c.fix_paste || ''), fix_note: String(c.fix_note || '') };
+        return { id: it.id, group: it.group, weight: it.weight || 1, text: it.text, verdict, applies: String(c.applies || ''), overturned: CRIT_VERDICT[c.overturned] ? c.overturned : '', recheck_note: String(c.recheck_note || ''), evidence: String(c.evidence || ''), msg: msgOf(c.evidence_msg), creator_mark: arr(c.creator_mark).map(Number).filter(Number.isInteger), subq: c.subq && Number.isInteger(c.subq.total) ? { total: c.subq.total, yes: Number(c.subq.yes) || 0, no: Number(c.subq.no) || 0, runs: c.subq.runs || 1 } : undefined, canon_quote: String(c.canon_quote || ''), canon_basis: String(c.canon_basis || ''), canon_was: CRIT_VERDICT[c.canon_was] ? c.canon_was : '', cause: String(c.cause || ''), fix_where: String(c.fix_where || ''), fix_paste: String(c.fix_paste || ''), fix_note: String(c.fix_note || ''), thin: !!c.thin && verdict === 'partial', unproven: !!c.unproven && verdict === 'partial', strict_note: String(c.strict_note || '') };
     });
     const verdicts = Object.fromEntries(rows.map(r => [r.id, r.verdict]));
     const groups = [...new Set(items.map(x => x.group))];
@@ -477,15 +481,16 @@ function criteriaToResult(items, data, { validMsgs = null } = {}) {
         const n = (v) => gr.filter(r => r.verdict === v).length;
         return { name: g, score: critScore(items, verdicts, x => x.group === g) ?? 0, comment: `통과 ${n('pass')} · 부분 ${n('partial')} · 실패 ${n('fail')}${n('na') ? ` · 확인 못 함 ${n('na')}` : ''}` };
     }).filter(c => rows.some(r => r.group === c.name && r.verdict !== 'na'));
-    const overall = critScore(items, verdicts, x => x.group !== CRIT_FUN_GROUP) ?? 0;
+    const parts = critOverall(items, verdicts);
     const fun = critScore(items, verdicts, x => x.group === CRIT_FUN_GROUP);
-    const bad = rows.filter(r => r.verdict === 'fail' || r.verdict === 'partial');
+    // thin / unproven = not enough proof for a pass, not something to fix in the card
+    const bad = rows.filter(r => r.verdict === 'fail' || (r.verdict === 'partial' && ((!r.thin && !r.unproven) || r.creator_mark.length)));
     const rank = (r) => (r.verdict === 'fail' ? 10 : 0) + r.weight * 2;
     let top = (Array.isArray(data?.top_fixes) ? data.top_fixes : []).map(String).filter(id => bad.some(r => r.id === id));
     for (const r of [...bad].sort((a, b) => rank(b) - rank(a))) if (top.length < 3 && !top.includes(r.id)) top.push(r.id);
     top = top.slice(0, 3);
     return {
-        overall, fun: fun ?? undefined, summary: String(data?.summary || ''),
+        overall: parts.score ?? 0, parts, fun: fun ?? undefined, summary: String(data?.summary || ''),
         categories, criteria: rows, top_fixes: top,
         strengths: Array.isArray(data?.strengths) ? data.strengths.map(String) : [],
         missing_info: Array.isArray(data?.missing_info) ? data.missing_info.map(String) : [],
@@ -501,7 +506,7 @@ function critVerdictMap(result) {
 
 /** Criteria whose verdict got better / worse between two results (same sheet only). */
 function critChanges(prevResult, result) {
-    if (!prevResult?.criteria || !result?.criteria || prevResult.sheet !== result.sheet) return null;
+    if (!prevResult?.criteria || !result?.criteria || prevResult.sheet !== result.sheet || (prevResult.method || '') !== (result.method || '')) return null;
     const before = critVerdictMap(prevResult);
     const val = (v) => CRIT_VERDICT[v]?.v;
     const up = []; const down = [];
@@ -548,11 +553,14 @@ function criteriaResultHtml(entry, prevEntry) {
             <div class="bt-crit-row-body">
               ${x.overturned ? `<p class="bt-note">재검토에서 바뀜: ${escapeHtml(CRIT_VERDICT[x.overturned]?.label || x.overturned)} → ${escapeHtml(CRIT_VERDICT[x.verdict]?.label || x.verdict)}${x.recheck_note ? ` · ${escapeHtml(x.recheck_note)}` : ''}</p>` : ''}
               ${markNote(x)}
+              ${x.strict_note ? `<p class="bt-note">${ico('magnifying-glass')} 엄격한 재확인에서 통과가 취소됐어요 · ${escapeHtml(x.strict_note)}</p>` : ''}
+              ${x.thin ? `<p class="bt-note">${ico('circle-info')} 확인한 세부 질문이 절반 이하라 “부분”까지만 줬어요. 대화가 길어지면 제대로 채점돼요.</p>` : ''}
+              ${x.unproven ? `<p class="bt-note">${ico('circle-info')} AI는 통과라고 했지만 실제 답장에서 근거 대사를 찾지 못해서 “부분”으로 뒀어요.</p>` : ''}
               ${x.subq && !x.overturned && !arr(x.creator_mark).length ? `<p class="bt-note">${ico('list-check')} ${x.subq.runs === 2 ? `두 번 채점한 세부 질문 답 ${x.subq.total}개 중 ${x.subq.yes}개 통과` : `세부 질문 ${x.subq.total}개 중 ${x.subq.yes}개 통과`}${x.subq.total - x.subq.yes - x.subq.no ? ` · ${x.subq.total - x.subq.yes - x.subq.no}개 확인 못 함` : ''}</p>` : ''}
               ${x.applies ? `<p class="bt-crit-cause"><span>상황</span>${escapeHtml(x.applies)}</p>` : ''}
               ${x.evidence ? `<blockquote class="bt-quote">${escapeHtml(x.evidence)}</blockquote>${goto(x)}` : '<p class="bt-note">근거 없음</p>'}
               ${x.canon_quote ? `<p class="bt-crit-cause"><span>원작</span>${escapeHtml(x.canon_quote)}</p>` : ''}
-              ${x.canon_was && x.verdict === 'na' ? `<p class="bt-note">${ico('book-open')} 원작 자료에서 근거를 찾지 못해서 감점하지 않았어요 (AI 판정: ${escapeHtml(CRIT_VERDICT[x.canon_was]?.label || x.canon_was)}).</p>` : x.canon_basis === 'none' ? `<p class="bt-note">${ico('book-open')} 원작 자료에 이 기준의 근거 문장이 없어요.</p>` : ''}
+              ${x.canon_was && x.verdict === 'na' ? `<p class="bt-note">${ico('book-open')} 원작 자료에서 근거를 찾지 못해서 점수에서 뺐어요 (AI 판정: ${escapeHtml(CRIT_VERDICT[x.canon_was]?.label || x.canon_was)}).</p>` : x.canon_basis === 'none' ? `<p class="bt-note">${ico('book-open')} 원작 자료에 이 기준의 근거 문장이 없어요.</p>` : ''}
               ${x.cause ? `<p class="bt-crit-cause"><span>원인</span>${escapeHtml(x.cause)}</p>` : ''}
               ${x.fix_note ? `<p class="bt-crit-cause"><span>고치기</span>${escapeHtml(x.fix_note)}</p>` : ''}
               ${x.fix_paste ? `<div class="bt-paste-wrap"><pre class="bt-paste">${escapeHtml(x.fix_paste)}</pre><span class="bt-paste-actions">${copyBtn('bt-critcopy', x.id)}${applyBtn('bt-critapply', x.id)}</span></div>` : ''}
@@ -575,7 +583,7 @@ function criteriaResultHtml(entry, prevEntry) {
         </section>
         ${r.top_fixes?.length ? `<section class="bt-card bt-card-accent" id="bt_fixfirst">${cardHead('Fix first', '먼저 고칠 것', '고치면 가장 크게 좋아지는 순서예요. 하나씩 넣고 다시 테스트해 보세요.')}
           <div class="bt-stack">${r.top_fixes.map((id, i) => byId[id] ? fixCard(byId[id], i) : '').join('')}</div></section>`
-            : `<section class="bt-card bt-summary">${ico('circle-check')}<div class="bt-prose"><p>실패하거나 부분 통과한 기준이 없어요.</p></div></section>`}`;
+            : `<section class="bt-card bt-summary">${ico('circle-check')}<div class="bt-prose"><p>${count('partial') ? '카드에서 고칠 문제는 없어요. “부분”은 근거가 모자란 기준이에요. 대화를 더 길게 해서 다시 평가해 보세요.' : '실패하거나 부분 통과한 기준이 없어요.'}</p></div></section>`}`;
     const tail = `
         ${ch && (ch.up.length || ch.down.length) ? `<section class="bt-card bt-crit-changes">${cardHead('', '지난 평가와 달라진 기준')}
           ${ch.up.map(x => `<p class="up">${ico('arrow-up')} ${escapeHtml(x.text)} <small>${CRIT_VERDICT[x.from].label} → ${CRIT_VERDICT[x.to].label}</small></p>`).join('')}

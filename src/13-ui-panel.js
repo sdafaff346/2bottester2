@@ -89,7 +89,7 @@ function comparablePrev(history, entry) {
     const last = list.find(h => h.mode === entry.mode) || list[0]; // explain against the closest kind of result
     const why = last.mode !== entry.mode ? '평가 방식(채팅 평가 / 카드만 평가)이 달라서'
         : sheetOf(last) !== sheetOf(entry) ? '평가 기준표가 바뀌어서'
-            : methodOf(last) !== methodOf(entry) ? '채점 방식(세부 질문 채점)이 달라서'
+            : methodOf(last) !== methodOf(entry) ? '채점 방식이 달라서'
             : rangeOf(last) !== rangeOf(entry) ? '평가한 메시지 범위가 달라서'
                 : '테스트 대화가 달라서';
     return [null, `지난 결과와 ${why} 점수를 비교하지 않았어요. 같은 대화로 비교하려면 테스트 탭의 “같은 대본으로 테스트”를 켜 두세요.`];
@@ -331,7 +331,7 @@ ${doctorPageHtml()}
             <option value="criteria">평가 기준표로 채점 (추천 · 통과/부분/실패)</option>
             <option value="classic">예전 방식 (0~100점 느낌으로)</option>
           </select>`, '기준표는 준비 탭에서 고쳐요')}
-        <div class="bt-switches">${toggle('failrecheck', '감점 다시 확인하기 (추천)', '실패·부분 항목만 한 번 더 살펴서, 대화에서 정한 상황(예: “이미 친한 사이”)을 무시한 감점이면 취소해요. 감점을 더하지는 않아요. 실패가 있을 때만 요청이 한 번 늘어요.')}${toggle('evaltwice', '두 번 채점해서 합치기', '같은 대화라도 채점이 흔들려요. 두 번 채점하면 더 믿을 만하지만 평가 시간·비용이 두 배예요. 수정 검증은 항상 두 번 채점해요.')}${toggle('subq', '세부 질문으로 채점 (추천)', '원작 기준마다 예/아니요 질문 2~4개를 만들고, 통과·부분·실패를 그 답으로 정해요. 판정이 덜 흔들려요. 기준표를 새로 만들 때부터 적용돼요.')}</div>
+        <div class="bt-switches">${toggle('failrecheck', '감점 다시 확인하기 (추천)', '실패·부분 항목만 한 번 더 살펴서, 대화에서 정한 상황(예: “이미 친한 사이”)을 무시한 감점이면 취소해요. 감점을 더하지는 않아요. 실패가 있을 때만 요청이 한 번 늘어요.')}${toggle('passrecheck', '통과 엄격하게 다시 보기 (추천)', '캐릭터·재미 기준의 통과를 한 번 더 살펴서, 흐릿하거나 아무 봇이나 할 수 있는 답장이면 통과를 취소해요. 점수가 후해지는 걸 막아요. 평가마다 요청이 한 번 늘어요.')}${toggle('evaltwice', '두 번 채점해서 합치기', '같은 대화라도 채점이 흔들려요. 두 번 채점하면 더 믿을 만하지만 평가 시간·비용이 두 배예요. 수정 검증은 항상 두 번 채점해요.')}${toggle('subq', '세부 질문으로 채점 (추천)', '원작 기준마다 예/아니요 질문 2~4개를 만들고, 통과·부분·실패를 그 답으로 정해요. 판정이 덜 흔들려요. 기준표를 새로 만들 때부터 적용돼요.')}</div>
         ${field('고칠 문장 언어', `<select id="bt_pastelang" class="bt-input">
             <option value="card">카드와 같은 언어 (추천)</option>
             <option value="ko">한국어</option>
@@ -613,6 +613,7 @@ function bindPanel() {
     bindCheck('autoeval', 'autoEvalAfterTest');
     bindCheck('benchscript', 'benchScript');
     bindCheck('failrecheck', 'failRecheck');
+    bindCheck('passrecheck', 'passRecheck');
     bindCheck('backupon', 'backupOn');
     $id('backupon')?.addEventListener('change', () => { renderBackupStatus(); if (getSettings().backupOn) scheduleBackup(); });
     bindCheck('evaltwice', 'evalTwice');

@@ -62,11 +62,12 @@ function renderAbCompare(data) {
     if (!a || !b) { el.innerHTML = ''; return; }
     const sa = a.eval ? Number(a.eval.overall) || 0 : null;
     const sb = b.eval ? Number(b.eval.overall) || 0 : null;
+    const sameMethod = !a.eval?.crit || !b.eval?.crit || (a.eval.method || '') === (b.eval.method || '');
     const catNames = [...new Set([...arr(a.eval?.categories), ...arr(b.eval?.categories)].map(c => c.name))];
     const catScore = (run, name) => { const c = arr(run.eval?.categories).find(x => x.name === name); return c ? Math.round(Number(c.score) || 0) : null; };
     const rows = catNames.map(n => {
         const x = catScore(a, n); const y = catScore(b, n);
-        const d = x !== null && y !== null ? y - x : null;
+        const d = sameMethod && x !== null && y !== null ? y - x : null;
         return `<div class="bt-ab-cat"><span>${escapeHtml(n)}</span><b>${x ?? '—'}</b><b>${y ?? '—'}</b><span class="bt-delta ${d > 0 ? 'up' : d < 0 ? 'down' : ''}">${d === null ? '' : d === 0 ? '±0' : `${d > 0 ? '+' : ''}${d}`}</span></div>`;
     }).join('');
     const turns = a.script.map((msg, i) => `
@@ -83,7 +84,8 @@ function renderAbCompare(data) {
         ${cdiff.up.map(x => `<p class="up">${ico('arrow-up')} ${escapeHtml(x.text)} <small>A보다 B가 나아짐</small></p>`).join('')}
         ${cdiff.down.map(x => `<p class="down">${ico('arrow-down')} ${escapeHtml(x.text)} <small>B에서 나빠짐${x.weight >= 3 ? ' · ★★★' : ''}</small></p>`).join('')}</section>`
         : cdiff ? `<section class="bt-card bt-summary">${ico('equals')}<div class="bt-prose"><p>기준별 판정은 A와 B가 같아요.</p></div></section>` : '';
-    const verdict = sa === null || sb === null ? '한쪽이 평가 전이라 점수 비교는 못 했어요.'
+    const verdict = !sameMethod && sa !== null && sb !== null ? 'A와 B를 매긴 채점 방식이 달라서 점수를 비교할 수 없어요. A 테스트를 새로 돌려 주세요.'
+        : sa === null || sb === null ? '한쪽이 평가 전이라 점수 비교는 못 했어요.'
         : sb - sa >= 3 ? `수정 후(B)가 ${sb - sa}점 더 높아요. 고친 게 효과가 있었어요.`
         : sa - sb >= 3 ? `수정 후(B)가 ${sa - sb}점 낮아요. 되돌리거나 다른 방향으로 고쳐 보세요.`
         : '점수 차이가 거의 없어요 (±2점은 평가 오차 범위예요). 아래 답장을 직접 비교해 보세요.';
@@ -91,7 +93,7 @@ function renderAbCompare(data) {
         <section class="bt-card bt-hero bt-hero-dual">
             <div class="bt-hero-pair">
                 <div class="bt-hero-cell">${sa === null ? '<div class="bt-ring bt-ring-md"></div>' : ringHtml(sa, 'md')}<span class="bt-hero-caption">A · 수정 전</span></div>
-                <div class="bt-hero-cell">${sb === null ? '<div class="bt-ring bt-ring-md"></div>' : ringHtml(sb, 'md')}<span class="bt-hero-caption">B · 수정 후 ${sa !== null && sb !== null ? deltaHtml(sb, sa) : ''}</span></div>
+                <div class="bt-hero-cell">${sb === null ? '<div class="bt-ring bt-ring-md"></div>' : ringHtml(sb, 'md')}<span class="bt-hero-caption">B · 수정 후 ${sa !== null && sb !== null && sameMethod ? deltaHtml(sb, sa) : ''}</span></div>
             </div>
             <div class="bt-hero-meta bt-hero-meta-center">
                 <span class="bt-eyebrow">A / B</span>

@@ -73,6 +73,7 @@ const defaultSettings = Object.freeze({
     evalMode: 'criteria',     // criteria = grade against the per-character checklist | classic = felt 0-100 scores
     benchScript: true,        // reuse one test script per character so scores can be compared
     failRecheck: true,        // re-check every fail/partial once and undo deductions that ignore the chat's situation
+    passRecheck: true,        // v4.16.0: re-check character and fun passes once and take back undeserved ones
     evalTwice: false,         // grade every result twice and merge (steadier scores; verification always does)
     subQuestions: true,       // v4.6.1: canon criteria get 2-4 yes/no sub-questions; the verdict is computed from the answers
     backupOn: true,           // v4.5: copy per-character data to the SillyTavern server (user/files)

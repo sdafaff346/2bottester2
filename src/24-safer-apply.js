@@ -99,7 +99,7 @@ async function setVerifyState(char, itemId, patch) {
 /** Evaluated test runs made on exactly the card this change started from. */
 function baselineRunsFor(cd, item) {
     const sheet = getSettings().evalMode === 'classic' ? null : critHash(critItems(cd));
-    const method = getSettings().subQuestions && critItems(cd).some(x => arr(x.qs).length) ? 'subq' : '';
+    const method = critMethod(getSettings().subQuestions && critItems(cd).some(x => arr(x.qs).length), getSettings().passRecheck);
     return arr(cd.runs).filter(r => r.eval && r.time < item.time
         && (r.epoch ?? -1) === item.epochBefore
         && (!item.beforeHash || !r.cardHash || r.cardHash === item.beforeHash)
@@ -108,7 +108,7 @@ function baselineRunsFor(cd, item) {
 
 /** Criteria that got better in every B run / worse in any B run, compared with the A run. */
 function critRunDiff(aEval, bEvals, cd) {
-    if (!aEval?.crit || !bEvals.every(b => b?.crit && b.sheet === aEval.sheet)) return null;
+    if (!aEval?.crit || !bEvals.every(b => b?.crit && b.sheet === aEval.sheet && (b.method || '') === (aEval.method || ''))) return null;
     const val = (v) => CRIT_VERDICT[v]?.v;
     const items = cd?.criteria?.items || [];
     const name = (id) => items.find(x => x.id === id)?.text || id;
@@ -377,6 +377,8 @@ async function verifyApply(itemId) {
             if (!b?.eval) throw new Error('검증 테스트가 중간에 멈췄어요');
             bRuns.push(b);
         }
+        // a run graded more leniently (e.g. its pass re-check failed) would look like an improvement
+        if (bRuns.some(b => (b.eval.method || '') !== (aRuns[0].eval.method || ''))) throw new Error('수정 전과 후의 채점 방식이 달라서(통과 재확인이 실패했을 수 있어요) 판정하지 않았어요');
         const avg = (rs, f) => rs.reduce((t, r) => t + (Number(f(r)) || 0), 0) / rs.length;
         const hasFun = (rs) => rs.every(r => Number.isFinite(Number(r.eval?.fun)));
         const scoreA = avg(aRuns, r => r.eval.overall); const scoreB = avg(bRuns, r => r.eval.overall);

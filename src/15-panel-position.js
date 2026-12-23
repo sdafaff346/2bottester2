@@ -464,7 +464,7 @@ function renderResult(entry, prevEntry, cmpNote = '') {
                 <div class="bt-hero-sub">${deltaHtml(overall, prevOverall)}<span>${escapeHtml(when)}</span></div>
             </div>
         </section>`}
-        ${critParts ? critParts.head : ''}
+        ${strictScoreNotes(entry)}${critParts ? critParts.head : ''}
         ${cmpHtml}${judgeNote}${wobbleHtml}
         ${r.summary ? `<section class="bt-card bt-summary">${ico('quote-left')}<div class="bt-prose">${prose(r.summary)}</div></section>` : ''}
         ${entry.nsfwUsed ? `<section class="bt-card bt-nsfw-eval-info">
@@ -570,7 +570,7 @@ function renderHistory(history) {
         return `<button type="button" class="bt-hist-item" data-idx="${i}">
             <span class="bt-hist-score" style="color:${scoreColor(sc)}">${sc}<small>%</small></span>
             <span class="bt-hist-date">${escapeHtml(new Date(h.time).toLocaleString())}</span>
-            <span class="bt-tag bt-tag-ghost">${h.mode === 'card' ? '카드' : k ? `대본 ${k}` : '대화'}</span>${h.lang && TEST_LANGS[h.lang] ? `<span class="bt-tag bt-tag-ghost">${TEST_LANGS[h.lang].label}</span>` : ''}
+            <span class="bt-tag bt-tag-ghost">${h.mode === 'card' ? '카드' : k ? `대본 ${k}` : '대화'}</span>${h.lang && TEST_LANGS[h.lang] ? `<span class="bt-tag bt-tag-ghost">${TEST_LANGS[h.lang].label}</span>` : ''}${h.result?.criteria && !isStrictMethod(h.result.method) ? '<span class="bt-tag bt-tag-ghost">예전 채점</span>' : ''}
         </button>`;
     }).join('');
     el.querySelectorAll('.bt-hist-item').forEach(item => item.addEventListener('click', () => {

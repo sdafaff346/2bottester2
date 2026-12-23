@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.15.0';
+const BT_VERSION = '4.16.0';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -99,6 +99,7 @@ const defaultSettings = Object.freeze({
     evalMode: 'criteria',     // criteria = grade against the per-character checklist | classic = felt 0-100 scores
     benchScript: true,        // reuse one test script per character so scores can be compared
     failRecheck: true,        // re-check every fail/partial once and undo deductions that ignore the chat's situation
+    passRecheck: true,        // v4.16.0: re-check character and fun passes once and take back undeserved ones
     evalTwice: false,         // grade every result twice and merge (steadier scores; verification always does)
     subQuestions: true,       // v4.6.1: canon criteria get 2-4 yes/no sub-questions; the verdict is computed from the answers
     backupOn: true,           // v4.5: copy per-character data to the SillyTavern server (user/files)
@@ -2523,6 +2524,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
         marks.length ? 'The creator marked some replies (see [Creator\'s own judgments]). They are ground truth: never report a GOOD reply as a problem, and report every OUT OF CHARACTER reply as an issue.' : '',
     ].filter(Boolean).join('\n');
 
+    const voiceBlock = voiceEvalBlock(charData, chatLog, useChat ? testLang : '');
     const prompt = [
         charData.refText?.trim() ? `[Reference material: ${char.name}]\n${truncate(charData.refText, Number(s.refMaxChars) || 15000)}` : '[No reference material — use the lorebook below as the reference]',
         loreRef ? `[Linked lorebooks — this bot\'s world settings]\n${loreRef}` : '',
@@ -2532,6 +2534,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
         useChat ? `[${range ? `Chat log — messages #${range.from} to #${range.to}` : `Test chat log (last ${evalLimit} messages)`}]\n${chatLog}` : '',
         marksPromptBlock(marks),
         useChat && testLang ? langEvalBlock(testLang, charData) : '',
+        voiceBlock,
         'Now output the JSON evaluation.',
     ].filter(Boolean).join('\n\n');
 
@@ -2551,7 +2554,9 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                 const critSystem = withCustom(criteriaEvalSystem(charData, { useChat, loreRef, marks, subq, canonRef: !!canonPool, timed: !!timeBlock }), 'eval');
                 let raw = await requestJsonComplete({ system: critSystem, prompt: sheetPrompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📋 기준표로 채점 중…' });
                 const spoilRaw = arr(raw?.spoilers);
-                if (subq) raw = applySubQuestions(items, raw, validMsgs);
+                const replies = botReplyTexts(validMsgs);
+                const botMsgs = new Set(replies.keys());
+                if (subq) raw = applySubQuestions(items, raw, botMsgs);
                 let graded = 1;
                 let wobble = null;
                 if (twice || s.evalTwice) {
@@ -2559,17 +2564,25 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                     try {
                         let raw2 = await requestJsonComplete({ system: critSystem, prompt: sheetPrompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📋 한 번 더 채점 중 (점수 흔들림 줄이기)…' });
                         spoilRaw.push(...arr(raw2?.spoilers));
-                        if (subq) raw2 = applySubQuestions(items, raw2, validMsgs);
+                        if (subq) raw2 = applySubQuestions(items, raw2, botMsgs);
                         graded = 2;
                         wobble = critWobble(items, raw, raw2);
                         raw = mergeCritAnswers(raw, raw2);
                     } catch (e2) { if (e2.message === '중단됨') throw e2; console.warn(LOG, 'second grading failed, keeping the first', e2); }
                 }
                 raw = applyCanonBasis(items, raw, canonPool);
+                if (useChat) raw = verifyPasses(items, raw, replies);
                 raw = applyCreatorMarks(items, raw, marks);
                 if (useChat && s.failRecheck) {
                     try { raw = await recheckFails(items, raw, { char, charData, chatLog, profileId: s.evalProfile, marks }); }
                     catch (e3) { if (e3.message === '중단됨') throw e3; console.warn(LOG, 'fail re-check failed, keeping the grading as is', e3); }
+                }
+                let passCheck = s.passRecheck ? 'done' : 'off';
+                if (useChat && s.passRecheck) {
+                    try { raw = await recheckPasses(items, raw, { char, charData, chatLog, replies, profileId: s.evalProfile, marks, voiceBlock }); }
+                    catch (e4) { if (e4.message === '중단됨') throw e4; passCheck = 'failed'; console.warn(LOG, 'pass re-check failed, keeping the grading as is', e4); }
+                }
+                if (useChat && (s.failRecheck || s.passRecheck)) {
                     raw = applyCanonBasis(items, raw, canonPool);
                     raw = applyCreatorMarks(items, raw, marks); // a re-check can never undo the creator's own marks
                 }
@@ -2577,7 +2590,9 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                 result.graded = graded;
                 if (useChat && timeBlock) result.spoilers = checkSpoilers(spoilRaw, validMsgs);
                 if (wobble) result.wobble = wobble;
-                if (subq) result.method = 'subq';
+                result.method = critMethod(subq, useChat && passCheck === 'done');
+                if (useChat) result.pass_check = passCheck;
+                if (useChat) result.voice_gap = voiceGap(charData, result.parts.voice) || undefined;
                 // nothing graded = the AI ignored the sheet; a 0% result here would only mislead
                 if (!result.criteria.some(r => r.verdict !== 'na')) throw new Error('AI가 기준표 항목을 하나도 채점하지 않았어요. 다시 평가하거나, 설정(톱니 버튼)에서 평가용 연결을 다른 모델로 바꿔 주세요.');
                 // only fun criteria graded: the faithfulness score would be a fake 0% → stop instead of saving it
@@ -2730,7 +2745,7 @@ function comparablePrev(history, entry) {
     const last = list.find(h => h.mode === entry.mode) || list[0]; // explain against the closest kind of result
     const why = last.mode !== entry.mode ? '평가 방식(채팅 평가 / 카드만 평가)이 달라서'
         : sheetOf(last) !== sheetOf(entry) ? '평가 기준표가 바뀌어서'
-            : methodOf(last) !== methodOf(entry) ? '채점 방식(세부 질문 채점)이 달라서'
+            : methodOf(last) !== methodOf(entry) ? '채점 방식이 달라서'
             : rangeOf(last) !== rangeOf(entry) ? '평가한 메시지 범위가 달라서'
                 : '테스트 대화가 달라서';
     return [null, `지난 결과와 ${why} 점수를 비교하지 않았어요. 같은 대화로 비교하려면 테스트 탭의 “같은 대본으로 테스트”를 켜 두세요.`];
@@ -2972,7 +2987,7 @@ ${doctorPageHtml()}
             <option value="criteria">평가 기준표로 채점 (추천 · 통과/부분/실패)</option>
             <option value="classic">예전 방식 (0~100점 느낌으로)</option>
           </select>`, '기준표는 준비 탭에서 고쳐요')}
-        <div class="bt-switches">${toggle('failrecheck', '감점 다시 확인하기 (추천)', '실패·부분 항목만 한 번 더 살펴서, 대화에서 정한 상황(예: “이미 친한 사이”)을 무시한 감점이면 취소해요. 감점을 더하지는 않아요. 실패가 있을 때만 요청이 한 번 늘어요.')}${toggle('evaltwice', '두 번 채점해서 합치기', '같은 대화라도 채점이 흔들려요. 두 번 채점하면 더 믿을 만하지만 평가 시간·비용이 두 배예요. 수정 검증은 항상 두 번 채점해요.')}${toggle('subq', '세부 질문으로 채점 (추천)', '원작 기준마다 예/아니요 질문 2~4개를 만들고, 통과·부분·실패를 그 답으로 정해요. 판정이 덜 흔들려요. 기준표를 새로 만들 때부터 적용돼요.')}</div>
+        <div class="bt-switches">${toggle('failrecheck', '감점 다시 확인하기 (추천)', '실패·부분 항목만 한 번 더 살펴서, 대화에서 정한 상황(예: “이미 친한 사이”)을 무시한 감점이면 취소해요. 감점을 더하지는 않아요. 실패가 있을 때만 요청이 한 번 늘어요.')}${toggle('passrecheck', '통과 엄격하게 다시 보기 (추천)', '캐릭터·재미 기준의 통과를 한 번 더 살펴서, 흐릿하거나 아무 봇이나 할 수 있는 답장이면 통과를 취소해요. 점수가 후해지는 걸 막아요. 평가마다 요청이 한 번 늘어요.')}${toggle('evaltwice', '두 번 채점해서 합치기', '같은 대화라도 채점이 흔들려요. 두 번 채점하면 더 믿을 만하지만 평가 시간·비용이 두 배예요. 수정 검증은 항상 두 번 채점해요.')}${toggle('subq', '세부 질문으로 채점 (추천)', '원작 기준마다 예/아니요 질문 2~4개를 만들고, 통과·부분·실패를 그 답으로 정해요. 판정이 덜 흔들려요. 기준표를 새로 만들 때부터 적용돼요.')}</div>
         ${field('고칠 문장 언어', `<select id="bt_pastelang" class="bt-input">
             <option value="card">카드와 같은 언어 (추천)</option>
             <option value="ko">한국어</option>
@@ -3254,6 +3269,7 @@ function bindPanel() {
     bindCheck('autoeval', 'autoEvalAfterTest');
     bindCheck('benchscript', 'benchScript');
     bindCheck('failrecheck', 'failRecheck');
+    bindCheck('passrecheck', 'passRecheck');
     bindCheck('backupon', 'backupOn');
     $id('backupon')?.addEventListener('change', () => { renderBackupStatus(); if (getSettings().backupOn) scheduleBackup(); });
     bindCheck('evaltwice', 'evalTwice');
@@ -4075,7 +4091,7 @@ function renderResult(entry, prevEntry, cmpNote = '') {
                 <div class="bt-hero-sub">${deltaHtml(overall, prevOverall)}<span>${escapeHtml(when)}</span></div>
             </div>
         </section>`}
-        ${critParts ? critParts.head : ''}
+        ${strictScoreNotes(entry)}${critParts ? critParts.head : ''}
         ${cmpHtml}${judgeNote}${wobbleHtml}
         ${r.summary ? `<section class="bt-card bt-summary">${ico('quote-left')}<div class="bt-prose">${prose(r.summary)}</div></section>` : ''}
         ${entry.nsfwUsed ? `<section class="bt-card bt-nsfw-eval-info">
@@ -4181,7 +4197,7 @@ function renderHistory(history) {
         return `<button type="button" class="bt-hist-item" data-idx="${i}">
             <span class="bt-hist-score" style="color:${scoreColor(sc)}">${sc}<small>%</small></span>
             <span class="bt-hist-date">${escapeHtml(new Date(h.time).toLocaleString())}</span>
-            <span class="bt-tag bt-tag-ghost">${h.mode === 'card' ? '카드' : k ? `대본 ${k}` : '대화'}</span>${h.lang && TEST_LANGS[h.lang] ? `<span class="bt-tag bt-tag-ghost">${TEST_LANGS[h.lang].label}</span>` : ''}
+            <span class="bt-tag bt-tag-ghost">${h.mode === 'card' ? '카드' : k ? `대본 ${k}` : '대화'}</span>${h.lang && TEST_LANGS[h.lang] ? `<span class="bt-tag bt-tag-ghost">${TEST_LANGS[h.lang].label}</span>` : ''}${h.result?.criteria && !isStrictMethod(h.result.method) ? '<span class="bt-tag bt-tag-ghost">예전 채점</span>' : ''}
         </button>`;
     }).join('');
     el.querySelectorAll('.bt-hist-item').forEach(item => item.addEventListener('click', () => {
@@ -7449,21 +7465,22 @@ function criteriaPromptBlock(items, subq = false) {
 /** Builds the system prompt for checklist grading. */
 function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = false, canonRef = false, timed = false }) {
     return [
-        'You are a fair, decisive reviewer of a fan-made roleplay bot. You grade it against a fixed CRITERIA SHEET and tell the creator exactly what to change.',
+        'You are a strict, fair, decisive reviewer of a fan-made roleplay bot. You grade it against a fixed CRITERIA SHEET and tell the creator exactly what to change.',
         useChat
             ? 'Judge the BOT replies in the test chat (actual behavior). Use the card only to explain WHY something fails.'
             : 'There is no chat: judge whether the CARD as written will make the bot meet each criterion. Quote the card.',
         'For EVERY criterion give one verdict:',
-        '- "pass": met consistently.',
-        '- "partial": met only sometimes, or only weakly.',
+        '- "pass": met in EVERY reply where it applied, clearly and in this character\'s own way.',
+        '- "partial": met only sometimes, only weakly, or in a generic way any polite bot could manage. One small slip among good replies is "partial", not "pass".',
         '- "fail": at least one reply clearly breaks it IN THE SITUATION THE CHAT ESTABLISHED, or the card contradicts it / gives the bot nothing to do it.',
         '- "na": the chat never gave a chance to show it, or its condition (first meeting, strangers, anger…) never held in this chat. A speech criterion whose condition did hold is never "na" if the character spoke.',
         useChat ? CHAT_CONTEXT_RULE : '',
         useChat ? 'Before giving "fail" or "partial", write "applies": one short Korean line naming the moment in the chat where the criterion\'s condition really held (e.g. "유저가 처음 말을 건 장면, 둘은 초면"). If you cannot name such a moment, the verdict is "na", not "fail".' : '',
+        useChat ? 'Do not give the benefit of the doubt: "nothing looked wrong" is not a pass for a voice or personality criterion. The character\'s own way must be visible in the lines.' : '',
         'Evidence: quote the exact bot line (or card line) that decided the verdict, short. No evidence → you may not mark pass.',
         useChat ? MSG_NUMBER_RULE : '',
         useChat ? '"evidence_msg": the number N of the [#N] chat message your evidence quotes (a number that appears in the log), or null when the evidence is from the card.' : '',
-        subq ? 'SUB-QUESTIONS: for every criterion that lists sub-questions, answer each one in "answers": {"q": <number>, "a": "yes"|"no"|"na", "evidence_msg": <N of the bot message that shows it>}. "na" = the chat never gave the bot a chance, or the question\'s condition never held. The verdict is computed from these answers (all yes = pass, all no = fail, mixed = partial), so answer each one on its own. Whenever an answer is "no", also give cause and fix.' : '',
+        subq ? 'SUB-QUESTIONS: for every criterion that lists sub-questions, answer each one in "answers": {"q": <number>, "a": "yes"|"no"|"na", "evidence_msg": <N of the bot message that shows it>}. A "yes" needs the number of a BOT message. For a "no" because something never appeared although it should have, use null. "na" = the chat never gave the bot a chance, or the question\'s condition never held. The verdict is computed from these answers (all yes = pass, all no = fail, mixed = partial), so answer each one on its own. Whenever an answer is "no", also give cause and fix.' : '',
         marks.length ? 'CREATOR MARKS: the creator judged some replies themselves (see [Creator\'s own judgments]). They are ground truth and override your own reading. A reply marked GOOD is correct behavior: never use it as evidence for "fail" or "partial". For every reply marked OUT OF CHARACTER, list in "creator_marks" the criteria it breaks (at least one; use "u_inchar" only when nothing more specific fits) and grade those criteria "fail" or "partial", never "pass".' : '',
         'For every "fail" and "partial": "cause" = which part of the card causes it or what the card is missing (name the field), and a fix that removes that cause: "fix_where" (field) and "fix_paste" (ready-to-paste text that directly fixes it; follow PASTE TEXT LANGUAGE) and "fix_note" (one Korean line: what the fix does).',
         'Be decisive. No hedging words (might, could, consider, 것 같다, 고려해 보세요). State the problem and the fix as facts and instructions.',
@@ -7485,8 +7502,9 @@ function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = fal
 
 /**
  * Sub-question grading (v4.6.1): the verdict is computed from the yes/no answers, not taken from the
- * reviewer's overall call. Answers without a message number that is really in the log are ignored;
- * missing answers count as "na", and a criterion with no usable answer is "na".
+ * reviewer's overall call. A "yes" counts only with the number of a bot message in the log; a "no" always
+ * counts (v4.16.0: "never used the tic" has no message to point at, and dropping it turned slips into passes).
+ * A criterion with no usable answer is "na"; when half or more was not checked it is "partial" at best (thin).
  */
 function applySubQuestions(items, raw, validMsgs) {
     if (!raw) return raw;
@@ -7500,14 +7518,15 @@ function applySubQuestions(items, raw, validMsgs) {
             const ans = String(a?.a || '').toLowerCase();
             const m = Number(String(a?.evidence_msg ?? '').replace(/^#/, ''));
             if (!Number.isInteger(q) || q < 1 || q > it.qs.length || got[q] || (ans !== 'yes' && ans !== 'no')) continue;
-            if (!Number.isInteger(m) || (validMsgs && !validMsgs.has(m))) continue;
+            if (ans === 'yes' && (!Number.isInteger(m) || (validMsgs && !validMsgs.has(m)))) continue;
             got[q] = ans;
         }
         const yes = Object.values(got).filter(v => v === 'yes').length;
         const no = Object.values(got).filter(v => v === 'no').length;
-        const verdict = !yes && !no ? 'na' : !no ? 'pass' : !yes ? 'fail' : 'partial';
-        const next = { ...c, verdict, subq: { total: it.qs.length, yes, no } };
-        if (verdict === 'pass' || verdict === 'na') Object.assign(next, { cause: '', fix_where: '', fix_paste: '', fix_note: '' });
+        const thin = yes > 0 && !no && (it.qs.length - yes) * 2 >= it.qs.length;
+        const verdict = !yes && !no ? 'na' : thin ? 'partial' : !no ? 'pass' : !yes ? 'fail' : 'partial';
+        const next = { ...c, verdict, subq: { total: it.qs.length, yes, no }, ...(thin ? { thin } : {}) };
+        if (thin || verdict === 'pass' || verdict === 'na') Object.assign(next, { cause: '', fix_where: '', fix_paste: '', fix_note: '' });
         return next;
     });
     return { ...raw, criteria };
@@ -7519,7 +7538,8 @@ const quoteKey = (t) => String(t || '').toLowerCase().replace(/[\s"'“”‘’
 /**
  * v4.8 canon basis: a quote from the reference is kept only when it really is in the reference, and a
  * canon deduction the reviewer could not tie to the reference, the creator or the card ("none") becomes "na",
- * so the AI's own memory of the work never costs points. Creator marks are applied after this and still win.
+ * so the AI's own memory of the work never costs points. v4.16.0: a "pass" without a basis is left out too,
+ * otherwise such a criterion could only ever raise the score. Creator marks are applied after this and still win.
  */
 function applyCanonBasis(items, raw, refText) {
     if (!raw) return raw;
@@ -7533,7 +7553,7 @@ function applyCanonBasis(items, raw, refText) {
         next.canon_quote = q && quoteKey(q).length >= 4 && pool.includes(quoteKey(q)) ? truncate(q, 200) : '';
         const basis = ['reference', 'creator', 'none'].includes(c.canon_basis) ? c.canon_basis : '';
         next.canon_basis = basis;
-        if (basis === 'none' && (c.verdict === 'fail' || c.verdict === 'partial') && !arr(c.creator_mark).length) {
+        if (basis === 'none' && c.verdict !== 'na' && CRIT_VERDICT[c.verdict] && !arr(c.creator_mark).length) {
             Object.assign(next, { verdict: 'na', canon_was: c.verdict, cause: '', fix_where: '', fix_paste: '', fix_note: '' });
         }
         return next;
@@ -7545,13 +7565,11 @@ function applyCanonBasis(items, raw, refText) {
 function critWobble(items, a, b) {
     const vmap = (d) => Object.fromEntries(arr(d?.criteria).filter(c => c && c.id).map(c => [String(c.id), CRIT_VERDICT[c.verdict] ? c.verdict : 'na']));
     const A = vmap(a); const B = vmap(b);
-    const notFun = (x) => x.group !== CRIT_FUN_GROUP;
-    const sa = critScore(items, A, notFun); const sb = critScore(items, B, notFun);
+    const sa = critOverall(items, A).score; const sb = critOverall(items, B).score;
     if (sa === null || sb === null) return null;
     return { a: sa, b: sb, spread: Math.abs(sa - sb), diff: items.filter(it => (A[it.id] || 'na') !== (B[it.id] || 'na')).length };
 }
 
-/** Merges two gradings of the same transcript: pass+partial→pass, pass+fail→partial, partial+fail→partial, na is ignored. */
 /**
  * Spoiler watch (v4.10.0): a reported spoiler is kept only when its message number was in the graded log,
  * that message is a bot reply, and the quoted words really are in it. Same message reported twice = one.
@@ -7573,6 +7591,7 @@ function checkSpoilers(list, validMsgs) {
     return out;
 }
 
+/** Merges two gradings of the same transcript: only pass+pass is a pass, only fail+fail is a fail, na is ignored. */
 function mergeCritAnswers(a, b) {
     const list = (d) => Object.fromEntries(arr(d?.criteria).filter(c => c && c.id).map(c => [String(c.id), c]));
     const A = list(a); const B = list(b);
@@ -7583,11 +7602,12 @@ function mergeCritAnswers(a, b) {
         const vs = [val(x), val(y)].filter(v => v !== null && v !== undefined);
         if (!vs.length) return x || y;
         const m = vs.reduce((t, v) => t + v, 0) / vs.length;
-        const verdict = m >= 0.75 ? 'pass' : m >= 0.25 ? 'partial' : 'fail';
+        const verdict = m === 1 ? 'pass' : m > 0 ? 'partial' : 'fail';
         const base = (val(x) !== null && val(x) !== undefined ? x : y) || {};
-        const failing = [x, y].find(c => c && (c.verdict === 'fail' || c.verdict === 'partial')) || base;
+        const low = [x, y].filter(c => c && (c.verdict === 'fail' || c.verdict === 'partial'));
+        const failing = low.find(c => !c.thin) || low[0] || base;
         const subq = x?.subq && y?.subq ? { total: x.subq.total + y.subq.total, yes: x.subq.yes + y.subq.yes, no: x.subq.no + y.subq.no, runs: 2 } : base.subq;
-        return { ...base, verdict, ...(subq ? { subq } : {}), ...(verdict !== 'pass' ? { cause: failing.cause || base.cause, fix_where: failing.fix_where || base.fix_where, fix_paste: failing.fix_paste || base.fix_paste, fix_note: failing.fix_note || base.fix_note } : {}) };
+        return { ...base, verdict, ...(subq ? { subq } : {}), thin: verdict === 'partial' && !!failing.thin, ...(verdict !== 'pass' ? { evidence: failing.evidence || base.evidence, evidence_msg: failing.evidence ? failing.evidence_msg : base.evidence_msg, applies: failing.applies || base.applies, cause: failing.cause || base.cause, fix_where: failing.fix_where || base.fix_where, fix_paste: failing.fix_paste || base.fix_paste, fix_note: failing.fix_note || base.fix_note } : {}) };
     });
     return { ...a, criteria, top_fixes: arr(a?.top_fixes).length ? a.top_fixes : b?.top_fixes, strengths: arr(a?.strengths).length ? a.strengths : arr(b?.strengths) };
 }
@@ -7600,7 +7620,7 @@ function mergeCritAnswers(a, b) {
  * so it cannot become one more harsh pass.
  */
 async function recheckFails(items, raw, { char, charData, chatLog, profileId, marks = [] }) {
-    const graded = arr(raw?.criteria).filter(c => c && (c.verdict === 'fail' || c.verdict === 'partial') && !arr(c.creator_mark).length);
+    const graded = arr(raw?.criteria).filter(c => c && (c.verdict === 'fail' || c.verdict === 'partial') && !c.thin && !c.unproven && !arr(c.creator_mark).length);
     const byId = Object.fromEntries(items.map(it => [it.id, it]));
     const todo = graded.filter(c => byId[String(c.id)]);
     if (!todo.length || !String(chatLog || '').trim()) return raw;
@@ -7657,7 +7677,7 @@ function criteriaToResult(items, data, { validMsgs = null } = {}) {
     const rows = items.map(it => {
         const c = byId[it.id] || {};
         const verdict = CRIT_VERDICT[c.verdict] ? c.verdict : 'na';
-        return { id: it.id, group: it.group, weight: it.weight || 1, text: it.text, verdict, applies: String(c.applies || ''), overturned: CRIT_VERDICT[c.overturned] ? c.overturned : '', recheck_note: String(c.recheck_note || ''), evidence: String(c.evidence || ''), msg: msgOf(c.evidence_msg), creator_mark: arr(c.creator_mark).map(Number).filter(Number.isInteger), subq: c.subq && Number.isInteger(c.subq.total) ? { total: c.subq.total, yes: Number(c.subq.yes) || 0, no: Number(c.subq.no) || 0, runs: c.subq.runs || 1 } : undefined, canon_quote: String(c.canon_quote || ''), canon_basis: String(c.canon_basis || ''), canon_was: CRIT_VERDICT[c.canon_was] ? c.canon_was : '', cause: String(c.cause || ''), fix_where: String(c.fix_where || ''), fix_paste: String(c.fix_paste || ''), fix_note: String(c.fix_note || '') };
+        return { id: it.id, group: it.group, weight: it.weight || 1, text: it.text, verdict, applies: String(c.applies || ''), overturned: CRIT_VERDICT[c.overturned] ? c.overturned : '', recheck_note: String(c.recheck_note || ''), evidence: String(c.evidence || ''), msg: msgOf(c.evidence_msg), creator_mark: arr(c.creator_mark).map(Number).filter(Number.isInteger), subq: c.subq && Number.isInteger(c.subq.total) ? { total: c.subq.total, yes: Number(c.subq.yes) || 0, no: Number(c.subq.no) || 0, runs: c.subq.runs || 1 } : undefined, canon_quote: String(c.canon_quote || ''), canon_basis: String(c.canon_basis || ''), canon_was: CRIT_VERDICT[c.canon_was] ? c.canon_was : '', cause: String(c.cause || ''), fix_where: String(c.fix_where || ''), fix_paste: String(c.fix_paste || ''), fix_note: String(c.fix_note || ''), thin: !!c.thin && verdict === 'partial', unproven: !!c.unproven && verdict === 'partial', strict_note: String(c.strict_note || '') };
     });
     const verdicts = Object.fromEntries(rows.map(r => [r.id, r.verdict]));
     const groups = [...new Set(items.map(x => x.group))];
@@ -7666,15 +7686,16 @@ function criteriaToResult(items, data, { validMsgs = null } = {}) {
         const n = (v) => gr.filter(r => r.verdict === v).length;
         return { name: g, score: critScore(items, verdicts, x => x.group === g) ?? 0, comment: `통과 ${n('pass')} · 부분 ${n('partial')} · 실패 ${n('fail')}${n('na') ? ` · 확인 못 함 ${n('na')}` : ''}` };
     }).filter(c => rows.some(r => r.group === c.name && r.verdict !== 'na'));
-    const overall = critScore(items, verdicts, x => x.group !== CRIT_FUN_GROUP) ?? 0;
+    const parts = critOverall(items, verdicts);
     const fun = critScore(items, verdicts, x => x.group === CRIT_FUN_GROUP);
-    const bad = rows.filter(r => r.verdict === 'fail' || r.verdict === 'partial');
+    // thin / unproven = not enough proof for a pass, not something to fix in the card
+    const bad = rows.filter(r => r.verdict === 'fail' || (r.verdict === 'partial' && ((!r.thin && !r.unproven) || r.creator_mark.length)));
     const rank = (r) => (r.verdict === 'fail' ? 10 : 0) + r.weight * 2;
     let top = (Array.isArray(data?.top_fixes) ? data.top_fixes : []).map(String).filter(id => bad.some(r => r.id === id));
     for (const r of [...bad].sort((a, b) => rank(b) - rank(a))) if (top.length < 3 && !top.includes(r.id)) top.push(r.id);
     top = top.slice(0, 3);
     return {
-        overall, fun: fun ?? undefined, summary: String(data?.summary || ''),
+        overall: parts.score ?? 0, parts, fun: fun ?? undefined, summary: String(data?.summary || ''),
         categories, criteria: rows, top_fixes: top,
         strengths: Array.isArray(data?.strengths) ? data.strengths.map(String) : [],
         missing_info: Array.isArray(data?.missing_info) ? data.missing_info.map(String) : [],
@@ -7690,7 +7711,7 @@ function critVerdictMap(result) {
 
 /** Criteria whose verdict got better / worse between two results (same sheet only). */
 function critChanges(prevResult, result) {
-    if (!prevResult?.criteria || !result?.criteria || prevResult.sheet !== result.sheet) return null;
+    if (!prevResult?.criteria || !result?.criteria || prevResult.sheet !== result.sheet || (prevResult.method || '') !== (result.method || '')) return null;
     const before = critVerdictMap(prevResult);
     const val = (v) => CRIT_VERDICT[v]?.v;
     const up = []; const down = [];
@@ -7737,11 +7758,14 @@ function criteriaResultHtml(entry, prevEntry) {
             <div class="bt-crit-row-body">
               ${x.overturned ? `<p class="bt-note">재검토에서 바뀜: ${escapeHtml(CRIT_VERDICT[x.overturned]?.label || x.overturned)} → ${escapeHtml(CRIT_VERDICT[x.verdict]?.label || x.verdict)}${x.recheck_note ? ` · ${escapeHtml(x.recheck_note)}` : ''}</p>` : ''}
               ${markNote(x)}
+              ${x.strict_note ? `<p class="bt-note">${ico('magnifying-glass')} 엄격한 재확인에서 통과가 취소됐어요 · ${escapeHtml(x.strict_note)}</p>` : ''}
+              ${x.thin ? `<p class="bt-note">${ico('circle-info')} 확인한 세부 질문이 절반 이하라 “부분”까지만 줬어요. 대화가 길어지면 제대로 채점돼요.</p>` : ''}
+              ${x.unproven ? `<p class="bt-note">${ico('circle-info')} AI는 통과라고 했지만 실제 답장에서 근거 대사를 찾지 못해서 “부분”으로 뒀어요.</p>` : ''}
               ${x.subq && !x.overturned && !arr(x.creator_mark).length ? `<p class="bt-note">${ico('list-check')} ${x.subq.runs === 2 ? `두 번 채점한 세부 질문 답 ${x.subq.total}개 중 ${x.subq.yes}개 통과` : `세부 질문 ${x.subq.total}개 중 ${x.subq.yes}개 통과`}${x.subq.total - x.subq.yes - x.subq.no ? ` · ${x.subq.total - x.subq.yes - x.subq.no}개 확인 못 함` : ''}</p>` : ''}
               ${x.applies ? `<p class="bt-crit-cause"><span>상황</span>${escapeHtml(x.applies)}</p>` : ''}
               ${x.evidence ? `<blockquote class="bt-quote">${escapeHtml(x.evidence)}</blockquote>${goto(x)}` : '<p class="bt-note">근거 없음</p>'}
               ${x.canon_quote ? `<p class="bt-crit-cause"><span>원작</span>${escapeHtml(x.canon_quote)}</p>` : ''}
-              ${x.canon_was && x.verdict === 'na' ? `<p class="bt-note">${ico('book-open')} 원작 자료에서 근거를 찾지 못해서 감점하지 않았어요 (AI 판정: ${escapeHtml(CRIT_VERDICT[x.canon_was]?.label || x.canon_was)}).</p>` : x.canon_basis === 'none' ? `<p class="bt-note">${ico('book-open')} 원작 자료에 이 기준의 근거 문장이 없어요.</p>` : ''}
+              ${x.canon_was && x.verdict === 'na' ? `<p class="bt-note">${ico('book-open')} 원작 자료에서 근거를 찾지 못해서 점수에서 뺐어요 (AI 판정: ${escapeHtml(CRIT_VERDICT[x.canon_was]?.label || x.canon_was)}).</p>` : x.canon_basis === 'none' ? `<p class="bt-note">${ico('book-open')} 원작 자료에 이 기준의 근거 문장이 없어요.</p>` : ''}
               ${x.cause ? `<p class="bt-crit-cause"><span>원인</span>${escapeHtml(x.cause)}</p>` : ''}
               ${x.fix_note ? `<p class="bt-crit-cause"><span>고치기</span>${escapeHtml(x.fix_note)}</p>` : ''}
               ${x.fix_paste ? `<div class="bt-paste-wrap"><pre class="bt-paste">${escapeHtml(x.fix_paste)}</pre><span class="bt-paste-actions">${copyBtn('bt-critcopy', x.id)}${applyBtn('bt-critapply', x.id)}</span></div>` : ''}
@@ -7764,7 +7788,7 @@ function criteriaResultHtml(entry, prevEntry) {
         </section>
         ${r.top_fixes?.length ? `<section class="bt-card bt-card-accent" id="bt_fixfirst">${cardHead('Fix first', '먼저 고칠 것', '고치면 가장 크게 좋아지는 순서예요. 하나씩 넣고 다시 테스트해 보세요.')}
           <div class="bt-stack">${r.top_fixes.map((id, i) => byId[id] ? fixCard(byId[id], i) : '').join('')}</div></section>`
-            : `<section class="bt-card bt-summary">${ico('circle-check')}<div class="bt-prose"><p>실패하거나 부분 통과한 기준이 없어요.</p></div></section>`}`;
+            : `<section class="bt-card bt-summary">${ico('circle-check')}<div class="bt-prose"><p>${count('partial') ? '카드에서 고칠 문제는 없어요. “부분”은 근거가 모자란 기준이에요. 대화를 더 길게 해서 다시 평가해 보세요.' : '실패하거나 부분 통과한 기준이 없어요.'}</p></div></section>`}`;
     const tail = `
         ${ch && (ch.up.length || ch.down.length) ? `<section class="bt-card bt-crit-changes">${cardHead('', '지난 평가와 달라진 기준')}
           ${ch.up.map(x => `<p class="up">${ico('arrow-up')} ${escapeHtml(x.text)} <small>${CRIT_VERDICT[x.from].label} → ${CRIT_VERDICT[x.to].label}</small></p>`).join('')}
@@ -7786,6 +7810,181 @@ function bindCriteriaResult(el, r) {
     }));
 }
 
+// ---------------------------------------------------------------------------
+// v4.16.0 엄격한 채점: a pass must be proven like a deduction is.
+// - canon passes need a quote that really is in a bot reply
+// - passes get a second, strict look (the counterpart of recheckFails, which can only soften)
+// - the total leans on the character criteria (80%) and cannot rise far above the voice score
+// ---------------------------------------------------------------------------
+
+/** Results with another method are never compared: the same chat scores lower here than before v4.16.0, and lower with the pass re-check than without. */
+const critMethod = (subq, passChecked) => `strict${subq ? '-subq' : ''}${passChecked ? '-passcheck' : ''}`;
+const isStrictMethod = (m) => String(m || '').startsWith('strict');
+
+const CRIT_VOICE_GROUP = '말투·어휘';
+const CRIT_CHAR_SHARE = 0.8;
+const VOICE_CAP_ROOM = 30;
+const VOICE_GAP_MIN = 20;
+
+/** Total score: character criteria 80%, common roleplay rules 20%, at most 30 above the voice score. */
+function critOverall(items, verdicts) {
+    const char = critScore(items, verdicts, x => CRIT_GROUPS_CANON.includes(x.group));
+    const play = critScore(items, verdicts, x => !CRIT_GROUPS_CANON.includes(x.group) && x.group !== CRIT_FUN_GROUP);
+    const voice = critScore(items, verdicts, x => x.group === CRIT_VOICE_GROUP);
+    const base = char === null ? play : play === null ? char : Math.round(char * CRIT_CHAR_SHARE + play * (1 - CRIT_CHAR_SHARE));
+    const cap = voice === null ? 100 : Math.min(100, voice + VOICE_CAP_ROOM);
+    return { score: base === null ? null : Math.min(base, cap), char, play, voice, capped: base !== null && base > cap };
+}
+
+/** Message number → text of the bot replies whose numbers are in the graded log. */
+function botReplyTexts(validMsgs) {
+    const all = ctx().chat || []; // not arr(): message numbers are positions in the full list
+    return new Map([...validMsgs].filter(n => all[n] && !all[n].is_user && typeof all[n].mes === 'string').map(n => [n, all[n].mes]));
+}
+
+/**
+ * Number of the bot reply that contains the quote, or null. "…", line breaks and {{user}} may split a quote; every
+ * piece has to be real. When the AI wrote a comment around the quote, the part in quotation marks is enough.
+ */
+function quoteInReplies(quote, replies) {
+    const list = [...replies].map(([n, text]) => [n, quoteKey(text)]);
+    const find = (q) => {
+        const parts = q.split(/\{\{(?:user|char)\}\}|…|\.{3,}|\n|\s\/\s/).map(quoteKey).filter(Boolean);
+        const long = parts.filter(p => p.length >= 4);
+        const at = (long.length ? long : parts).map(p => list.find(([, key]) => key.includes(p))?.[0]);
+        return at.length && at.every(n => n !== undefined) ? at[0] : null;
+    };
+    const text = String(quote || '');
+    const inner = [...text.matchAll(/“([^”]+)”|"([^"]+)"|「([^」]+)」|『([^』]+)』/g)].map(m => m[1] || m[2] || m[3] || m[4]);
+    for (const q of [text, ...inner]) {
+        const n = find(q);
+        if (n !== null) return n;
+    }
+    return null;
+}
+
+/** A canon pass whose quote is missing or not in any bot reply is at best "partial" until the strict check proves it. */
+function verifyPasses(items, raw, replies) {
+    if (!raw) return raw;
+    const canon = new Set(items.filter(it => CRIT_GROUPS_CANON.includes(it.group)).map(it => String(it.id)));
+    const criteria = arr(raw.criteria).map(c => {
+        if (c?.verdict !== 'pass' || !canon.has(String(c.id))) return c;
+        const n = quoteInReplies(c.evidence, replies);
+        return n === null ? { ...c, verdict: 'partial', unproven: true } : { ...c, evidence_msg: n };
+    });
+    return { ...raw, criteria };
+}
+
+/** Applies the strict check's rulings. A lower verdict needs a real quote, or "absent" (then "partial" at most). */
+function applyPassRulings(raw, rechecks, replies, goodMsgs = new Set()) {
+    const rulings = new Map(arr(rechecks).filter(r => r && r.id).map(r => [String(r.id), r]));
+    const criteria = arr(raw.criteria).map(c => {
+        const r = rulings.get(String(c?.id));
+        if (!c || !r || !(c.verdict === 'pass' || c.unproven)) return c;
+        const at = quoteInReplies(r.quote, replies);
+        if (r.decision === 'keep') {
+            if (!c.unproven || at === null) return c;
+            return { ...c, unproven: false, verdict: 'pass', evidence: String(r.quote), evidence_msg: at };
+        }
+        const absent = r.absent === true;
+        if (r.decision !== 'lower' || !String(r.reason || '').trim() || (at === null && !absent) || (at !== null && goodMsgs.has(at))) return c;
+        return {
+            ...c, unproven: false, verdict: r.verdict === 'fail' && at !== null ? 'fail' : 'partial', strict_note: String(r.reason),
+            evidence: at === null ? '' : String(r.quote), evidence_msg: at,
+            cause: String(r.cause || r.reason), fix_where: String(r.fix_where || ''), fix_paste: String(r.fix_paste || ''), fix_note: String(r.fix_note || ''),
+        };
+    });
+    return { ...raw, criteria };
+}
+
+/** Second look at every character / fun pass by a reviewer whose only job is to catch undeserved passes. */
+async function recheckPasses(items, raw, { char, charData, chatLog, replies, profileId, marks = [], voiceBlock = '' }) {
+    const byId = Object.fromEntries(items.map(it => [String(it.id), it]));
+    const todo = arr(raw?.criteria).filter(c => c && byId[String(c.id)] && (c.verdict === 'pass' || c.unproven) && !c.overturned
+        && (CRIT_GROUPS_CANON.includes(byId[String(c.id)].group) || byId[String(c.id)].group === CRIT_FUN_GROUP));
+    if (!todo.length || !replies.size) return raw;
+    const system = withCustom([
+        'You are a strict second reviewer of a roleplay-bot grading. Another reviewer marked the criteria below as "pass" (or could not prove it). Your only job is to catch UNDESERVED passes.',
+        CHAT_CONTEXT_RULE,
+        'Read every BOT reply against each criterion, not just the quoted one. Lower a pass when ANY of these is true:',
+        '- another reply where the criterion applied slips: wrong first person, address, speech level, ending, tic, or an attitude this character would not have;',
+        '- the behavior shows only once or weakly although several replies called for it;',
+        '- the reply is generic: any polite, pleasant bot could have said it, and nothing in it is this character\'s own way of speaking or reacting;',
+        '- the quoted line does not actually show what the criterion asks.',
+        'Keep the pass when the bot really did it throughout. Do not invent problems, and do not lower for a situation that never came up.',
+        'Proof is required. "keep": "quote" = the bot line that proves it. "lower": "quote" = the bot line that shows the slip, copied word for word; when the problem is that something is missing everywhere, set "absent": true and leave "quote" empty. A ruling without a real quote (or "absent") is ignored.',
+        'When you lower: "verdict" = "partial" (sometimes or weakly) or "fail" (clearly broken), "reason" = one short natural Korean sentence, "cause" = what in the card causes it or is missing (Korean), and a ready-to-paste fix in "fix_paste" with "fix_where" (field) and "fix_note" (one Korean line). Leave these "" for "keep".',
+        pasteLangRule(charData),
+        NO_SHIP_RULE,
+        'JSON only, no fences:',
+        '{"rechecks": [{"id": "", "decision": "keep"|"lower", "verdict": "pass"|"partial"|"fail", "quote": "", "absent": false, "reason": "", "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_paste": "", "fix_note": ""}]}',
+    ].filter(Boolean).join('\n'), 'eval');
+    const block = todo.map(c => {
+        const it = byId[String(c.id)];
+        return `- [${it.id}] (${it.group}) ${it.check || it.text}${it.check ? ` (한국어: ${it.text})` : ''}\n    ${c.unproven ? 'first reviewer said pass but gave no real quote' : `evidence for the pass: ${truncate(String(c.evidence || '(none)'), 200)}`}`;
+    }).join('\n');
+    const prompt = [
+        String(charData?.authorNote || '').trim() ? `[Creator's note — intentional AU / setting changes]\n${charData.authorNote}` : '',
+        timePointBlock(charData),
+        caehGuide(charData),
+        String(charData?.refText || '').trim() ? `[Reference material]\n${truncate(charData.refText, 8000)}` : '',
+        voiceBlock,
+        `[Character card (for context)]\n${truncate(collectCard(char), 5000)}`,
+        `[Chat log]\n${chatLog}`,
+        marksPromptBlock(marks),
+        `[Passes to re-check]\n${block}`,
+        'Now output the JSON.',
+    ].filter(Boolean).join('\n\n');
+    const data = await requestJson({ system, prompt, profileId, maxTokens: Math.min(8000, 1200 + todo.length * 300), label: '🔬 통과한 기준 엄격하게 다시 보는 중…', expect: ['rechecks'] });
+    return applyPassRulings(raw, data?.rechecks, replies, new Set(arr(marks).filter(m => m.kind === 'good').map(m => m.idx)));
+}
+
+/** The voice sheet from 말투·성격 검증, as the yardstick for voice and personality criteria. */
+function voiceEvalBlock(charData, chatLog, testLang = '') {
+    const lang = chatLangOf(String(chatLog || ''));
+    const v = { ko: 'ko_official', ja: 'ja', en: 'en_us' }[lang] || 'ja';
+    const parts = buildVoiceProfiles(charData).slice(0, 4).map(({ who, p }) => {
+        const prof = p?.profile || {};
+        const speech = testLang ? null : prof.speech?.[v] || prof.speech?.ja; // a language test already brings its own sheet
+        const c = prof.personality?.canon || {};
+        const traits = { core_traits: c.core_traits, emotional_expression: c.emotional_expression, behaviors: c.behaviors };
+        const hasTraits = Object.values(traits).some(x => (Array.isArray(x) ? x.length : x));
+        return speech || hasTraits ? `${who ? `${who}: ` : ''}${speech ? `speech ${truncate(JSON.stringify(speech), 1500)}` : ''}${hasTraits ? `\npersonality ${truncate(JSON.stringify(traits), 1000)}` : ''}` : '';
+    }).filter(Boolean);
+    return parts.length ? `[Voice sheet — yardstick for voice and personality criteria. The creator's direction and the reference win over it. A criterion only this sheet supports has canon_basis "creator".]\n${parts.join('\n')}` : '';
+}
+
+/** Compares this chat's voice score with the newest 말투·성격 검증; null when they roughly agree or there is none. */
+function voiceGap(charData, chatVoice) {
+    if (chatVoice === null || chatVoice === undefined) return null;
+    const last = Object.values(charData?.voiceResults || {}).flatMap(arr).sort((a, b) => (b.time || 0) - (a.time || 0))[0];
+    const scores = arr(last?.result?.speech).map(x => x.score).filter(x => x !== null && x !== undefined && x !== '' && Number.isFinite(Number(x))).map(Number);
+    if (!scores.length) return null;
+    const check = Math.round(scores.reduce((t, x) => t + x, 0) / scores.length);
+    return Math.abs(check - chatVoice) >= VOICE_GAP_MIN ? { check, chat: chatVoice, time: last.time } : null;
+}
+
+/** How the total was made, and what kept it down or left it thin. */
+function strictScoreNotes(entry) {
+    const r = entry.result || {};
+    if (!Array.isArray(r.criteria)) return '';
+    const note = (icon, text, warn = false) => `<p class="bt-note bt-cmp-note${warn ? ' bt-cmp-warn' : ''}">${ico(icon)} ${text}</p>`;
+    if (!isStrictMethod(r.method)) return note('clock-rotate-left', '예전 채점 방식으로 매긴 점수예요. 지금 방식보다 후하게 나와서 새 점수와 비교할 수 없어요.', true);
+    const p = r.parts || {};
+    const out = [];
+    if (p.char === null) out.push(note('triangle-exclamation', '캐릭터 기준을 하나도 확인하지 못했어요. 이 점수는 공통 규칙만의 점수라 캐릭터다움을 뜻하지 않아요.', true));
+    else if (p.play !== null && p.play !== undefined) out.push(note('calculator', `캐릭터 기준 ${p.char}점 × 80% + 공통 규칙 ${p.play}점 × 20%${p.capped ? ` → 말투가 ${p.voice}점이라 총점을 ${p.voice + VOICE_CAP_ROOM}점까지만 줬어요` : ''}`));
+    if (p.char !== null && p.voice === null && r.criteria.some(x => x.group === CRIT_VOICE_GROUP)) out.push(note('triangle-exclamation', '말투 기준을 하나도 채점하지 못해서 이 점수에는 말투가 안 들어갔어요. 점수가 높아도 말투가 좋다는 뜻은 아니에요.', true));
+    const dropped = r.criteria.filter(x => x.canon_was && x.verdict === 'na').length;
+    if (dropped) out.push(note('book-open', `원작 근거를 못 찾아 점수에서 빠진 기준 ${dropped}개`));
+    const lowered = r.criteria.filter(x => x.strict_note).length;
+    if (lowered) out.push(note('magnifying-glass', `엄격한 재확인에서 통과가 취소된 기준 ${lowered}개`));
+    if (r.pass_check === 'failed') out.push(note('triangle-exclamation', '통과한 기준을 다시 보는 데 실패해서 점수가 후할 수 있어요. 다시 평가해 보세요.', true));
+    else if (r.pass_check === 'off') out.push(note('circle-info', '“통과 엄격하게 다시 보기”가 꺼져 있어서 점수가 후할 수 있어요.'));
+    const g = r.voice_gap;
+    if (g) out.push(note('scale-unbalanced', `말투·성격 검증의 말투 점수는 ${Number(g.check)}점(${escapeHtml(new Date(g.time).toLocaleDateString())}), 이 채팅의 말투 점수는 ${Number(g.chat)}점이에요. 차이가 커서 둘 다 펼쳐 보는 게 좋아요. 검증한 뒤 카드를 고쳤다면 다시 검증해 주세요.`, true));
+    return out.join('');
+}
 // ---------------------------------------------------------------------------
 // 봇 만들기 (v3.5, v4.14.0): write the Description from the collected material, in a FORMAT the creator
 // picks — a built-in format, one they saved, or a bot from their list. Content never comes from the format.
@@ -9180,7 +9379,7 @@ async function setVerifyState(char, itemId, patch) {
 /** Evaluated test runs made on exactly the card this change started from. */
 function baselineRunsFor(cd, item) {
     const sheet = getSettings().evalMode === 'classic' ? null : critHash(critItems(cd));
-    const method = getSettings().subQuestions && critItems(cd).some(x => arr(x.qs).length) ? 'subq' : '';
+    const method = critMethod(getSettings().subQuestions && critItems(cd).some(x => arr(x.qs).length), getSettings().passRecheck);
     return arr(cd.runs).filter(r => r.eval && r.time < item.time
         && (r.epoch ?? -1) === item.epochBefore
         && (!item.beforeHash || !r.cardHash || r.cardHash === item.beforeHash)
@@ -9189,7 +9388,7 @@ function baselineRunsFor(cd, item) {
 
 /** Criteria that got better in every B run / worse in any B run, compared with the A run. */
 function critRunDiff(aEval, bEvals, cd) {
-    if (!aEval?.crit || !bEvals.every(b => b?.crit && b.sheet === aEval.sheet)) return null;
+    if (!aEval?.crit || !bEvals.every(b => b?.crit && b.sheet === aEval.sheet && (b.method || '') === (aEval.method || ''))) return null;
     const val = (v) => CRIT_VERDICT[v]?.v;
     const items = cd?.criteria?.items || [];
     const name = (id) => items.find(x => x.id === id)?.text || id;
@@ -9458,6 +9657,8 @@ async function verifyApply(itemId) {
             if (!b?.eval) throw new Error('검증 테스트가 중간에 멈췄어요');
             bRuns.push(b);
         }
+        // a run graded more leniently (e.g. its pass re-check failed) would look like an improvement
+        if (bRuns.some(b => (b.eval.method || '') !== (aRuns[0].eval.method || ''))) throw new Error('수정 전과 후의 채점 방식이 달라서(통과 재확인이 실패했을 수 있어요) 판정하지 않았어요');
         const avg = (rs, f) => rs.reduce((t, r) => t + (Number(f(r)) || 0), 0) / rs.length;
         const hasFun = (rs) => rs.every(r => Number.isFinite(Number(r.eval?.fun)));
         const scoreA = avg(aRuns, r => r.eval.overall); const scoreB = avg(bRuns, r => r.eval.overall);
@@ -9722,11 +9923,12 @@ function renderAbCompare(data) {
     if (!a || !b) { el.innerHTML = ''; return; }
     const sa = a.eval ? Number(a.eval.overall) || 0 : null;
     const sb = b.eval ? Number(b.eval.overall) || 0 : null;
+    const sameMethod = !a.eval?.crit || !b.eval?.crit || (a.eval.method || '') === (b.eval.method || '');
     const catNames = [...new Set([...arr(a.eval?.categories), ...arr(b.eval?.categories)].map(c => c.name))];
     const catScore = (run, name) => { const c = arr(run.eval?.categories).find(x => x.name === name); return c ? Math.round(Number(c.score) || 0) : null; };
     const rows = catNames.map(n => {
         const x = catScore(a, n); const y = catScore(b, n);
-        const d = x !== null && y !== null ? y - x : null;
+        const d = sameMethod && x !== null && y !== null ? y - x : null;
         return `<div class="bt-ab-cat"><span>${escapeHtml(n)}</span><b>${x ?? '—'}</b><b>${y ?? '—'}</b><span class="bt-delta ${d > 0 ? 'up' : d < 0 ? 'down' : ''}">${d === null ? '' : d === 0 ? '±0' : `${d > 0 ? '+' : ''}${d}`}</span></div>`;
     }).join('');
     const turns = a.script.map((msg, i) => `
@@ -9743,7 +9945,8 @@ function renderAbCompare(data) {
         ${cdiff.up.map(x => `<p class="up">${ico('arrow-up')} ${escapeHtml(x.text)} <small>A보다 B가 나아짐</small></p>`).join('')}
         ${cdiff.down.map(x => `<p class="down">${ico('arrow-down')} ${escapeHtml(x.text)} <small>B에서 나빠짐${x.weight >= 3 ? ' · ★★★' : ''}</small></p>`).join('')}</section>`
         : cdiff ? `<section class="bt-card bt-summary">${ico('equals')}<div class="bt-prose"><p>기준별 판정은 A와 B가 같아요.</p></div></section>` : '';
-    const verdict = sa === null || sb === null ? '한쪽이 평가 전이라 점수 비교는 못 했어요.'
+    const verdict = !sameMethod && sa !== null && sb !== null ? 'A와 B를 매긴 채점 방식이 달라서 점수를 비교할 수 없어요. A 테스트를 새로 돌려 주세요.'
+        : sa === null || sb === null ? '한쪽이 평가 전이라 점수 비교는 못 했어요.'
         : sb - sa >= 3 ? `수정 후(B)가 ${sb - sa}점 더 높아요. 고친 게 효과가 있었어요.`
         : sa - sb >= 3 ? `수정 후(B)가 ${sa - sb}점 낮아요. 되돌리거나 다른 방향으로 고쳐 보세요.`
         : '점수 차이가 거의 없어요 (±2점은 평가 오차 범위예요). 아래 답장을 직접 비교해 보세요.';
@@ -9751,7 +9954,7 @@ function renderAbCompare(data) {
         <section class="bt-card bt-hero bt-hero-dual">
             <div class="bt-hero-pair">
                 <div class="bt-hero-cell">${sa === null ? '<div class="bt-ring bt-ring-md"></div>' : ringHtml(sa, 'md')}<span class="bt-hero-caption">A · 수정 전</span></div>
-                <div class="bt-hero-cell">${sb === null ? '<div class="bt-ring bt-ring-md"></div>' : ringHtml(sb, 'md')}<span class="bt-hero-caption">B · 수정 후 ${sa !== null && sb !== null ? deltaHtml(sb, sa) : ''}</span></div>
+                <div class="bt-hero-cell">${sb === null ? '<div class="bt-ring bt-ring-md"></div>' : ringHtml(sb, 'md')}<span class="bt-hero-caption">B · 수정 후 ${sa !== null && sb !== null && sameMethod ? deltaHtml(sb, sa) : ''}</span></div>
             </div>
             <div class="bt-hero-meta bt-hero-meta-center">
                 <span class="bt-eyebrow">A / B</span>
