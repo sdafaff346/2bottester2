@@ -413,6 +413,7 @@ async function runTest(turnsOverride, opts = {}) {
             updateRunState();
             handedOff = true;
             const entry = await runEvaluation({ useChat: true, messages: run.script.length * 2, twice: !!opts.verify, testLang: opts.lang || '' });
+            if (!entry) setMinimized(false); // folded for the test on phones: a failed evaluation must be visible
             if (entry) {
                 const cd2 = await loadCharData(char);
                 const r = arr(cd2.runs).find(x => x.id === run.id);

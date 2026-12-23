@@ -90,14 +90,24 @@ function firstJsonEnd(t) {
  * LLMs often write unescaped " inside strings (e.g. "그가 "선배"라고 했다").
  * Treat a quote as closing only if what follows looks like JSON structure; otherwise escape it.
  * Also escapes raw newlines/tabs inside strings.
+ * v4.16.1: full-width punctuation between values ("a"： "b"， …) becomes ASCII, and inside an object a comma ends
+ * the string only when a key follows, so two quoted lines in one value ("evidence": "「…」", "…") stay together.
  */
 function escapeStrayQuotes(t) {
+    const wide = { '，': ',', '、': ',', '：': ':' };
+    const open = [];
+    let isValue = false; // the current string is the value of an object key
     let out = '';
     let inStr = false;
     let esc = false;
     for (let i = 0; i < t.length; i++) {
         const ch = t[i];
         if (!inStr) {
+            if (wide[ch]) { out += wide[ch]; isValue = wide[ch] === ':'; continue; }
+            if (ch === '{' || ch === '[') { open.push(ch); isValue = false; }
+            else if (ch === '}' || ch === ']') { open.pop(); isValue = false; }
+            else if (ch === ':') isValue = true;
+            else if (ch === ',') isValue = false;
             if (ch === '/' && t[i + 1] === '/') { // strip // comments outside strings
                 while (i < t.length && t[i] !== '\n') i++;
                 out += '\n';
@@ -116,14 +126,19 @@ function escapeStrayQuotes(t) {
             const nextRe = /\s*(.)/sy;
             nextRe.lastIndex = i + 1;
             const m = nextRe.exec(t);
-            const next = m ? m[1] : '';
+            const next = wide[m?.[1]] || m?.[1] || '';
             let closes = next === '' || next === '}' || next === ']';
             if (next === ',' || next === ':') {
-                const afterRe = /\s*[,:]\s*(.?)/sy;
+                const afterRe = /\s*[,:，、：]\s*(.?)/sy;
                 afterRe.lastIndex = i + 1;
                 const a2 = afterRe.exec(t);
                 const after = a2 ? a2[1] : '';
                 closes = after === '' || /["{\[\]}\d\-tfn]/.test(after);
+                if (closes && after === '"' && next === ',' && isValue && open.at(-1) === '{') {
+                    const keyRe = /"[^"\n]{0,80}(?:"\s*[:：]|$)/y; // "$": the answer was cut off inside the next key
+                    keyRe.lastIndex = afterRe.lastIndex - 1;
+                    closes = keyRe.test(t);
+                }
             }
             if (closes) { inStr = false; out += ch; } else { out += '\\"'; }
             continue;
@@ -184,7 +199,11 @@ async function requestJsonOnce({ system, prompt, profileId = '', maxTokens = 400
 }
 
 
+/** Why the last evaluation gave no score ('' = it did); shown in the language table. */
+let lastEvalError = '';
+
 async function runEvaluation({ useChat = true, messages = 0, twice = false, range = null, testLang = '' } = {}) {
+    lastEvalError = '';
     await flushCardSaves();
     if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
     const char = getCurrentCharacter();
@@ -194,6 +213,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
     const charData = await loadCharData(char);
     const loreRef = s.loreAsReference ? await loreReferenceText(char, 8000).catch(() => '') : '';
     if (!charData.refText?.trim() && !loreRef) {
+        lastEvalError = '원작 자료가 없어요';
         toastr.warning('원작 자료가 없어요. “원작 자료” 탭에서 링크를 불러오거나 내용을 붙여넣어 주세요. 연결된 로어북이 있으면 그것만으로도 평가할 수 있어요.');
         switchTab('source');
         return;
@@ -209,6 +229,9 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
     const chatLog = useChat ? collectEvalChatLog(evalLimit, range) : '';
     const validMsgs = logMsgIds(chatLog);
     const chatId = ctx().getCurrentChatId?.() ?? '';
+    // evaluating a language-test chat by hand: judge it in that language and fill its row in the table
+    const langRow = useChat && chatId ? arr(charData.langRuns?.items).find(x => x.chatId === chatId && (!testLang || x.lang === testLang)) : null;
+    if (langRow) testLang = langRow.lang;
     const marks = useChat ? marksForEval(charData, chatId, validMsgs) : [];
     if (useChat && !chatLog.trim()) {
         toastr.warning('평가할 대화가 없어요. 먼저 테스트를 돌리거나 “카드만 평가”를 눌러주세요.');
@@ -333,7 +356,9 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
             }
         } catch (e) {
             if (!e.raw) throw e;
+            lastEvalError = 'AI 답의 형식이 깨져서 읽지 못했어요';
             renderRawResult(e.raw);
+            offerRetry('다시 평가', () => runEvaluation({ useChat, messages, twice, range, testLang }));
             setStatus('⚠️ 두 번 시도했지만 결과 형식이 깨져서 원문을 보여드려요');
             return;
         }
@@ -356,9 +381,11 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
             nsfwRequest: nsfwUsed ? (charData.nsfwRequest || null) : null,
         };
         charData.history = [entry, ...arr(charData.history)].slice(0, 20);
+        if (langRow && !range) Object.assign(langRow, { overall: result.overall, fun: result.fun ?? null, summary: result.summary || '', error: '' });
         await saveCharData(char, charData);
         renderResult(entry, ...comparablePrev(charData.history, entry));
         renderHistory(charData.history);
+        if (langRow) renderLangResults(charData);
         switchTab('result');
         setMinimized(false);
         if (result.criteria) {
@@ -372,9 +399,10 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
         return entry;
     } catch (e) {
         console.error(LOG, e);
+        lastEvalError = e.message;
         setStatus(`❌ 평가 실패: ${e.message}`);
         btError(`평가 실패: ${e.message}${e.cause ? ' / ' + (e.cause.message || e.cause) : ''}`);
-        if (e.message !== '중단됨') offerRetry('다시 평가', () => runEvaluation({ useChat, messages, twice, range }));
+        if (e.message !== '중단됨') offerRetry('다시 평가', () => runEvaluation({ useChat, messages, twice, range, testLang }));
     } finally {
         running = false;
         updateRunState();

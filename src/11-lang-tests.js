@@ -58,6 +58,7 @@ function langEvalBlock(lang, charData) {
         `Judge the bot's voice as it should sound in ${L.name}: first person, how it addresses {{user}}, endings, register and tics as rendered in that language${L.voice ? ' (the official/expected version below when given)' : ''}.`,
         L.voice ? '' : 'There is no language-version voice sheet for this language: judge that the personality, attitude and relationship distance stay the same as in canon, and that the language reads natural and in character.',
         'Replies written in another language than the test language are a problem to report (category: voice), unless a line is a canon catchphrase kept in its original language.',
+        'The chat language never changes the output format: explanations stay in Korean, verdict words and keys stay in English, and JSON punctuation stays ASCII (" , :). Inside a string, wrap quoted lines in 「」, never in ".',
         sp ? `[${L.label} voice sheet]\n${truncate(JSON.stringify(sp), 1500)}` : '',
     ].filter(Boolean).join('\n');
 }
@@ -157,14 +158,15 @@ async function runLangTests() {
         toastr.info(`${i + 1}/${langs.length}: ${L.label} 테스트를 시작해요`, '봇 테스터', { timeOut: 3000 });
         const run = await runTest(undefined, { script: scripts[lang], lang, role: L.label, noBaseline: true });
         if (!run) break; // stopped or failed: runTest already said why
-        batch.items.push({ lang, runId: run.id, chatId: run.chatId, overall: run.eval?.overall ?? null, fun: run.eval?.fun ?? null, summary: run.eval?.summary || '' });
+        batch.items.push({ lang, runId: run.id, chatId: run.chatId, overall: run.eval?.overall ?? null, fun: run.eval?.fun ?? null, summary: run.eval?.summary || '', error: run.eval ? '' : lastEvalError });
         const cd = await loadCharData(char);
         cd.langRuns = batch;
         await saveCharData(char, cd);
         renderLangResults(cd);
     }
     if (batch.items.length) {
-        setStatus(`✅ 언어별 테스트 ${batch.items.length}/${langs.length}개 완료`);
+        const bad = batch.items.filter(x => x.overall === null).length;
+        setStatus(bad ? `⚠️ 언어별 테스트 ${batch.items.length}/${langs.length}개 끝 · 평가 실패 ${bad}개` : `✅ 언어별 테스트 ${batch.items.length}/${langs.length}개 완료`);
         scrollPanelTo($id('lang_results'));
     }
 }
@@ -176,9 +178,10 @@ function langResultsHtml(batch) {
           <th scope="row">${escapeHtml(TEST_LANGS[x.lang]?.label || x.lang)}</th>
           <td>${pctText(x.overall)}</td>
           <td>${pctText(x.fun)}</td>
-          <td><button type="button" class="bt-linkbtn bt-lang-open" data-chat="${escapeHtml(x.chatId || '')}">채팅 열기</button></td>
+          <td><button type="button" class="bt-linkbtn bt-lang-open" data-chat="${escapeHtml(x.chatId || '')}">채팅 열기</button>${x.overall === null && x.chatId ? ` <button type="button" class="bt-linkbtn bt-lang-retry" data-chat="${escapeHtml(x.chatId)}" data-lang="${escapeHtml(x.lang)}">다시 평가</button>` : ''}</td>
         </tr>`).join('');
-    const notes = batch.items.filter(x => x.summary).map(x => `<li><b>${escapeHtml(TEST_LANGS[x.lang]?.label || x.lang)}</b> ${escapeHtml(x.summary)}</li>`).join('');
+    const failed = batch.items.filter(x => x.overall === null && x.error).map(x => `<li><b>${escapeHtml(TEST_LANGS[x.lang]?.label || x.lang)}</b> 평가 실패: ${escapeHtml(x.error)}</li>`).join('');
+    const notes = failed + batch.items.filter(x => x.summary).map(x => `<li><b>${escapeHtml(TEST_LANGS[x.lang]?.label || x.lang)}</b> ${escapeHtml(x.summary)}</li>`).join('');
     return `
       <section class="bt-card" id="bt_lang_results">
         ${cardHead('By language', '언어별 테스트 결과', `${new Date(batch.time).toLocaleString()} · 같은 대본 ${batch.turns}턴을 언어마다 옮겨서 테스트했어요`)}
@@ -187,7 +190,7 @@ function langResultsHtml(batch) {
           <tbody>${rows}</tbody>
         </table></div>
         ${notes ? `<ul class="bt-list bt-lang-notes">${notes}</ul>` : ''}
-        ${batch.items.some(x => x.overall === null) ? '<p class="bt-note">점수가 — 인 언어는 평가가 안 됐어요. 원작 자료가 없거나 평가가 실패했을 수 있어요. 그 채팅을 열고 <b>바로 평가하기</b>로 다시 평가할 수 있어요.</p>' : ''}
+        ${batch.items.some(x => x.overall === null) ? '<p class="bt-note">점수가 — 인 언어는 대화는 끝났지만 평가가 안 됐어요. <b>다시 평가</b>를 누르면 테스트는 그대로 두고 채점만 다시 해요.</p>' : ''}
         <p class="bt-note">언어마다 자세한 결과는 <b>결과</b> 탭의 평가 기록에 있어요. 점수 차이가 크면 그 언어에서 말투가 흔들린 거예요.</p>
       </section>`;
 }
@@ -201,6 +204,31 @@ function renderLangResults(cd) {
         if (!id) return;
         try { await ctx().openCharacterChat?.(id); } catch (e) { btError(`채팅을 열지 못했어요: ${e.message}`); }
     }));
+    el.querySelectorAll('.bt-lang-retry').forEach(b => b.addEventListener('click', () => retryLangEval(b.dataset.chat, b.dataset.lang)));
+}
+
+/** Grades a finished language-test chat again without replaying the test; runEvaluation fills the table row. */
+async function retryLangEval(chatId, lang) {
+    if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
+    const batch = (await loadCharData(getCurrentCharacter())).langRuns;
+    try {
+        if (ctx().getCurrentChatId?.() !== chatId) {
+            await ctx().openCharacterChat(chatId);
+            await sleep(500);
+            await waitIdle();
+        }
+        if (ctx().getCurrentChatId?.() !== chatId) throw new Error('채팅이 지워졌거나 이름이 바뀌었을 수 있어요');
+    } catch (e) { btError(`채팅을 열지 못했어요: ${e.message}`); return; }
+    stopRequested = false;
+    const entry = await runEvaluation({ useChat: true, messages: (batch?.turns || 5) * 2, testLang: lang });
+    if (entry) return;
+    const char = getCurrentCharacter();
+    const cd = await loadCharData(char);
+    const row = arr(cd.langRuns?.items).find(x => x.chatId === chatId && x.lang === lang);
+    if (!row || !lastEvalError) return;
+    row.error = lastEvalError;
+    await saveCharData(char, cd);
+    renderLangResults(cd);
 }
 
 function testLangPickHtml() {

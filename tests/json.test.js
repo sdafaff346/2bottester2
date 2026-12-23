@@ -44,3 +44,19 @@ test('v4.11.2: 끝난 답 + 메모는 잘린 걸로 보지 않음, 진짜 잘린
     assert.strictEqual(f.jsonCutOff('{"a":[1,2'), true);
     assert.strictEqual(f.jsonCutOff('{"a":"그가 "선배"라고 {'), true);
 });
+
+test('v4.16.1: 전각 쉼표·콜론, 한 값 안의 따옴표 대사 여러 개도 읽음', async () => {
+    const f = await load(['stripReasoning', 'firstJsonEnd', 'jsonOpenDepth', 'escapeStrayQuotes', 'parseJsonLoose']);
+    const wrap = (ev, comma = ',', colon = ':') => `{"criteria": [{"id": "v1", "evidence"${colon} ${ev}${comma} "evidence_msg": 2}, {"id": "p1", "evidence": "x"}]}`;
+    const read = (t) => f.parseJsonLoose(t).criteria;
+    for (const t of [wrap('"え〜、眠い"', '，'), wrap('"え〜、眠い"', '、'), wrap('"え〜、眠い"', ',', '：')]) {
+        assert.deepStrictEqual(read(t), [{ id: 'v1', evidence: 'え〜、眠い', evidence_msg: 2 }, { id: 'p1', evidence: 'x' }]);
+    }
+    for (const t of [wrap('""え〜", "俺、眠い""'), wrap('"え〜", "俺、眠い"')]) {
+        const [a, b] = read(t);
+        assert.ok(a.evidence.includes('え〜') && a.evidence.includes('俺、眠い'), a.evidence);
+        assert.deepStrictEqual([a.evidence_msg, b.id], [2, 'p1']);
+    }
+    // full-width marks inside text stay as written; arrays of strings are still separate items
+    assert.deepStrictEqual(f.parseJsonLoose('{"a"： "x：y，z", "l": ["他说"好"", "b"]}'), { a: 'x：y，z', l: ['他说"好"', 'b'] });
+});
