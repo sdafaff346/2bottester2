@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.21.0';
+const BT_VERSION = '4.21.1';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -1448,7 +1448,7 @@ function funStyleBlock({ samples = false } = {}) {
     const s = getSettings();
     if (!String(s.funReference || '').trim()) return '';
     const st = s.funReferenceStyle || {};
-    const parts = [`CREATOR'S PROVEN FUN STYLE (their own bot that plays well — match this approach):\n${truncate(s.funReference, 2500)}`];
+    const parts = [`CREATOR'S PROVEN FUN STYLE (their own bot that plays well — match this approach). These notes never decide the output language; follow the language rule of the task:\n${truncate(String(s.funReference).replace(/^\(.*기준\)\n/, ''), 2500)}`];
     const dev = arr(st.devices).map(x => String(x).trim()).filter(Boolean);
     if (dev.length) parts.push(`FUN DEVICES of that bot (what happens in play and why it is fun). TRANSLATE each one: find what plays the same role for THIS character in their own facts. Skip a device that does not suit them; never import the other character's traits, habits or lines:\n${truncate(dev.map(x => `- ${x}`).join('\n'), 3000)}`);
     const ex = arr(st.replies).map(x => String(x).trim()).filter(Boolean);
@@ -12455,6 +12455,105 @@ function scrubStyleText(text, char) {
     return { text: out, n };
 }
 
+/** v4.21.1: true when the style notes are still mostly Korean/Japanese (a few kept names do not count). */
+function styleNeedsEnglish(text) {
+    const count = (re) => (String(text || '').match(re) || []).length;
+    const cjk = count(/[가-힣ぁ-ゟ゠-ヿ]/g);
+    return cjk > 0 && cjk >= (cjk + count(/[A-Za-z]/g) / 4) * 0.3; // ~4 letters per English word vs 1 syllable
+}
+
+const STYLE_HEAD_RE = /^\(.*기준\)\n/;
+
+/** The saved style as a flat list of texts to translate. Real replies stay out: their wording is the point. */
+function styleTexts(ref, style) {
+    const out = [{ id: 'general', text: String(ref || '').replace(STYLE_HEAD_RE, '').trim() }];
+    arr(style?.devices).forEach((t, i) => out.push({ id: `d${i}`, text: String(t) }));
+    for (const [k, f] of Object.entries(style?.fields || {})) {
+        arr(f?.rules).forEach((t, i) => out.push({ id: `${k}.r${i}`, text: String(t) }));
+        if (f?.skeleton) out.push({ id: `${k}.skel`, text: String(f.skeleton) });
+    }
+    return out.filter(x => x.text.trim());
+}
+
+/** Puts translated texts back. A missing answer or a lost {{macro}} keeps the original text of that item. */
+function mergeStyleEnglish(ref, style, items) {
+    const macros = (t) => [...new Set(String(t).match(/\{\{[^{}]+\}\}|<START>/g) || [])].sort().join('|');
+    const got = new Map(arr(items).filter(x => x && typeof x === 'object').map(x => [String(x.id), String(x.text ?? '').trim()]));
+    let kept = 0;
+    const pick = (id, old) => {
+        const t = got.get(id);
+        if (t && !styleNeedsEnglish(t) && macros(t) === macros(old)) return t;
+        if (styleNeedsEnglish(old)) kept++;
+        return old;
+    };
+    const head = (String(ref).match(STYLE_HEAD_RE) || [''])[0];
+    const one = (t) => t.replace(/\s*\n\s*/g, ' ');
+    const next = { ref: head + pick('general', String(ref).replace(STYLE_HEAD_RE, '').trim()), style: null };
+    if (style) {
+        const fields = {};
+        for (const [k, f] of Object.entries(style.fields || {})) {
+            fields[k] = { ...f, rules: arr(f?.rules).map((t, i) => one(pick(`${k}.r${i}`, String(t)))), skeleton: f?.skeleton ? pick(`${k}.skel`, String(f.skeleton)) : '' };
+        }
+        next.style = { ...style, fields, devices: arr(style.devices).map((t, i) => one(pick(`d${i}`, String(t)))) };
+    }
+    return { ...next, kept };
+}
+
+// the style before 영어로 바꾸기, for one undo in this session
+let styleBeforeEnglish = null;
+
+async function runStyleEnglish() {
+    if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
+    const s = getSettings();
+    const ref = s.funReference;
+    const style = s.funReferenceStyle || null;
+    const list = styleTexts(ref, style).filter(x => styleNeedsEnglish(x.text));
+    if (!list.length) { toastr.info('이미 영어로 되어 있어요'); return; }
+    running = true;
+    stopRequested = false;
+    updateRunState();
+    try {
+        const system = [
+            'Translate style notes for a roleplay-bot editor into natural, concise English. They are instructions about format and technique.',
+            '- Keep proper nouns and names (people, places, works, brands) exactly as written, in their original script. Never translate or romanize them.',
+            '- Keep every macro ({{char}}, {{user}}, <START>), heading marker, bracket, arrow, "|" and line break. Translate the words inside [placeholders]. A line quoted from a card or chat stays in its original language.',
+            '- Same meaning, same number of items, nothing added or dropped.',
+            'Output ONE JSON object only: {"items": [{"id": "<same id>", "text": "<English>"}]}',
+        ].join('\n');
+        const out = await requestJsonComplete({ system, prompt: JSON.stringify({ items: list }), profileId: s.evalProfile, maxTokens: evalTokens(), expect: ['items'], label: '🌐 기준 스타일을 영어로 바꾸는 중…' });
+        if (stopRequested) { setStatus('⏹ 기준 스타일을 바꾸지 않았어요'); return; }
+        if (s.funReference !== ref || (s.funReferenceStyle || null) !== style) { setStatus('그사이 기준 스타일이 바뀌어서 결과를 버렸어요'); return; }
+        const r = mergeStyleEnglish(ref, style, out.items);
+        if (r.kept >= list.length) throw new Error('AI가 영어로 바꾼 글을 보내지 않았어요. 다시 눌러 주세요.');
+        styleBeforeEnglish = { ref, style, after: r.ref };
+        s.funReference = r.ref;
+        s.funReferenceStyle = r.style;
+        saveSettings();
+        setStatus('✅ 기준 스타일을 영어로 바꿨어요');
+        if (r.kept) toastr.warning(`${r.kept}곳은 제대로 바뀌지 않아서 원래 글로 뒀어요. 한 번 더 누르면 남은 곳만 바꿔요.`);
+        else toastr.success('기준 스타일을 영어로 바꿨어요. 이름과 실제 답장은 그대로예요.');
+    } catch (e) {
+        if (e.message === '중단됨') { setStatus('⏹ 기준 스타일을 바꾸지 않았어요'); return; }
+        console.error(LOG, e);
+        setStatus(`❌ 영어로 바꾸기 실패: ${e.message}`);
+        btError(`영어로 바꾸기 실패: ${e.message}`);
+    } finally {
+        running = false;
+        updateRunState();
+        renderRestyleSource();
+    }
+}
+
+function undoStyleEnglish() {
+    const s = getSettings();
+    if (running || !styleBeforeEnglish || s.funReference !== styleBeforeEnglish.after) return;
+    s.funReference = styleBeforeEnglish.ref;
+    s.funReferenceStyle = styleBeforeEnglish.style;
+    styleBeforeEnglish = null;
+    saveSettings();
+    renderRestyleSource();
+}
+
 function restyleSource() {
     const s = getSettings();
     if (s.funReference) return { kind: 'saved', text: s.funReference, samples: s.funReferenceSamples || '', style: s.funReferenceStyle || null };
@@ -12501,7 +12600,11 @@ function renderRestyleSource() {
     const perField = RESTYLE_FIELDS.filter(([k]) => fields[k]?.rules?.length || fields[k]?.shape).map(([k, label]) => `<div class="bt-restyle-fieldrules"><b>${escapeHtml(label)}</b>${fields[k].shape ? `<span class="bt-muted">${escapeHtml(shapeText(fields[k].shape))}</span>` : ''}${renderList(arr(fields[k].rules))}</div>`).join('');
     const devices = arr(src.style?.devices);
     const old = src.style && !devices.length;
-    el.innerHTML = `${old || !src.style ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} 예전 방식으로 저장한 기준 스타일이라 <b>재미 장치</b>와 <b>실제 답장 예시</b>가 없어요. 재밌게 되는 봇의 채팅을 열고 재미 분석을 다시 한 뒤 저장해 주세요.</p>` : ''}<details class="bt-disclosure bt-disclosure-sm"><summary><span>${ico('star')} 기준 스타일 ${escapeHtml(first.startsWith('(') ? first : '')}</span>${ico('chevron-down')}</summary>${devices.length ? `<div class="bt-restyle-fieldrules"><b>재미 장치</b>${renderList(devices)}</div>` : ''}<div class="bt-prose">${prose(src.text.replace(/^\(.*\)\n/, ''), 99)}</div>${perField}${arr(src.style?.replies).length ? `<p class="bt-note">실제 답장 예시 ${arr(src.style.replies).length}개도 같이 써요.</p>` : ''}</details>`;
+    const needsEn = styleTexts(src.text, src.style).some(x => styleNeedsEnglish(x.text));
+    const canUndo = styleBeforeEnglish && styleBeforeEnglish.after === src.text;
+    el.innerHTML = `${old || !src.style ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} 예전 방식으로 저장한 기준 스타일이라 <b>재미 장치</b>와 <b>실제 답장 예시</b>가 없어요. 재밌게 되는 봇의 채팅을 열고 재미 분석을 다시 한 뒤 저장해 주세요.</p>` : ''}<details class="bt-disclosure bt-disclosure-sm"><summary><span>${ico('star')} 기준 스타일 ${escapeHtml(first.startsWith('(') ? first : '')}</span>${ico('chevron-down')}</summary>${devices.length ? `<div class="bt-restyle-fieldrules"><b>재미 장치</b>${renderList(devices)}</div>` : ''}<div class="bt-prose">${prose(src.text.replace(/^\(.*\)\n/, ''), 99)}</div>${perField}${arr(src.style?.replies).length ? `<p class="bt-note">실제 답장 예시 ${arr(src.style.replies).length}개도 같이 써요.</p>` : ''}</details>${needsEn ? `<p class="bt-note">한국어로 저장된 스타일이에요. 영어로 바꾸면 이름과 실제 답장은 그대로 두고 규칙만 영어로 써요(AI 1번).</p><div class="bt-actions"><button type="button" id="bt_style_en" class="bt-btn bt-btn-sm">${ico('language')}<span>영어로 바꾸기</span></button></div>` : ''}${canUndo ? `<div class="bt-actions"><button type="button" id="bt_style_enback" class="bt-btn bt-btn-sm">${ico('rotate-left')}<span>바꾸기 전으로</span></button></div>` : ''}`;
+    $id('style_en')?.addEventListener('click', runStyleEnglish);
+    $id('style_enback')?.addEventListener('click', undoStyleEnglish);
 }
 
 async function restyleText({ key, label, text, level, src, charData, context, material = '' }) {
@@ -12673,10 +12776,13 @@ function funReplies(chat, marks, max = 10) {
     });
 }
 
-/** Devices as one editable line each: name — when → what the character does → why it is fun | how to carry it over. */
-function deviceLines(list) {
+/**
+ * Devices as one editable line each: name — when → what the character does → why it is fun | how to carry it over.
+ * en (v4.21.1): the English line for the saved style; the screen keeps the Korean one.
+ */
+function deviceLines(list, en = false) {
     return arr(list).filter(x => x && typeof x === 'object' && (x.beat || x.name)).slice(0, 8)
-        .map(x => [`${x.name || '장치'} — ${[x.trigger, x.beat, x.effect].map(y => String(y || '').trim()).filter(Boolean).join(' → ')}`, x.card ? `카드: ${x.card}` : '', x.transfer ? `옮기기: ${x.transfer}` : ''].filter(Boolean).join(' | ').replace(/\s*\n\s*/g, ' '));
+        .map(x => (en && String(x.en || '').trim()) ? String(x.en).trim().replace(/\s*\n\s*/g, ' ') : [`${x.name || '장치'} — ${[x.trigger, x.beat, x.effect].map(y => String(y || '').trim()).filter(Boolean).join(' → ')}`, x.card ? `카드: ${x.card}` : '', x.transfer ? `옮기기: ${x.transfer}` : ''].filter(Boolean).join(' | ').replace(/\s*\n\s*/g, ' '));
 }
 
 const ENGINE_STRENGTH = { strong: '강함', ok: '있음', weak: '약함', missing: '없음' };
@@ -12705,21 +12811,21 @@ async function runFunAnalysis() {
             pasteLangRule(cdDir),
             'Find the concrete fun engines in THIS card (quote them), rate each, list what must never be cut, and suggest a few additions that would make it even more fun without flattening anything.',
             replies.length ? 'READ THE CHAT FIRST. The fun shows in the replies; the card is only what caused it. Replies marked GOOD are what the creator enjoyed: they decide what counts as fun here, not your own taste. Replies marked BORING or OUT OF CHARACTER are counter-examples: say what the good ones do that these do not.' : 'There is no chat to read, so judge from the card alone.',
-            'devices: 4-8 fun devices at the level of PLAY, not layout. "trigger" = the kind of moment, "beat" = what the character does there that a stock character would not (contrast it with the predictable reaction), "effect" = what it makes the player feel or want to do next, "card" = what in the card text produces it, "transfer" = the question to ask when looking for the same role in a DIFFERENT character (e.g. "이 캐릭터가 들키기 싫을 때 손이 먼저 하는 일은?"). "uses compact sections" is layout, not a device. "msg" = the [#N] reply that shows it, or null.',
+            'devices: 4-8 fun devices at the level of PLAY, not layout. "trigger" = the kind of moment, "beat" = what the character does there that a stock character would not (contrast it with the predictable reaction), "effect" = what it makes the player feel or want to do next, "card" = what in the card text produces it, "transfer" = the question to ask when looking for the same role in a DIFFERENT character (e.g. "이 캐릭터가 들키기 싫을 때 손이 먼저 하는 일은?"). "uses compact sections" is layout, not a device. "msg" = the [#N] reply that shows it, or null. All of these are Korean, for the screen. "en" = the same device as ONE English line for the saved style: name — trigger → beat → effect | Transfer: question.',
             replies.length ? 'samples: the numbers of the 2-3 replies that best show this style (never a BORING or OUT OF CHARACTER one).' : '',
-            'style_summary: write the creator\'s "fun formula" as 6-10 short, reusable rules (in Korean) that could guide edits to OTHER bots by the same creator.',
-            'style_fields: for each field that has text, 2-5 short Korean rules about how THAT field is built (layout and order, list vs prose, length of each part, how lines and actions are written, how it ends), plus "skeleton": that field\'s layout with every piece of content replaced by a Korean placeholder in brackets (e.g. [외모 2줄], [말버릇이 드러나는 대사], [{{user}}가 반응할 거리]), at most 600 characters, keeping headings, markers, macros and line structure. A field with no text gets {"rules": [], "skeleton": ""}. Field keys: description, personality, scenario, first_mes (the first greeting), mes_example (example dialogues), char_note (Character\'s Note).',
-            'CONTENT-FREE: style_summary, style_fields and devices must describe FORMAT and TECHNIQUE only, so they can guide a DIFFERENT character. Never write this character\'s name, personality traits (e.g. tsundere, cold, shy), relationships, catchphrases, lines, setting, world terms or plot; write "캐릭터"/{{char}} and {{user}} instead. Bad: "츤데레라서 말과 행동이 반대다". Good: "말과 행동이 어긋나는 갭을 행동 묘사로 보여 준다".',
-            'Everything human-readable in natural Korean; quotes of the card stay exactly as written; paste follows PASTE TEXT LANGUAGE.',
+            'style_summary: write the creator\'s "fun formula" as 6-10 short, reusable rules (in English) that could guide edits to OTHER bots by the same creator.',
+            'style_fields: for each field that has text, 2-5 short English rules about how THAT field is built (layout and order, list vs prose, length of each part, how lines and actions are written, how it ends), plus "skeleton": that field\'s layout with every piece of content replaced by an English placeholder in brackets (e.g. [appearance, 2 lines], [a line that shows the verbal habit], [something {{user}} can react to]), at most 600 characters, keeping headings, markers, macros and line structure. A field with no text gets {"rules": [], "skeleton": ""}. Field keys: description, personality, scenario, first_mes (the first greeting), mes_example (example dialogues), char_note (Character\'s Note).',
+            'CONTENT-FREE: style_summary, style_fields and devices must describe FORMAT and TECHNIQUE only, so they can guide a DIFFERENT character. Never write this character\'s name, personality traits (e.g. tsundere, cold, shy), relationships, catchphrases, lines, setting, world terms or plot; write "the character"/{{char}} and {{user}} instead. Bad: "Acts opposite to what they say because they are a tsundere". Good: "Show the gap between words and actions through action beats".',
+            'LANGUAGE: style_summary, style_fields and each device\'s "en" are the saved style: write them in natural English, but keep any proper noun you cannot avoid (a title, a brand, a section heading of the card) exactly as written, never translated or romanized. Everything else human-readable in natural Korean; quotes of the card stay exactly as written; paste follows PASTE TEXT LANGUAGE.',
             NO_SHIP_RULE,
             'Limits: engines ≤ 10, protect ≤ 12, improve ≤ 5. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
             '{"fun": <0-100>, "summary": "<3-4 sentences: why this bot is fun>",',
             ' "engines": [{"name": "<연출 지시|모드 전환 비트|단계별 에스컬레이션|언어별 말투 설계|대체 행동이 붙은 금지문|관계·호칭 시스템|반복 개그|시그니처 대사|서브텍스트·갭|장면 훅(첫 메시지)|희소성|기타>", "strength": "strong"|"ok"|"weak"|"missing", "evidence": "<카드 인용>", "why": "<왜 재밌게 만드는지>"}],',
             ' "protect": [{"what": "<element to protect>", "where": "<field / lorebook entry>", "quote": "<short quote>"}],',
             ` "improve": [{"idea": "", "why": "", "where": "description|first_mes|mes_example|lorebook|personality|scenario", "paste": "<ready-to-paste text (PASTE TEXT LANGUAGE rule)>", ${FUN_IMPACT_DOC}}],`,
-            ' "devices": [{"name": "<short Korean name>", "trigger": "", "beat": "", "effect": "", "card": "", "transfer": "", "msg": null}], "samples": [<N>],',
-            ' "style_summary": "<fun formula, 6-10 lines, content-free>",',
-            ' "style_fields": {"description": {"rules": ["<rule>"], "skeleton": "<layout with [placeholders]>"}, "personality": {…}, "scenario": {…}, "first_mes": {…}, "mes_example": {…}, "char_note": {…}}}',
+            ' "devices": [{"name": "<short Korean name>", "trigger": "", "beat": "", "effect": "", "card": "", "transfer": "", "en": "<one English line>", "msg": null}], "samples": [<N>],',
+            ' "style_summary": "<fun formula in English, 6-10 lines, content-free>",',
+            ' "style_fields": {"description": {"rules": ["<English rule>"], "skeleton": "<layout with [English placeholders]>"}, "personality": {…}, "scenario": {…}, "first_mes": {…}, "mes_example": {…}, "char_note": {…}}}',
         ].join('\n');
         const prompt = [
             `[Character card]\n${truncate(stats.rows.filter(r => r.key !== 'firstMessage').map(r => `### ${r.label}\n${r.text}`).join('\n\n'), 12000)}`,
@@ -12774,10 +12880,11 @@ async function openStyleSaveDialog(r, fp) {
     wrap.className = 'bt-apply-dialog bt-style-dialog';
     wrap.innerHTML = `
         <h3>기준 스타일 저장 전에 확인해요</h3>
-        <p class="bt-apply-note">다른 봇을 고칠 때 이 규칙을 따라요. 캐릭터 이름·성격·설정 같은 내용이 섞여 있으면 지우고 형식과 기법만 남겨 주세요. 규칙은 한 줄에 하나씩 써요.${scrubbed ? ` 캐릭터·유저 이름 ${scrubbed}곳은 {{char}}·{{user}}로 바꿔 뒀어요.` : ''}</p>
+        <p class="bt-apply-note">다른 봇을 고칠 때 이 규칙을 따라요. 캐릭터 이름·성격·설정 같은 내용이 섞여 있으면 지우고 형식과 기법만 남겨 주세요. 규칙은 한 줄에 하나씩 써요. AI가 더 잘 따르도록 영어로 쓰고, 고유명사와 실제 답장은 원래 말 그대로 둬요.${scrubbed ? ` 캐릭터·유저 이름 ${scrubbed}곳은 {{char}}·{{user}}로 바꿔 뒀어요.` : ''}</p>
+        ${styleNeedsEnglish([general, ...deviceLines(r.devices, true)].join('\n')) ? '<p class="bt-apply-note">이 분석은 한국어로 쓴 규칙이에요. 저장한 뒤 <b>기준 스타일로 고치기</b> 카드에서 <b>영어로 바꾸기</b>를 누르면 돼요.</p>' : ''}
         ${sf ? '' : '<p class="bt-apply-note">이 분석은 예전 방식이라 칸별 규칙이 없어요. 재미 분석을 다시 하면 칸별 규칙과 형식 뼈대가 생겨요.</p>'}
         <label>공통 재미 규칙<textarea class="bt-style-general" rows="7">${escapeHtml(general)}</textarea></label>
-        <label>재미 장치 <small>한 줄에 하나. 다른 캐릭터로 옮길 때 가장 중요한 부분이에요</small><textarea class="bt-style-devices" rows="8">${escapeHtml(deviceLines(r.devices).map(clean).join('\n'))}</textarea></label>
+        <label>재미 장치 <small>한 줄에 하나. 다른 캐릭터로 옮길 때 가장 중요한 부분이에요</small><textarea class="bt-style-devices" rows="8">${escapeHtml(deviceLines(r.devices, true).map(clean).join('\n'))}</textarea></label>
         <label>실제 답장 예시 <small>말맛과 리듬만 참고해요. 예시 사이는 --- 한 줄로 나눠요. 비워도 돼요</small><textarea class="bt-style-replies" rows="6">${escapeHtml(arr(r.sample_texts).map(clean).join('\n---\n'))}</textarea></label>
         ${rows.map(x => `
         <fieldset class="bt-style-field" data-key="${x.k}">

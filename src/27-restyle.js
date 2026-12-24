@@ -106,6 +106,105 @@ function scrubStyleText(text, char) {
     return { text: out, n };
 }
 
+/** v4.21.1: true when the style notes are still mostly Korean/Japanese (a few kept names do not count). */
+function styleNeedsEnglish(text) {
+    const count = (re) => (String(text || '').match(re) || []).length;
+    const cjk = count(/[가-힣ぁ-ゟ゠-ヿ]/g);
+    return cjk > 0 && cjk >= (cjk + count(/[A-Za-z]/g) / 4) * 0.3; // ~4 letters per English word vs 1 syllable
+}
+
+const STYLE_HEAD_RE = /^\(.*기준\)\n/;
+
+/** The saved style as a flat list of texts to translate. Real replies stay out: their wording is the point. */
+function styleTexts(ref, style) {
+    const out = [{ id: 'general', text: String(ref || '').replace(STYLE_HEAD_RE, '').trim() }];
+    arr(style?.devices).forEach((t, i) => out.push({ id: `d${i}`, text: String(t) }));
+    for (const [k, f] of Object.entries(style?.fields || {})) {
+        arr(f?.rules).forEach((t, i) => out.push({ id: `${k}.r${i}`, text: String(t) }));
+        if (f?.skeleton) out.push({ id: `${k}.skel`, text: String(f.skeleton) });
+    }
+    return out.filter(x => x.text.trim());
+}
+
+/** Puts translated texts back. A missing answer or a lost {{macro}} keeps the original text of that item. */
+function mergeStyleEnglish(ref, style, items) {
+    const macros = (t) => [...new Set(String(t).match(/\{\{[^{}]+\}\}|<START>/g) || [])].sort().join('|');
+    const got = new Map(arr(items).filter(x => x && typeof x === 'object').map(x => [String(x.id), String(x.text ?? '').trim()]));
+    let kept = 0;
+    const pick = (id, old) => {
+        const t = got.get(id);
+        if (t && !styleNeedsEnglish(t) && macros(t) === macros(old)) return t;
+        if (styleNeedsEnglish(old)) kept++;
+        return old;
+    };
+    const head = (String(ref).match(STYLE_HEAD_RE) || [''])[0];
+    const one = (t) => t.replace(/\s*\n\s*/g, ' ');
+    const next = { ref: head + pick('general', String(ref).replace(STYLE_HEAD_RE, '').trim()), style: null };
+    if (style) {
+        const fields = {};
+        for (const [k, f] of Object.entries(style.fields || {})) {
+            fields[k] = { ...f, rules: arr(f?.rules).map((t, i) => one(pick(`${k}.r${i}`, String(t)))), skeleton: f?.skeleton ? pick(`${k}.skel`, String(f.skeleton)) : '' };
+        }
+        next.style = { ...style, fields, devices: arr(style.devices).map((t, i) => one(pick(`d${i}`, String(t)))) };
+    }
+    return { ...next, kept };
+}
+
+// the style before 영어로 바꾸기, for one undo in this session
+let styleBeforeEnglish = null;
+
+async function runStyleEnglish() {
+    if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
+    const s = getSettings();
+    const ref = s.funReference;
+    const style = s.funReferenceStyle || null;
+    const list = styleTexts(ref, style).filter(x => styleNeedsEnglish(x.text));
+    if (!list.length) { toastr.info('이미 영어로 되어 있어요'); return; }
+    running = true;
+    stopRequested = false;
+    updateRunState();
+    try {
+        const system = [
+            'Translate style notes for a roleplay-bot editor into natural, concise English. They are instructions about format and technique.',
+            '- Keep proper nouns and names (people, places, works, brands) exactly as written, in their original script. Never translate or romanize them.',
+            '- Keep every macro ({{char}}, {{user}}, <START>), heading marker, bracket, arrow, "|" and line break. Translate the words inside [placeholders]. A line quoted from a card or chat stays in its original language.',
+            '- Same meaning, same number of items, nothing added or dropped.',
+            'Output ONE JSON object only: {"items": [{"id": "<same id>", "text": "<English>"}]}',
+        ].join('\n');
+        const out = await requestJsonComplete({ system, prompt: JSON.stringify({ items: list }), profileId: s.evalProfile, maxTokens: evalTokens(), expect: ['items'], label: '🌐 기준 스타일을 영어로 바꾸는 중…' });
+        if (stopRequested) { setStatus('⏹ 기준 스타일을 바꾸지 않았어요'); return; }
+        if (s.funReference !== ref || (s.funReferenceStyle || null) !== style) { setStatus('그사이 기준 스타일이 바뀌어서 결과를 버렸어요'); return; }
+        const r = mergeStyleEnglish(ref, style, out.items);
+        if (r.kept >= list.length) throw new Error('AI가 영어로 바꾼 글을 보내지 않았어요. 다시 눌러 주세요.');
+        styleBeforeEnglish = { ref, style, after: r.ref };
+        s.funReference = r.ref;
+        s.funReferenceStyle = r.style;
+        saveSettings();
+        setStatus('✅ 기준 스타일을 영어로 바꿨어요');
+        if (r.kept) toastr.warning(`${r.kept}곳은 제대로 바뀌지 않아서 원래 글로 뒀어요. 한 번 더 누르면 남은 곳만 바꿔요.`);
+        else toastr.success('기준 스타일을 영어로 바꿨어요. 이름과 실제 답장은 그대로예요.');
+    } catch (e) {
+        if (e.message === '중단됨') { setStatus('⏹ 기준 스타일을 바꾸지 않았어요'); return; }
+        console.error(LOG, e);
+        setStatus(`❌ 영어로 바꾸기 실패: ${e.message}`);
+        btError(`영어로 바꾸기 실패: ${e.message}`);
+    } finally {
+        running = false;
+        updateRunState();
+        renderRestyleSource();
+    }
+}
+
+function undoStyleEnglish() {
+    const s = getSettings();
+    if (running || !styleBeforeEnglish || s.funReference !== styleBeforeEnglish.after) return;
+    s.funReference = styleBeforeEnglish.ref;
+    s.funReferenceStyle = styleBeforeEnglish.style;
+    styleBeforeEnglish = null;
+    saveSettings();
+    renderRestyleSource();
+}
+
 function restyleSource() {
     const s = getSettings();
     if (s.funReference) return { kind: 'saved', text: s.funReference, samples: s.funReferenceSamples || '', style: s.funReferenceStyle || null };
@@ -152,7 +251,11 @@ function renderRestyleSource() {
     const perField = RESTYLE_FIELDS.filter(([k]) => fields[k]?.rules?.length || fields[k]?.shape).map(([k, label]) => `<div class="bt-restyle-fieldrules"><b>${escapeHtml(label)}</b>${fields[k].shape ? `<span class="bt-muted">${escapeHtml(shapeText(fields[k].shape))}</span>` : ''}${renderList(arr(fields[k].rules))}</div>`).join('');
     const devices = arr(src.style?.devices);
     const old = src.style && !devices.length;
-    el.innerHTML = `${old || !src.style ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} 예전 방식으로 저장한 기준 스타일이라 <b>재미 장치</b>와 <b>실제 답장 예시</b>가 없어요. 재밌게 되는 봇의 채팅을 열고 재미 분석을 다시 한 뒤 저장해 주세요.</p>` : ''}<details class="bt-disclosure bt-disclosure-sm"><summary><span>${ico('star')} 기준 스타일 ${escapeHtml(first.startsWith('(') ? first : '')}</span>${ico('chevron-down')}</summary>${devices.length ? `<div class="bt-restyle-fieldrules"><b>재미 장치</b>${renderList(devices)}</div>` : ''}<div class="bt-prose">${prose(src.text.replace(/^\(.*\)\n/, ''), 99)}</div>${perField}${arr(src.style?.replies).length ? `<p class="bt-note">실제 답장 예시 ${arr(src.style.replies).length}개도 같이 써요.</p>` : ''}</details>`;
+    const needsEn = styleTexts(src.text, src.style).some(x => styleNeedsEnglish(x.text));
+    const canUndo = styleBeforeEnglish && styleBeforeEnglish.after === src.text;
+    el.innerHTML = `${old || !src.style ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} 예전 방식으로 저장한 기준 스타일이라 <b>재미 장치</b>와 <b>실제 답장 예시</b>가 없어요. 재밌게 되는 봇의 채팅을 열고 재미 분석을 다시 한 뒤 저장해 주세요.</p>` : ''}<details class="bt-disclosure bt-disclosure-sm"><summary><span>${ico('star')} 기준 스타일 ${escapeHtml(first.startsWith('(') ? first : '')}</span>${ico('chevron-down')}</summary>${devices.length ? `<div class="bt-restyle-fieldrules"><b>재미 장치</b>${renderList(devices)}</div>` : ''}<div class="bt-prose">${prose(src.text.replace(/^\(.*\)\n/, ''), 99)}</div>${perField}${arr(src.style?.replies).length ? `<p class="bt-note">실제 답장 예시 ${arr(src.style.replies).length}개도 같이 써요.</p>` : ''}</details>${needsEn ? `<p class="bt-note">한국어로 저장된 스타일이에요. 영어로 바꾸면 이름과 실제 답장은 그대로 두고 규칙만 영어로 써요(AI 1번).</p><div class="bt-actions"><button type="button" id="bt_style_en" class="bt-btn bt-btn-sm">${ico('language')}<span>영어로 바꾸기</span></button></div>` : ''}${canUndo ? `<div class="bt-actions"><button type="button" id="bt_style_enback" class="bt-btn bt-btn-sm">${ico('rotate-left')}<span>바꾸기 전으로</span></button></div>` : ''}`;
+    $id('style_en')?.addEventListener('click', runStyleEnglish);
+    $id('style_enback')?.addEventListener('click', undoStyleEnglish);
 }
 
 async function restyleText({ key, label, text, level, src, charData, context, material = '' }) {

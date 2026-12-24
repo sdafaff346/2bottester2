@@ -158,7 +158,7 @@ function funStyleBlock({ samples = false } = {}) {
     const s = getSettings();
     if (!String(s.funReference || '').trim()) return '';
     const st = s.funReferenceStyle || {};
-    const parts = [`CREATOR'S PROVEN FUN STYLE (their own bot that plays well — match this approach):\n${truncate(s.funReference, 2500)}`];
+    const parts = [`CREATOR'S PROVEN FUN STYLE (their own bot that plays well — match this approach). These notes never decide the output language; follow the language rule of the task:\n${truncate(String(s.funReference).replace(/^\(.*기준\)\n/, ''), 2500)}`];
     const dev = arr(st.devices).map(x => String(x).trim()).filter(Boolean);
     if (dev.length) parts.push(`FUN DEVICES of that bot (what happens in play and why it is fun). TRANSLATE each one: find what plays the same role for THIS character in their own facts. Skip a device that does not suit them; never import the other character's traits, habits or lines:\n${truncate(dev.map(x => `- ${x}`).join('\n'), 3000)}`);
     const ex = arr(st.replies).map(x => String(x).trim()).filter(Boolean);

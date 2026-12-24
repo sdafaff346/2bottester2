@@ -62,3 +62,31 @@ test('재미 장치 한 줄로 정리', async () => {
     const f = await get();
     assert.deepStrictEqual(f.deviceLines([{ name: '딴청', trigger: '들키면', beat: '물건을\n만짐', effect: '웃김', transfer: '질문' }, { name: '' }, 'x', null]), ['딴청 — 들키면 → 물건을 만짐 → 웃김 | 옮기기: 질문']);
 });
+
+const getEn = () => load(['styleNeedsEnglish', 'STYLE_HEAD_RE', 'styleTexts', 'mergeStyleEnglish', 'deviceLines'], STUBS);
+
+test('기준 스타일 영어: 한국어 규칙만 골라내고, 이름 몇 글자는 괜찮음', async () => {
+    const f = await getEn();
+    assert.strictEqual(f.styleNeedsEnglish('말과 행동이 어긋나게 쓴다'), true);
+    assert.strictEqual(f.styleNeedsEnglish('Open every scene at the 하늘빵집 counter, then cut to a small gesture.'), false);
+    assert.strictEqual(f.styleNeedsEnglish(''), false);
+    assert.deepStrictEqual(f.deviceLines([{ name: '딴청', beat: '물건을 만짐', en: 'Deflection — caught →\n touches an object' }], true), ['Deflection — caught → touches an object']);
+    assert.deepStrictEqual(f.deviceLines([{ name: '딴청', beat: '물건을 만짐', en: 'x' }]), ['딴청 — 물건을 만짐']);
+});
+
+test('기준 스타일 영어: 되돌려 넣기, 매크로가 빠지거나 답이 없으면 원문 유지, 실제 답장은 안 보냄', async () => {
+    const f = await getEn();
+    const ref = '(가온 기준)\n짧게 끊어 쓴다';
+    const style = { name: '가온', time: 1, replies: ['컵을 돌렸다.'], devices: ['딴청 — 들키면', '{{user}}를 놀린다'], fields: { description: { rules: ['목록으로 쓴다'], skeleton: '# [외모]\n[말버릇]', shape: { lines: 3 } } } };
+    const list = f.styleTexts(ref, style);
+    assert.deepStrictEqual(list.map(x => x.id), ['general', 'd0', 'd1', 'description.r0', 'description.skel']);
+    assert.ok(!JSON.stringify(list).includes('컵을') && !list[0].text.includes('가온'));
+    const r = f.mergeStyleEnglish(ref, style, [{ id: 'general', text: 'Write in short beats' }, { id: 'd0', text: 'Deflection' }, { id: 'd1', text: 'Tease the user' }, { id: 'description.skel', text: '# [looks]\n[habit]' }]);
+    assert.strictEqual(r.ref, '(가온 기준)\nWrite in short beats');
+    assert.deepStrictEqual(r.style.devices, ['Deflection', '{{user}}를 놀린다']);
+    assert.deepStrictEqual(r.style.fields.description, { rules: ['목록으로 쓴다'], skeleton: '# [looks]\n[habit]', shape: { lines: 3 } });
+    assert.deepStrictEqual(r.style.replies, ['컵을 돌렸다.']);
+    assert.strictEqual(r.kept, 2);
+    assert.strictEqual(style.devices[0], '딴청 — 들키면');
+    assert.strictEqual(f.mergeStyleEnglish('짧게 쓴다', null, null).ref, '짧게 쓴다');
+});
