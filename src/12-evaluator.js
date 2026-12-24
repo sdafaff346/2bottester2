@@ -233,6 +233,8 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
     const langRow = useChat && chatId ? arr(charData.langRuns?.items).find(x => x.chatId === chatId && (!testLang || x.lang === testLang)) : null;
     if (langRow) testLang = langRow.lang;
     const marks = useChat ? marksForEval(charData, chatId, validMsgs) : [];
+    const funTexts = useChat ? [...botReplyTexts(validMsgs).values()] : [];
+    const funKey = funTexts.length ? hashText(funTexts.join('\n')) : '';
     if (useChat && !chatLog.trim()) {
         toastr.warning('평가할 대화가 없어요. 먼저 테스트를 돌리거나 “카드만 평가”를 눌러주세요.');
         return;
@@ -308,7 +310,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                 const botMsgs = new Set(replies.keys());
                 if (subq) raw = applySubQuestions(items, raw, botMsgs);
                 let graded = 1;
-                let wobble = null;
+                let twoRuns = null;
                 if (twice || s.evalTwice) {
                     // the same transcript graded twice can differ: merge both so one harsh pass doesn't decide
                     try {
@@ -316,7 +318,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                         spoilRaw.push(...arr(raw2?.spoilers));
                         if (subq) raw2 = applySubQuestions(items, raw2, botMsgs);
                         graded = 2;
-                        wobble = critWobble(items, raw, raw2);
+                        twoRuns = [raw, raw2];
                         raw = mergeCritAnswers(raw, raw2);
                     } catch (e2) { if (e2.message === '중단됨') throw e2; console.warn(LOG, 'second grading failed, keeping the first', e2); }
                 }
@@ -336,11 +338,20 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                     raw = applyCanonBasis(items, raw, canonPool);
                     raw = applyCreatorMarks(items, raw, marks); // a re-check can never undo the creator's own marks
                 }
-                result = criteriaToResult(items, raw, { validMsgs });
+                const funOn = items.some(x => x.group === CRIT_FUN_GROUP);
+                const funPool = useChat ? funReadPick(replies, marks, ctx().chat || []).pool : [];
+                let funRead = null;
+                if (useChat && funOn) {
+                    try { funRead = await readFun({ char, charData, chatLog, replies, marks, profileId: s.evalProfile, key: funKey }); }
+                    catch (e5) { if (e5.message === '중단됨') throw e5; console.warn(LOG, 'reading the replies for fun failed, the fun score is capped', e5); }
+                }
+                const funOpts = { read: funRead, marks: marks.filter(m => funPool.includes(m.idx)), replyCount: funPool.length };
+                const wobble = twoRuns ? critWobble(items, ...twoRuns, v => (useChat ? funScore(items, v, funOpts)?.score ?? null : null)) : null;
+                result = criteriaToResult(items, raw, { validMsgs, chat: useChat, funRead, marks: funOpts.marks, replyCount: funOpts.replyCount });
                 result.graded = graded;
                 if (useChat && timeBlock) result.spoilers = checkSpoilers(spoilRaw, validMsgs);
                 if (wobble) result.wobble = wobble;
-                result.method = critMethod(subq, useChat && passCheck === 'done');
+                result.method = critMethod(subq, useChat && passCheck === 'done', !!funRead);
                 if (useChat) result.pass_check = passCheck;
                 if (useChat) result.voice_gap = voiceGap(charData, result.parts.voice) || undefined;
                 // nothing graded = the AI ignored the sheet; a 0% result here would only mislead
@@ -363,6 +374,8 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
             return;
         }
         result.overall = Math.max(0, Math.min(100, Math.round(Number(result.overall) || 0)));
+        const mine = funKey && arr(charData.funRatings).find(x => x.key === funKey); // the same replies graded again keep the creator's score
+        if (mine) result = applyMyFun(result, mine);
         const nsfwUsed = !!(s.nsfwOn && s.nsfwUseInEval && charData?.nsfwProfile?.result);
         const entry = {
             time: Date.now(),
@@ -371,6 +384,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
             lang: useChat && testLang ? testLang : undefined,
             scriptKey: useChat ? hashText(evalUserLines(evalLimit, range).join('\n')) : '',
             range: range || undefined,
+            ...(funKey ? { funKey, funSamples: funTexts.slice(-2).map(x => truncate(x.replace(/\s+/g, ' '), 260)) } : {}),
             marksUsed: marks.length ? { good: marks.filter(x => x.kind === 'good').length, bad: marks.filter(x => x.kind === 'bad').length, dull: marks.filter(x => x.kind === 'dull').length } : undefined,
             sheet: result.sheet || (s.evalMode === 'classic' ? 'classic' : ''),
             cardHash: cardHashNow(char),
@@ -390,8 +404,8 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
         setMinimized(false);
         if (result.criteria) {
             const n = (v) => result.criteria.filter(x => x.verdict === v).length;
-            setStatus(`✅ 평가 완료: 기준 점수 ${result.overall}% · 통과 ${n('pass')} · 부분 ${n('partial')} · 실패 ${n('fail')}`);
-            toastr.success(`기준 점수 ${result.overall}% · 실패 ${n('fail')}개`);
+            setStatus(`✅ 평가 완료: 총점 ${result.overall}%${result.fun !== undefined ? ` · 재미 ${result.fun}%` : ''} · 통과 ${n('pass')} · 부분 ${n('partial')} · 실패 ${n('fail')}`);
+            toastr.success(`총점 ${result.overall}%${result.fun !== undefined ? ` · 재미 ${result.fun}%` : ''} · 실패 ${n('fail')}개`);
         } else {
             setStatus(`✅ 평가 완료: 원작 일치도 ${result.overall}%`);
             toastr.success(`원작 일치도 ${result.overall}%`);

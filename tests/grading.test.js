@@ -5,7 +5,7 @@ const { load } = require('./harness');
 
 const NAMES = ['truncate', 'hashText', 'CRIT_VERDICT', 'CRIT_GROUPS_CANON', 'CRIT_FUN_GROUP', 'critHash', 'critScore', 'quoteKey',
     'applySubQuestions', 'applyCanonBasis', 'criteriaToResult', 'criteriaEvalSystem', 'mergeCritAnswers', 'critWobble',
-    'critMethod', 'isStrictMethod', 'CRIT_VOICE_GROUP', 'CRIT_CHAR_SHARE', 'VOICE_CAP_ROOM', 'VOICE_GAP_MIN', 'critOverall', 'botReplyTexts',
+    'critMethod', 'isStrictMethod', 'CRIT_VOICE_GROUP', 'FUN_LEVEL', 'FUN_FAULT_SHARE', 'FUN_DULL_DROP', 'FUN_UNSURE_CAP', 'FUN_LOW', 'FUN_LOW_TOTAL', 'FUN_GOOD', 'FUN_TOTAL_SHARE', 'FUN_WORDS', 'combineTotal', 'funScore', 'dropFunTalk', 'VOICE_CAP_ROOM', 'VOICE_GAP_MIN', 'critOverall', 'botReplyTexts',
     'quoteInReplies', 'verifyPasses', 'applyPassRulings', 'voiceGap', 'comparablePrev', 'critRunDiff'];
 const STUBS = `const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);
 const CHAT_CONTEXT_RULE = ''; const MSG_NUMBER_RULE = ''; const funGuard = () => ''; const pasteLangRule = () => ''; const NO_SHIP_RULE = ''; const ctx = () => ({ chat: globalThis.__btChat || [] });`;
@@ -35,7 +35,7 @@ test('v4.11.3: 통과 기준을 짧게 쓴 답도 점수·판정·고칠 문장�
     const r = run(f, short);
     const v = Object.fromEntries(r.criteria.map(c => [c.id, c.verdict]));
     assert.deepStrictEqual(v, { c1: 'pass', c2: 'partial', u_user: 'pass', u_hook: 'na' });
-    assert.strictEqual(r.overall, 84); // character (3 + 2×0.5) / 5 = 80 → 80×0.8 + rules 100×0.2; fun criteria not included
+    assert.strictEqual(r.overall, 83); // character (3 + 2×0.5) / 5 = 80, rules 100, no fun score → (80×60 + 100×10) / 70
     assert.deepStrictEqual(r.top_fixes, ['c2']);
     assert.strictEqual(r.card_suggestions.length, 1);
     assert.strictEqual(r.card_suggestions[0].text, '{{char}}는 칭찬을 들으면 귀가 빨개지고 말끝을 흐린다.');
@@ -92,11 +92,11 @@ test('v4.16.0: 두 번 채점하면 통과+부분 = 부분, 통과+실패 = 부�
         ['partial', 'partial', 'partial', 'pass', 'pass', 'fail']);
 });
 
-test('v4.16.0: 총점은 캐릭터 80% + 공통 규칙 20%, 말투 점수 + 30점까지', async () => {
+test('v4.21.0: 총점은 캐릭터 60 : 재미 30 : 공통 10, 말투 점수 + 30점까지', async () => {
     const f = await get();
     const o = (v) => f.critOverall(ITEMS, v);
     assert.deepStrictEqual([o({ c1: 'fail', c2: 'pass', u_user: 'pass' }).score, o({ c1: 'fail', c2: 'pass', u_user: 'pass' }).capped], [30, true]);
-    assert.deepStrictEqual([o({ c1: 'pass', c2: 'pass', u_user: 'pass', u_hook: 'fail' }).score, o({ c1: 'na', c2: 'pass', u_user: 'fail' }).score], [100, 80]);
+    assert.deepStrictEqual([o({ c1: 'pass', c2: 'pass', u_user: 'pass', u_hook: 'fail' }).score, o({ c1: 'na', c2: 'pass', u_user: 'fail' }).score], [100, 86]);
     assert.deepStrictEqual([o({ u_user: 'pass' }).char, o({ u_user: 'pass' }).score], [null, 100]);
     assert.strictEqual(o({ u_hook: 'pass' }).score, null);
 });
@@ -153,7 +153,7 @@ test('v4.16.0: 예전 방식 점수와는 비교하지 않음', async () => {
     const now = h(2, f.critMethod(true, true));
     assert.strictEqual(f.comparablePrev([now, h(1, 'subq')], now)[0], null);
     assert.match(f.comparablePrev([now, h(1, 'subq')], now)[1], /채점 방식이 달라서/);
-    assert.strictEqual(f.comparablePrev([now, h(1, 'strict-subq-passcheck')], now)[0].time, 1);
+    assert.strictEqual(f.comparablePrev([now, h(1, 'strict2-subq-passcheck')], now)[0].time, 1);
     assert.strictEqual(f.comparablePrev([now, h(1, f.critMethod(true, false))], now)[0], null); // its pass re-check was off or failed
     const run = (method) => ({ crit: { c1: 'pass' }, sheet: 's', method });
     assert.strictEqual(f.critRunDiff(run('subq'), [run('strict-subq')], {}), null);

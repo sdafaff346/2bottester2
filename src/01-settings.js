@@ -71,8 +71,7 @@ const defaultSettings = Object.freeze({
     // v3.3 safer applying
     applyMode: 'merge',      // merge = AI works the fix into the right place | append = add at the end
     verifyAfterApply: true,  // after applying, test the same messages and keep the fix only if it helps
-    verifyRuns: 2,           // B tests per verification
-    verifyRule: 'strict',    // strict = keep only clear improvements | lenient = revert only clear regressions
+    verifyRuns: 2,           // tests per side (before / after) when a change is compared
     settingsRev: 0,
     evalMode: 'criteria',     // criteria = grade against the per-character checklist | classic = felt 0-100 scores
     benchScript: true,        // reuse one test script per character so scores can be compared

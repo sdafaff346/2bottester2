@@ -2,26 +2,23 @@
 // v4.16.0 엄격한 채점: a pass must be proven like a deduction is.
 // - canon passes need a quote that really is in a bot reply
 // - passes get a second, strict look (the counterpart of recheckFails, which can only soften)
-// - the total leans on the character criteria (80%) and cannot rise far above the voice score
+// - the total leans on the character criteria and cannot rise far above the voice score (v4.21.0: with fun, see 21-fun-score.js)
 // ---------------------------------------------------------------------------
 
 /** Results with another method are never compared: the same chat scores lower here than before v4.16.0, and lower with the pass re-check than without. */
-const critMethod = (subq, passChecked) => `strict${subq ? '-subq' : ''}${passChecked ? '-passcheck' : ''}`;
-const isStrictMethod = (m) => String(m || '').startsWith('strict');
+const critMethod = (subq, passChecked, funRead) => `strict2${subq ? '-subq' : ''}${passChecked ? '-passcheck' : ''}${funRead ? '-fun' : ''}`;
+const isStrictMethod = (m) => String(m || '').startsWith('strict2');
 
 const CRIT_VOICE_GROUP = '말투·어휘';
-const CRIT_CHAR_SHARE = 0.8;
 const VOICE_CAP_ROOM = 30;
 const VOICE_GAP_MIN = 20;
 
-/** Total score: character criteria 80%, common roleplay rules 20%, at most 30 above the voice score. */
-function critOverall(items, verdicts) {
+/** Total score from the verdicts and the fun score (null = fun does not count), see combineTotal. */
+function critOverall(items, verdicts, fun = null) {
     const char = critScore(items, verdicts, x => CRIT_GROUPS_CANON.includes(x.group));
     const play = critScore(items, verdicts, x => !CRIT_GROUPS_CANON.includes(x.group) && x.group !== CRIT_FUN_GROUP);
     const voice = critScore(items, verdicts, x => x.group === CRIT_VOICE_GROUP);
-    const base = char === null ? play : play === null ? char : Math.round(char * CRIT_CHAR_SHARE + play * (1 - CRIT_CHAR_SHARE));
-    const cap = voice === null ? 100 : Math.min(100, voice + VOICE_CAP_ROOM);
-    return { score: base === null ? null : Math.min(base, cap), char, play, voice, capped: base !== null && base > cap };
+    return combineTotal({ char, play, voice, fun });
 }
 
 /** Message number → text of the bot replies whose numbers are in the graded log. */
@@ -161,7 +158,7 @@ function strictScoreNotes(entry) {
     const p = r.parts || {};
     const out = [];
     if (p.char === null) out.push(note('triangle-exclamation', '캐릭터 기준을 하나도 확인하지 못했어요. 이 점수는 공통 규칙만의 점수라 캐릭터다움을 뜻하지 않아요.', true));
-    else if (p.play !== null && p.play !== undefined) out.push(note('calculator', `캐릭터 기준 ${p.char}점 × 80% + 공통 규칙 ${p.play}점 × 20%${p.capped ? ` → 말투가 ${p.voice}점이라 총점을 ${p.voice + VOICE_CAP_ROOM}점까지만 줬어요` : ''}`));
+    else out.push(note('calculator', `캐릭터 ${p.char}점(60%)${p.fun !== null && p.fun !== undefined ? ` · 재미 ${p.fun}점(30%)` : ''}${p.play !== null && p.play !== undefined ? ` · 공통 규칙 ${p.play}점(10%)` : ''}${p.capped ? ` → 말투가 ${p.voice}점이라 총점을 ${p.voice + VOICE_CAP_ROOM}점까지만 줬어요` : p.funCapped ? ` → 재미가 ${FUN_LOW}점보다 낮아서 총점을 ${FUN_LOW_TOTAL}점까지만 줬어요` : ''}`));
     if (p.char !== null && p.voice === null && r.criteria.some(x => x.group === CRIT_VOICE_GROUP)) out.push(note('triangle-exclamation', '말투 기준을 하나도 채점하지 못해서 이 점수에는 말투가 안 들어갔어요. 점수가 높아도 말투가 좋다는 뜻은 아니에요.', true));
     const dropped = r.criteria.filter(x => x.canon_was && x.verdict === 'na').length;
     if (dropped) out.push(note('book-open', `원작 근거를 못 찾아 점수에서 빠진 기준 ${dropped}개`));

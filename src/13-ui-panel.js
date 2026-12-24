@@ -280,6 +280,7 @@ ${continuityCardHtml()}
     </div>
 
     <div class="bt-page" data-page="result" style="display:none">
+      <div id="bt_fix_review" class="bt-result"></div>
       <div id="bt_ab_compare" class="bt-result"></div>
       <div id="bt_result" class="bt-result">${resultEmptyHtml()}</div>
       <details class="bt-card bt-fold-card" id="bt_hist_card">
@@ -375,16 +376,12 @@ ${doctorPageHtml()}
             <option value="append">끝에 붙이기</option>
           </select>`)}
         <div class="bt-switches">
-          ${toggle('verifyapply', '적용한 뒤 자동으로 검증', '같은 테스트 메시지로 고친 카드를 다시 테스트·평가해서, 좋아졌을 때만 남기고 아니면 되돌려요')}
+          ${toggle('verifyapply', '적용한 뒤 수정 전·후 비교', '같은 메시지로 고치기 전 카드와 고친 카드를 테스트해서 나란히 보여 줘요. 확정할지 되돌릴지는 직접 골라요')}
         </div>
         <div class="bt-grid2">
-          ${field('검증 기준', `<select id="bt_verifyrule" class="bt-input">
-              <option value="strict">좋아졌을 때만 남기기 (+3점)</option>
-              <option value="lenient">나빠졌을 때만 되돌리기 (−3점)</option>
-            </select>`)}
-          ${field('검증 테스트 횟수', '<input id="bt_verifyruns" class="bt-input bt-num" type="number" min="1" max="4" step="1">', '고친 카드로 돌릴 횟수. 많을수록 정확하지만 오래 걸려요')}
+          ${field('비교 테스트 횟수', '<input id="bt_verifyruns" class="bt-input bt-num" type="number" min="2" max="4" step="1">', '수정 전과 수정 후를 각각 몇 번 테스트할지 정해요. 많을수록 정확하지만 오래 걸려요')}
         </div>
-        <p class="bt-note">재미 점수가 5점 이상 떨어지면 원작 점수가 올라도 되돌려요. 평가 점수는 매번 ±2~3점쯤 흔들려서, 그 안의 차이는 “차이 없음”으로 봐요.</p>
+        <p class="bt-note">고치려던 문제가 나아졌는지 먼저 보고, 그다음 다른 기준이 나빠졌는지 봐요. 같은 카드도 답장이 매번 달라서 양쪽 다 2번 이상 테스트해요.</p>
       </section>
         </div>
       </details>
@@ -627,12 +624,9 @@ function bindPanel() {
     am.value = s.applyMode === 'append' ? 'append' : 'merge';
     am.addEventListener('change', () => { s.applyMode = am.value; saveSettings(); });
     bindCheck('verifyapply', 'verifyAfterApply');
-    const vr = $id('verifyrule');
-    vr.value = s.verifyRule === 'lenient' ? 'lenient' : 'strict';
-    vr.addEventListener('change', () => { s.verifyRule = vr.value; saveSettings(); });
     const vn = $id('verifyruns');
-    vn.value = s.verifyRuns;
-    vn.addEventListener('change', () => { s.verifyRuns = Math.max(1, Math.min(4, Number(vn.value) || 2)); vn.value = s.verifyRuns; saveSettings(); });
+    vn.value = verifyCount();
+    vn.addEventListener('change', () => { s.verifyRuns = Number(vn.value); s.verifyRuns = verifyCount(); vn.value = s.verifyRuns; saveSettings(); });
     const em = $id('evalmode');
     em.value = s.evalMode === 'classic' ? 'classic' : 'criteria';
     em.addEventListener('change', () => { s.evalMode = em.value; saveSettings(); refreshCollapsibles(); });

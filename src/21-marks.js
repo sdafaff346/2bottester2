@@ -179,7 +179,7 @@ async function openMarkDialog(mesid) {
         <div class="bt-mark-choices" role="radiogroup">
           <label><input type="radio" name="bt_mark_kind" value="good"> <i class="fa-solid fa-thumbs-up" aria-hidden="true"></i> 좋음 <small>이 캐릭터답게 잘 함. 채점에서 감점 근거로 쓰지 않아요</small></label>
           <label><input type="radio" name="bt_mark_kind" value="bad"> <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> 캐붕 <small>캐릭터가 깨짐. 관련 기준을 통과로 주지 않아요</small></label>
-          <label><input type="radio" name="bt_mark_kind" value="dull"> <i class="fa-solid fa-face-meh" aria-hidden="true"></i> 노잼 <small>캐릭터는 맞는데 재미없음. 재미 기준을 통과로 주지 않아요</small></label>
+          <label><input type="radio" name="bt_mark_kind" value="dull"> <i class="fa-solid fa-face-meh" aria-hidden="true"></i> 노잼 <small>캐릭터는 맞는데 재미없음. 많을수록 재미 점수의 최고점이 내려가요</small></label>
           <label><input type="radio" name="bt_mark_kind" value=""> 표시 없음</label>
         </div>
         <label class="bt-mark-note-label">메모 <small>(선택) 왜 좋은지·캐붕인지·노잼인지 적으면 채점이 더 정확해져요</small>
@@ -285,6 +285,7 @@ function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = fal
         marks.length ? 'CREATOR MARKS: the creator judged some replies themselves (see [Creator\'s own judgments]). They are ground truth and override your own reading. A reply marked GOOD is correct behavior: never use it as evidence for "fail" or "partial". For every reply marked OUT OF CHARACTER, list in "creator_marks" the criteria it breaks (at least one; use "u_inchar" only when nothing more specific fits) and grade those criteria "fail" or "partial", never "pass". For every reply marked BORING, list in "creator_marks" the criteria of the group "재미·몰입" it fails, grade them "fail" or "partial", and say in "cause" what made it predictable; do not deduct character accuracy for it.' : '',
         'For every "fail" and "partial": "cause" = which part of the card causes it or what the card is missing (name the field), and a fix that removes that cause: "fix_where" (field) and "fix_paste" (ready-to-paste text that directly fixes it; follow PASTE TEXT LANGUAGE) and "fix_note" (one Korean line: what the fix does).',
         'Be decisive. No hedging words (might, could, consider, 것 같다, 고려해 보세요). State the problem and the fix as facts and instructions.',
+        'Do not say anywhere in "summary" or "strengths" whether the bot is fun, boring or immersive: that is judged separately. In "summary" name the biggest problem first.',
         'Do not grade anything outside the sheet. Do not invent canon beyond the reference.',
         canonRef ? `CANON BASIS: for every criterion in the groups ${JSON.stringify(CRIT_GROUPS_CANON)}, add "canon_basis": "reference" when the [Reference material] or linked lorebook supports the criterion, "creator" when it comes from the creator's direction, the creator's note or the card itself, or "none" when nothing given here supports it and it only comes from your own memory of the work. With "reference", also add "canon_quote": one short sentence copied word for word from that material (at most 120 characters, no changes). Never deduct from your own memory alone: a "fail" or "partial" with canon_basis "none" will be turned into "na".` : '',
         'Deliberate AU changes in the creator\'s note and the creator\'s direction are correct by definition.',
@@ -363,10 +364,10 @@ function applyCanonBasis(items, raw, refText) {
 }
 
 /** How far two gradings of the same chat disagree: each run's score and how many criteria got a different verdict. */
-function critWobble(items, a, b) {
+function critWobble(items, a, b, funOf = () => null) {
     const vmap = (d) => Object.fromEntries(arr(d?.criteria).filter(c => c && c.id).map(c => [String(c.id), CRIT_VERDICT[c.verdict] ? c.verdict : 'na']));
     const A = vmap(a); const B = vmap(b);
-    const sa = critOverall(items, A).score; const sb = critOverall(items, B).score;
+    const sa = critOverall(items, A, funOf(A)).score; const sb = critOverall(items, B, funOf(B)).score;
     if (sa === null || sb === null) return null;
     return { a: sa, b: sb, spread: Math.abs(sa - sb), diff: items.filter(it => (A[it.id] || 'na') !== (B[it.id] || 'na')).length };
 }
@@ -469,7 +470,7 @@ async function recheckFails(items, raw, { char, charData, chatLog, profileId, ma
 }
 
 /** Turns the checklist verdicts into the result shape the rest of the extension uses. */
-function criteriaToResult(items, data, { validMsgs = null } = {}) {
+function criteriaToResult(items, data, { validMsgs = null, chat = true, funRead = null, marks = [], replyCount = 0 } = {}) {
     const byId = Object.fromEntries((Array.isArray(data?.criteria) ? data.criteria : []).map(c => [String(c?.id || ''), c]));
     const msgOf = (v) => {
         const n = v === null || v === undefined || v === '' ? NaN : Number(String(v).replace(/^#/, ''));
@@ -487,8 +488,9 @@ function criteriaToResult(items, data, { validMsgs = null } = {}) {
         const n = (v) => gr.filter(r => r.verdict === v).length;
         return { name: g, score: critScore(items, verdicts, x => x.group === g) ?? 0, comment: `통과 ${n('pass')} · 부분 ${n('partial')} · 실패 ${n('fail')}${n('na') ? ` · 확인 못 함 ${n('na')}` : ''}` };
     }).filter(c => rows.some(r => r.group === c.name && r.verdict !== 'na'));
-    const parts = critOverall(items, verdicts);
-    const fun = critScore(items, verdicts, x => x.group === CRIT_FUN_GROUP);
+    const funInfo = funScore(items, verdicts, { read: funRead, marks, replyCount });
+    const fun = funInfo ? funInfo.score : null;
+    const parts = critOverall(items, verdicts, chat ? fun : null); // a card alone cannot show whether it plays well
     // thin / unproven = not enough proof for a pass, not something to fix in the card
     const bad = rows.filter(r => r.verdict === 'fail' || (r.verdict === 'partial' && ((!r.thin && !r.unproven) || r.creator_mark.length)));
     const rank = (r) => (r.verdict === 'fail' ? 10 : 0) + r.weight * 2;
@@ -496,9 +498,9 @@ function criteriaToResult(items, data, { validMsgs = null } = {}) {
     for (const r of [...bad].sort((a, b) => rank(b) - rank(a))) if (top.length < 3 && !top.includes(r.id)) top.push(r.id);
     top = top.slice(0, 3);
     return {
-        overall: parts.score ?? 0, parts, fun: fun ?? undefined, summary: String(data?.summary || ''),
+        overall: parts.score ?? 0, parts, fun: fun ?? undefined, ...(funInfo ? { fun_info: funInfo } : {}), ...(funRead ? { fun_read: funRead } : {}), summary: dropFunTalk(data?.summary),
         categories, criteria: rows, top_fixes: top,
-        strengths: Array.isArray(data?.strengths) ? data.strengths.map(String) : [],
+        strengths: (Array.isArray(data?.strengths) ? data.strengths.map(String) : []).filter(x => fun === null || fun >= FUN_GOOD || !FUN_WORDS.test(x)),
         missing_info: Array.isArray(data?.missing_info) ? data.missing_info.map(String) : [],
         issues: bad.map(r => ({ severity: r.verdict === 'fail' ? (r.weight >= 3 ? 'high' : 'medium') : 'low', category: r.group, problem: `${r.text}${r.cause ? ` — ${r.cause}` : ''}`, evidence: r.applies ? `${r.evidence}${r.evidence ? ' ' : ''}(상황: ${r.applies})` : r.evidence, canon: '', fix: r.fix_note })),
         card_suggestions: bad.filter(r => r.fix_paste).map(r => ({ field: r.fix_where || 'description', action: 'edit', text: r.fix_paste, reason: `${r.text}${r.fix_note ? ` — ${r.fix_note}` : ''}`, fun_impact: r.group === CRIT_FUN_GROUP ? '+' : '0', fun_note: '', continuity: 'safe', crit: r.id })),
@@ -607,7 +609,7 @@ function bindCriteriaResult(el, r) {
     el.querySelectorAll('.bt-critapply').forEach(b => b.addEventListener('click', (e) => {
         e.preventDefault();
         const x = byId[b.dataset.idx];
-        if (x) openApplyDialog({ field: x.fix_where || 'description', text: x.fix_paste, reason: `기준: ${x.text}${x.cause ? ` — 원인: ${x.cause}` : ''}` });
+        if (x) openApplyDialog({ field: x.fix_where || 'description', text: x.fix_paste, reason: `기준: ${x.text}${x.cause ? ` — 원인: ${x.cause}` : ''}`, target: x });
     }));
 }
 

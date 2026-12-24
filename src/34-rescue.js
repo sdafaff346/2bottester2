@@ -162,7 +162,7 @@ async function restoreCardToVersion(versionId, keys = null) {
 }
 
 async function undoAllApplies() {
-    if (running) return;
+    if (running || verifying) return;
     const char = getCurrentCharacter();
     if (!char) return;
     const c = ctx();

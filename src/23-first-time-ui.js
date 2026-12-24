@@ -49,7 +49,7 @@ async function renderGuide() {
             hasRef && emptyDesc ? `<button type="button" class="bt-btn bt-btn-sm bt-btn-primary" data-bt-go="el:bt_build_run">${ico('pen-nib')}<span>봇 만들기로</span></button>`
                 : hasRef ? '' : `<button type="button" class="bt-btn bt-btn-sm" data-bt-go="el:bt_urls">${ico('arrow-down')}<span>링크 넣는 곳으로</span></button>`],
         [hasRun, '테스트 돌리기', 'AI가 유저 역할로 몇 턴 대화하고, 끝나면 자동으로 평가해요. 기존 채팅은 건드리지 않아요.', `<button type="button" class="bt-btn bt-btn-sm ${hasRef && !hasRun ? 'bt-btn-primary' : ''}" data-bt-go="tab:test">${ico('flask')}<span>테스트 탭으로</span></button>`],
-        [false, '결과 보고 하나씩 고치기', '고칠 점의 <b>카드에 넣기</b>를 누르면 카드의 알맞은 자리에 넣고, 다시 테스트해서 <b>좋아졌을 때만</b> 남겨요.', `<button type="button" class="bt-btn bt-btn-sm ${hasResult ? 'bt-btn-primary' : ''}" data-bt-go="tab:result">${ico('chart-simple')}<span>결과 탭으로</span></button>`],
+        [false, '결과 보고 하나씩 고치기', '고칠 점의 <b>카드에 넣기</b>를 누르면 카드의 알맞은 자리에 넣고, 같은 메시지로 <b>수정 전·후</b>를 비교해 줘요. 답장을 보고 확정하거나 되돌리면 돼요.', `<button type="button" class="bt-btn bt-btn-sm ${hasResult ? 'bt-btn-primary' : ''}" data-bt-go="tab:result">${ico('chart-simple')}<span>결과 탭으로</span></button>`],
     ];
     const next = steps.findIndex(([done]) => !done);
     $id('guide_steps').innerHTML = steps.map(([done, title, desc, btn], i) => `
@@ -100,7 +100,7 @@ const COLLAPSIBLES = [
         return d.trim() ? { text: '자료로 Description 다시 쓰기' } : { text: 'Description이 비어 있어요', tone: 'warn', open: true };
     }],
     ['bt_legacy_card', 'legacy', () => (legacyMeta()?.on ? { text: '이 채팅: 예전 캐해 들어감', tone: 'warn' } : { text: '이 채팅은 지금 카드로' })],
-    ['bt_ab_card', 'ab', (cd) => (arr(cd.runs).some(r => r.id === cd.abBaselineId) ? { text: '기준(A) 있음', tone: 'ok' } : { text: '테스트하면 자동으로 A가 돼요' })],
+    ['bt_ab_card', 'ab', (cd) => (arr(cd.runs).some(r => r.id === cd.abBaselineId) ? { text: '수정 전 테스트 있음', tone: 'ok' } : { text: '테스트하면 수정 전으로 저장돼요' })],
     ['bt_cont_card', 'cont', (cd) => (arr(cd.applyLog).some(x => !x.undone && x.kind === 'field') ? { text: '비교할 수정 있음' } : { text: '적용한 수정이 생기면 써요' })],
     ['bt_rescue_card', 'rescue', (cd) => {
         const n = (legacyMeta()?.on ? 1 : 0) + (chatNoteBlockRe().test(currentChatNote() || '') ? 1 : 0) + (getSettings().testRestore ? 1 : 0);
@@ -111,8 +111,8 @@ const COLLAPSIBLES = [
     ['bt_diet_card', 'diet', () => ({ text: '매번 들어가는 토큰 줄이기' })],
     ['bt_applylog_card', 'applylog', (cd) => {
         const act = arr(cd.applyLog).filter(x => !x.undone);
-        const un = act.filter(x => x.verify && ['unverified', 'aborted'].includes(x.verify.state)).length;
-        return un ? { text: `검증 안 한 수정 ${un}개`, tone: 'warn', open: true } : act.length ? { text: `적용한 수정 ${act.length}개` } : { text: '아직 없음' };
+        const un = act.filter(x => x.verify && ['unverified', 'aborted', 'review'].includes(verifyStateOf(x))).length;
+        return un ? { text: `확정 안 한 수정 ${un}개`, tone: 'warn', open: true } : act.length ? { text: `적용한 수정 ${act.length}개` } : { text: '아직 없음' };
     }],
 ];
 

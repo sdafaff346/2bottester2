@@ -2580,3 +2580,45 @@
 #bt_panel .bt-trial-reply { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--bt-surface); border: 1px solid var(--bt-line); min-width: 0; }
 #bt_panel .bt-trial-reply small { color: var(--bt-muted); font-size: 12px; }
 #bt_panel .bt-trial-reply p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.6; }
+
+/* v4.20.0: 수정 전·후 비교와 확정 */
+#bt_panel .bt-fix-review { min-width: 0; }
+#bt_panel .bt-fix-review h5 { margin: 16px 0 6px; font-size: 13px; }
+#bt_panel .bt-fix-review h5 small { color: var(--bt-muted); font-weight: 400; }
+#bt_panel .bt-fix-goal { margin: 0; font-size: 13.5px; line-height: 1.6; overflow-wrap: anywhere; }
+#bt_panel .bt-fix-rec { display: flex; gap: 10px; align-items: flex-start; padding: 11px 13px; border-radius: 10px; background: var(--bt-surface); border: 1px solid var(--bt-line); }
+#bt_panel .bt-fix-rec > i { margin-top: 4px; color: var(--bt-warn); }
+#bt_panel .bt-fix-rec.keep > i { color: var(--bt-good); }
+#bt_panel .bt-fix-rec.revert > i { color: var(--bt-bad); }
+#bt_panel .bt-fix-rec p { margin: 2px 0 0; font-size: 13px; line-height: 1.6; word-break: keep-all; }
+#bt_panel .bt-fix-changes { display: grid; gap: 10px; }
+#bt_panel .bt-fix-changes p { margin: 5px 0 0; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+#bt_panel .bt-fix-review .bt-ab-badge { width: auto; padding: 0 8px; white-space: nowrap; justify-self: start; }
+#bt_panel .bt-fix-table { width: 100%; margin-top: 16px; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+#bt_panel .bt-fix-table th, #bt_panel .bt-fix-table td { padding: 8px 6px; border-bottom: 1px solid var(--bt-line); text-align: left; vertical-align: top; line-height: 1.5; word-break: keep-all; }
+#bt_panel .bt-fix-table thead th { font-size: 12px; color: var(--bt-muted); }
+#bt_panel .bt-fix-table th:first-child { padding-left: 0; }
+#bt_panel .bt-fix-all { margin-top: 12px; }
+#bt_panel .bt-fix-decide { flex-wrap: wrap; margin-top: 16px; }
+#bt_panel .bt-fix-decide .bt-btn { flex: 1 1 180px; white-space: nowrap; }
+#bt_panel .bt-ab-row .bt-ab-badge { white-space: nowrap; }
+#bt_panel .bt-log-main small.bt-log-warn { color: var(--bt-warn); line-height: 1.5; }
+#bt_panel .bt-fix-decide + .bt-note, #bt_panel .bt-fix-all + .bt-note { margin-top: 10px; }
+@media (max-width: 600px) { #bt_panel .bt-log-item { flex-wrap: wrap; } #bt_panel .bt-log-main { flex-basis: 100%; } }
+
+/* v4.21.0 재미 채점 */
+#bt_panel .bt-hero-cell { align-content: start; }
+#bt_panel .bt-verdict { display: grid; gap: 6px; }
+#bt_panel .bt-verdict p { margin: 0; line-height: 1.55; overflow-wrap: anywhere; }
+#bt_panel .bt-verdict b { font-size: 16px; }
+#bt_panel .bt-verdict .fa-solid { width: 1.3em; font-size: 12px; color: var(--bt-muted); }
+#bt_panel .bt-myfun { display: grid; gap: 12px; }
+#bt_panel .bt-myfun-row { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--bt-muted); }
+#bt_panel .bt-myfun-row .bt-range { flex: 1; min-width: 0; }
+#bt_panel .bt-myfun-row output { min-width: 3.2em; text-align: right; font-weight: 700; color: var(--bt-fg); font-variant-numeric: tabular-nums; }
+#bt_panel .bt-myfun-row > span { flex: none; }
+#bt_panel .bt-funrow { padding: 10px 0; border-top: 1px solid var(--bt-line); }
+#bt_panel .bt-funrow p { margin: 4px 0 0; line-height: 1.5; overflow-wrap: anywhere; }
+#bt_panel .bt-funrow-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#bt_panel .bt-funrow.flat .bt-funrow-head b { color: var(--bt-bad, #d9534f); }
+#bt_panel .bt-funrow.lively .bt-funrow-head b, #bt_panel .bt-funrow.great .bt-funrow-head b { color: var(--bt-accent); }

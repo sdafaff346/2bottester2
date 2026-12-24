@@ -434,7 +434,7 @@ async function applyWholeAll() {
     for (const x of todo) if (await applyWholePart(x, { ask: false })) n++;
     for (const x of lore) if (await applyWholeNewLore(x)) n++;
     renderWholeFixes();
-    if (n) { toastr.success(`${n}개를 적용했어요. A/B 비교로 실제 롤플이 나아졌는지 확인해 보세요.`); runDoctorLocal(true); }
+    if (n) { toastr.success(`${n}개를 적용했어요. 수정 전·후 비교로 실제 롤플이 나아졌는지 확인해 보세요.`); runDoctorLocal(true); }
 }
 
 // --- UI ---
@@ -551,7 +551,7 @@ function renderWholeFixes() {
         <div class="bt-stack">${partHtml}${loreHtml}</div>
         ${removeHtml}
         ${fx.parts.length || fx.newLore.length ? `<div class="bt-actions"><button type="button" id="bt_whole_applyall" class="bt-btn bt-btn-primary bt-btn-wide">${ico('check-double')}<span>남은 것 모두 적용</span></button></div>` : '<p class="bt-note">고친 결과가 없어요. 다시 해 보세요.</p>'}
-        <p class="bt-note">적용한 뒤 <b>A/B 비교</b>로 실제 롤플이 더 나아졌는지 확인해 보세요.</p>
+        <p class="bt-note">적용한 뒤 <b>수정 전·후 비교</b>로 실제 롤플이 더 나아졌는지 확인해 보세요.</p>
       </section>`;
     el.querySelectorAll('.bt-whole-copy').forEach(b => b.addEventListener('click', () => copyText(fx.parts[Number(b.dataset.i)]?.text || '')));
     el.querySelectorAll('.bt-whole-apply').forEach(b => b.addEventListener('click', async () => {

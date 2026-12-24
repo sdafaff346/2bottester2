@@ -164,7 +164,7 @@ async function generateTestMessage(turn, total, charData) {
 }
 
 /** Batch mode: write every test message in ONE LLM call (much faster). */
-async function generateTestBatch(total, charData, { criteria = null } = {}) {
+async function generateTestBatch(total, charData, { criteria = null, after = null } = {}) {
     const s = getSettings();
     const { userName, charName } = testerNames();
     const focuses = Array.from({ length: total }, (_, i) => `${i + 1}. ${pickFocus(s.scenario, i, botKind(charData)).replaceAll('{{user}}', userName)}`);
@@ -181,6 +181,7 @@ async function generateTestBatch(total, charData, { criteria = null } = {}) {
         ...testerContextBlocks(charData, s),
         chatOpeningBlock(4),
         `[End of the current chat]\n${collectChatLog(4) || '(no conversation yet — open the first message with a natural scene setup)'}`,
+        after?.length ? `[Messages ${userName} already sent in this test — the new message comes after them, once, and must lead straight into the situation the criterion is about]\n${after.map((x, i) => `${i + 1}. ${truncate(x, 300)}`).join('\n')}` : '',
         critBlock || `[Test focus for each message]\n${focuses.join('\n')}`,
         creatorInstrBlock(s),
         `Write the JSON array of ${total} messages now.`,
@@ -267,7 +268,7 @@ function lastBotReply() {
 /**
  * Runs an automatic test.
  * @param {number} [turnsOverride]
- * @param {{ script?: string[], role?: 'A'|'B' }} [opts] script = re-send exactly these messages (A/B test)
+ * @param {{ script?: string[], role?: 'B', label?: string }} [opts] script = re-send exactly these messages; role B = compare with the baseline; before = old card text put back only for this run
  */
 /** Which scoring sheet a result belongs to: results from different sheets are not comparable. */
 function currentSheetKey(cd) {
@@ -347,7 +348,7 @@ async function runTest(turnsOverride, opts = {}) {
     updateRunState();
     if (s.autoMinimize && isNarrow()) setMinimized(true);
 
-    const run = { id: Date.now(), time: Date.now(), role: opts.role || '', ...(opts.lang ? { lang: opts.lang } : {}), script: [], replies: [], chatId: '', eval: null, epoch: charData.cardEpoch || 0, cardHash: cardHashNow(char) };
+    const run = { id: Date.now(), time: Date.now(), role: opts.role || '', ...(opts.before ? { before: true } : {}), ...(opts.lang ? { lang: opts.lang } : {}), script: [], replies: [], chatId: '', eval: null, epoch: charData.cardEpoch || 0, cardHash: cardHashNow(char) };
     // v4.8: the bench script is written from the criteria sheet and ignores the test type, so the story-driving test and greeting tests write their own messages
     const useBench = s.benchScript && !opts.noBench && s.scenario !== 'drive';
     let handedOff = false;
@@ -382,7 +383,7 @@ async function runTest(turnsOverride, opts = {}) {
             msg = plainNarration(msg); // saved scripts from before v4.13.1 may still have *actions*
             if (!msg) throw new Error('테스트 메시지 생성 결과가 비어 있어요');
             if (stopRequested) break;
-            await withTimer(`💬 ${opts.role ? `[${opts.role}] ` : ''}${i + 1}/${total}턴: 봇 응답 대기 중…`, sendAsUserAndWait(msg));
+            await withTimer(`💬 ${opts.label || opts.role ? `[${opts.label || '수정 후'}] ` : ''}${i + 1}/${total}턴: 봇 응답 대기 중…`, sendAsUserAndWait(msg));
             run.script.push(msg);
             run.replies.push(lastBotReply());
             if (Number(s.delayMs) > 0) await sleep(Number(s.delayMs));
@@ -417,7 +418,7 @@ async function runTest(turnsOverride, opts = {}) {
             if (entry) {
                 const cd2 = await loadCharData(char);
                 const r = arr(cd2.runs).find(x => x.id === run.id);
-                run.eval = { overall: entry.result.overall, fun: entry.result.fun, categories: entry.result.categories || [], summary: entry.result.summary || '', ...(entry.result.criteria ? { crit: critVerdictMap(entry.result), sheet: entry.result.sheet, method: entry.result.method || '' } : {}) };
+                run.eval = { overall: (entry.result.ai || entry.result).overall, fun: (entry.result.ai || entry.result).fun, categories: entry.result.categories || [], summary: entry.result.summary || '', ...(entry.result.criteria ? { crit: critVerdictMap(entry.result), ev: Object.fromEntries(arr(entry.result.criteria).filter(x => x.evidence).map(x => [x.id, truncate(x.evidence, 200)])), sheet: entry.result.sheet, method: entry.result.method || '' } : {}) };
                 if (r) {
                     r.eval = run.eval;
                     await saveCharData(char, cd2);

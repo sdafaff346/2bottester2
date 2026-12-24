@@ -228,7 +228,7 @@ function renderRestyleResults() {
                 <button type="button" class="bt-btn bt-btn-sm bt-btn-primary bt-restyle-apply" data-key="${k}">${ico('file-import')}<span>적용</span></button>
             </div>
         </section>`;
-    }).join('') + '<p class="bt-note">적용한 뒤 <b>A/B 비교</b>로 실제 롤플이 더 재밌어졌는지 확인해 보세요.</p>';
+    }).join('') + '<p class="bt-note">적용한 뒤 <b>수정 전·후 비교</b>로 실제 롤플이 더 재밌어졌는지 확인해 보세요.</p>';
     el.querySelector('.bt-restyle-trial')?.addEventListener('click', () => runTrial('restyle'));
     el.querySelector('[data-act="replay"]')?.addEventListener('click', () => runTrial('restyle', { replay: true }));
     el.querySelector('[data-act="trialback"]')?.addEventListener('click', () => { const r = restyleResults.description; [r.rewritten, r.trial.other] = [r.trial.other, r.rewritten]; [r.after, r.trial.otherTok] = [r.trial.otherTok, r.after]; r.trial.useFixed = !r.trial.useFixed; renderRestyleResults(); });

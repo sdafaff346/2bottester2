@@ -298,6 +298,8 @@ async function refreshPanelForChar() {
     renderBenchNote(data);
     renderLangResults(data);
     renderAbCompare(data);
+    fixReviewId = null;
+    renderFixReview(data);
     renderApplyLog(data);
     dietResults = {};
     renderDietResults();
@@ -418,15 +420,17 @@ function renderResult(entry, prevEntry, cmpNote = '') {
     const cmpHtml = cmpNote ? `<p class="bt-note bt-cmp-note bt-cmp-warn">${ico('scale-unbalanced')} ${escapeHtml(cmpNote)}</p>` : '';
     const overall = Math.max(0, Math.min(100, Number(r.overall) || 0));
     const wob = r.wobble && Number.isFinite(Number(r.wobble.spread)) ? Number(r.wobble.spread) : null;
-    const prevDelta = prevEntry?.result ? Math.abs(overall - Number(prevEntry.result.overall)) : null;
+    const prevDelta = prevEntry?.result ? Math.abs(fairPair(r, prevEntry.result, 'overall').reduce((a, b) => a - b)) : null;
     const wobbleHtml = !Array.isArray(r.criteria) ? ''
         : wob !== null ? `<p class="bt-note bt-cmp-note">${ico('scale-unbalanced')} 흔들림 ±${wob}점 (두 번 채점: ${Number(r.wobble.a)}점 · ${Number(r.wobble.b)}점) · 두 번 판정이 다른 기준 ${Number(r.wobble.diff) || 0}개${prevDelta && prevDelta <= wob ? ` · 지난번과 차이 ${prevDelta}점은 흔들림 범위 안이라 진짜 차이로 보기 어려워요` : ''}</p>`
             : r.graded === 1 ? `<p class="bt-note bt-cmp-note">${ico('circle-info')} 한 번만 채점해서 흔들림을 몰라요. 설정 → 평가의 “두 번 채점해서 합치기”를 켜면 보여요.</p>` : '';
+    const crit0 = Array.isArray(r.criteria) && r.criteria.length;
     const hasFun = r.fun !== undefined && r.fun !== null && r.fun !== '';
     const fun = Math.max(0, Math.min(100, Number(r.fun) || 0));
-    const prevOverall = prevEntry?.result ? Number(prevEntry.result.overall) : null;
+    const cmp = (key) => (prevEntry?.result ? deltaHtml(...fairPair(r, prevEntry.result, key)) : '');
+    const verdict = crit0 && isStrictMethod(r.method) ? verdictLine({ char: r.parts?.char, fun: entry.mode === 'card' ? null : hasFun ? fun : null, unsure: !r.my_fun && !!r.fun_info?.unsure }) : '';
 
-    const cats = arr(r.categories).map(cat => meterHtml(escapeHtml(cat.name), cat.score, { sub: cat.comment })).join('');
+    const cats = arr(r.categories).map(cat => meterHtml(escapeHtml(r.fun_info && cat.name === CRIT_FUN_GROUP ? `${cat.name} 기준 통과율` : cat.name), cat.score, { sub: cat.comment })).join('');
 
     const issues = [...arr(r.issues)].sort((a, b) => (SEV_ORDER[a.severity] ?? 3) - (SEV_ORDER[b.severity] ?? 3)).map(it => `
         <article class="bt-issue bt-sev-line-${SEV_ORDER[it.severity] !== undefined ? it.severity : 'low'}">
@@ -439,18 +443,18 @@ function renderResult(entry, prevEntry, cmpNote = '') {
             </dl>
         </article>`).join('');
 
-    const crit = Array.isArray(r.criteria) && r.criteria.length;
+    const crit = crit0;
     const sugg = crit ? '' : arr(r.card_suggestions).map((sg, i) => suggestionHtml(sg, i, 'bt-copy', 'bt-res-apply')).join('');
     const when = new Date(entry.time).toLocaleString();
-    const capA = crit ? '기준 점수' : '원작 일치도';
-    const capB = crit ? '재미 기준' : '재미·몰입';
+    const capA = crit ? '총점' : '원작 일치도';
+    const capB = crit ? '재미' : '재미·몰입';
     const critParts = crit ? criteriaResultHtml(entry, prevEntry) : null;
 
     $id('result').innerHTML = `
         ${hasFun ? `<section class="bt-card bt-hero bt-hero-dual">
             <div class="bt-hero-pair">
-                <div class="bt-hero-cell">${ringHtml(overall, 'md')}<span class="bt-hero-caption">${capA} ${deltaHtml(overall, prevOverall)}</span></div>
-                <div class="bt-hero-cell">${ringHtml(fun, 'md')}<span class="bt-hero-caption">${capB} ${deltaHtml(fun, prevEntry?.result?.fun)}</span></div>
+                <div class="bt-hero-cell">${ringHtml(overall, 'md')}<span class="bt-hero-caption">${capA} ${cmp('overall')}</span></div>
+                <div class="bt-hero-cell">${ringHtml(fun, 'md')}<span class="bt-hero-caption">${r.my_fun ? '내 재미 점수' : capB} ${cmp('fun')}</span>${r.my_fun ? `<small class="bt-note">AI는 ${pctText(r.ai?.fun)}</small>` : r.fun_info?.unsure ? '<small class="bt-note">아직 모름</small>' : ''}</div>
             </div>
             <div class="bt-hero-meta bt-hero-meta-center">
                 <span class="bt-eyebrow">${entry.mode === 'card' ? '카드만 평가' : '대화 평가'}</span>
@@ -462,10 +466,12 @@ function renderResult(entry, prevEntry, cmpNote = '') {
             <div class="bt-hero-meta">
                 <span class="bt-eyebrow">${entry.mode === 'card' ? '카드만 평가' : '대화 평가'}</span>
                 <h3>${capA}</h3>
-                <div class="bt-hero-sub">${deltaHtml(overall, prevOverall)}<span>${escapeHtml(when)}</span></div>
+                <div class="bt-hero-sub">${cmp('overall')}<span>${escapeHtml(when)}</span></div>
             </div>
         </section>`}
-        ${strictScoreNotes(entry)}${critParts ? critParts.head : ''}
+        ${verdict ? `<section class="bt-card bt-verdict"><p><b>${escapeHtml(verdict)}</b></p>${r.fun_read?.weak && !(r.my_fun && fun >= FUN_GOOD) ? `<p>${ico('thumbs-down')} ${escapeHtml(r.fun_read.weak)}</p>` : ''}${r.fun_read?.strong && !(r.my_fun && fun < FUN_LOW) ? `<p>${ico('thumbs-up')} ${escapeHtml(r.fun_read.strong)}</p>` : ''}</section>` : ''}
+        ${myFunHtml(entry)}
+        ${strictScoreNotes(entry)}${crit ? funReadHtml(entry) : ''}${critParts ? critParts.head : ''}
         ${cmpHtml}${judgeNote}${wobbleHtml}
         ${r.summary ? `<section class="bt-card bt-summary">${ico('quote-left')}<div class="bt-prose">${prose(r.summary)}</div></section>` : ''}
         ${entry.nsfwUsed ? `<section class="bt-card bt-nsfw-eval-info">
@@ -484,12 +490,13 @@ function renderResult(entry, prevEntry, cmpNote = '') {
 
     const el = $id('result');
     if (crit) bindCriteriaResult(el, r);
+    bindMyFun(entry);
     el.querySelectorAll('.bt-copy').forEach(btn => btn.addEventListener('click', () => {
         copyText(arr(r.card_suggestions)[Number(btn.dataset.idx)]?.text || '');
     }));
     el.querySelectorAll('.bt-res-apply').forEach(btn => btn.addEventListener('click', () => {
         const sg = arr(r.card_suggestions)[Number(btn.dataset.idx)];
-        if (sg) openApplyDialog({ field: sg.field, text: sg.text || '', reason: sg.reason || '' });
+        if (sg) openApplyDialog({ field: sg.field, text: sg.text || '', reason: sg.reason || '', target: arr(r.criteria).find(x => x.id === sg.crit) });
     }));
     $id('copyall').addEventListener('click', () => copyText(resultToMarkdown(entry)));
     renderNextStep();
@@ -512,7 +519,7 @@ function renderRawResult(raw, where = 'result') {
 
 function resultToMarkdown(entry) {
     const r = entry.result || {};
-    const lines = [`# 원작 일치도 ${r.overall}%`, '', r.summary || '', ''];
+    const lines = [`# ${r.criteria?.length ? '총점' : '원작 일치도'} ${r.overall}%`, '', ...(r.fun !== undefined && r.fun !== null ? [`- 재미 ${r.fun}%${r.my_fun ? ` (내가 매김, AI는 ${r.ai?.fun ?? '—'}%)${r.my_fun.note ? ` · ${r.my_fun.note}` : ''}` : ''}`, ''] : []), r.summary || '', ''];
     if (entry.nsfwUsed) {
         lines.push('## NSFW 프로필 반영');
         if (entry.nsfwConfidence) lines.push(`- 신뢰도: ${CONF_LABEL[entry.nsfwConfidence] || entry.nsfwConfidence}${entry.nsfwConfidenceNote ? ` · ${entry.nsfwConfidenceNote}` : ''}`);

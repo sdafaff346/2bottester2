@@ -477,7 +477,7 @@ async function applyReplace(item, newText, { tag = '요약', note = '', noun = '
             <p class="bt-apply-note">지금 내용을 아래 <b>${escapeHtml(nounText)}</b>(으)로 <b>바꿔요</b>. 필요하면 직접 고친 뒤 <b>적용</b>을 누르세요. 원래 내용은 백업돼서 <b>도구 → 적용 기록</b>에서 되돌릴 수 있어요.</p>
             ${note ? `<p class="bt-apply-reason">${escapeHtml(note)}</p>` : ''}
             <label>새 내용 <textarea class="bt-apply-text" rows="16"></textarea></label>
-            ${item.kind === 'field' ? `<label class="bt-apply-verify"><input type="checkbox" class="bt-apply-vcheck" ${getSettings().verifyAfterApply ? 'checked' : ''}> 적용한 뒤 같은 대본으로 전/후 테스트해서, 나빠지면 되돌리기</label>` : ''}`;
+            ${item.kind === 'field' ? `<label class="bt-apply-verify"><input type="checkbox" class="bt-apply-vcheck" ${getSettings().verifyAfterApply ? 'checked' : ''}> 적용한 뒤 <b>수정 전·후를 비교</b>하고 직접 확정하기</label>` : ''}`;
         wrap.querySelector('textarea').value = newText;
         const res = await c.callGenericPopup(wrap, c.POPUP_TYPE.CONFIRM, '', { okButton: '적용', cancelButton: '취소', wide: true, allowVerticalScrolling: true });
         if (res !== c.POPUP_RESULT.AFFIRMATIVE && res !== true && res !== 1) return false;
@@ -501,11 +501,11 @@ async function applyReplace(item, newText, { tag = '요약', note = '', noun = '
             const epochBefore = (await loadCharData(char)).cardEpoch || 0;
             const beforeHash = cardHashNow(char);
             writeField(item.field, text);
-            const itemId = await logApply(char, { kind: 'field', field: item.field, label: `${item.label} (${tag})`, before, after: text, epochBefore, beforeHash, verify: { state: verify ? 'pending' : 'unverified' } });
+            const itemId = await logApply(char, { kind: 'field', field: item.field, label: `${item.label} (${tag})`, before, after: text, epochBefore, beforeHash, verify: { state: verify ? 'pending' : 'unverified', ...(['요약', '핵심', '중복 정리'].includes(tag) ? { goal: 'same' } : {}) } });
             const saved = await flushCardSaves();
             toastr.success(`${item.label}을(를) ${nounText}(으)로 바꿨어요 (원본 백업됨)`);
             if (verify && saved) verifyApply(itemId); // runs in the background; the strip shows progress
-            else if (verify) { await setVerifyState(char, itemId, { state: 'unverified' }); toastr.warning('저장이 확인되지 않아서 검증은 건너뛰었어요'); }
+            else if (verify) { await setVerifyState(char, itemId, { state: 'unverified' }); toastr.warning('저장이 확인되지 않아서 비교는 건너뛰었어요'); }
             return true;
         }
         toastr.success(`${item.label}을(를) ${nounText}(으)로 바꿨어요 (원본 백업됨)`);

@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.19.0';
+const BT_VERSION = '4.21.0';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -97,8 +97,7 @@ const defaultSettings = Object.freeze({
     // v3.3 safer applying
     applyMode: 'merge',      // merge = AI works the fix into the right place | append = add at the end
     verifyAfterApply: true,  // after applying, test the same messages and keep the fix only if it helps
-    verifyRuns: 2,           // B tests per verification
-    verifyRule: 'strict',    // strict = keep only clear improvements | lenient = revert only clear regressions
+    verifyRuns: 2,           // tests per side (before / after) when a change is compared
     settingsRev: 0,
     evalMode: 'criteria',     // criteria = grade against the per-character checklist | classic = felt 0-100 scores
     benchScript: true,        // reuse one test script per character so scores can be compared
@@ -162,7 +161,7 @@ function charKey(char) {
     return STORE_PREFIX + (char?.avatar || char?.name || 'unknown');
 }
 
-const emptyCharData = () => ({ urls: [], refText: '', authorNote: '', history: [], names: null, voiceProfile: null, voiceResults: {}, doctor: null, runs: [], abBaselineId: null, abLast: null, applyLog: [], funProfile: null, caehBase: '', caehCaution: '', anchorText: '', anchorTime: 0, anchorBind: false, contLast: null, sourceLang: 'auto', botKind: 'single', rosterText: '', voiceMember: '', memberVoice: {}, nsfwProfile: null, nsfwRequest: '', timePoint: '', timePast: '', workTitle: '' });
+const emptyCharData = () => ({ urls: [], refText: '', authorNote: '', history: [], names: null, voiceProfile: null, voiceResults: {}, doctor: null, runs: [], abBaselineId: null, abLast: null, applyLog: [], funProfile: null, caehBase: '', caehCaution: '', anchorText: '', anchorTime: 0, anchorBind: false, contLast: null, sourceLang: 'auto', botKind: 'single', rosterText: '', voiceMember: '', memberVoice: {}, nsfwProfile: null, nsfwRequest: '', timePoint: '', timePast: '', workTitle: '', funRatings: [] });
 
 async function loadCharData(char) {
     if (!char) return emptyCharData();
@@ -1761,7 +1760,7 @@ async function generateTestMessage(turn, total, charData) {
 }
 
 /** Batch mode: write every test message in ONE LLM call (much faster). */
-async function generateTestBatch(total, charData, { criteria = null } = {}) {
+async function generateTestBatch(total, charData, { criteria = null, after = null } = {}) {
     const s = getSettings();
     const { userName, charName } = testerNames();
     const focuses = Array.from({ length: total }, (_, i) => `${i + 1}. ${pickFocus(s.scenario, i, botKind(charData)).replaceAll('{{user}}', userName)}`);
@@ -1778,6 +1777,7 @@ async function generateTestBatch(total, charData, { criteria = null } = {}) {
         ...testerContextBlocks(charData, s),
         chatOpeningBlock(4),
         `[End of the current chat]\n${collectChatLog(4) || '(no conversation yet — open the first message with a natural scene setup)'}`,
+        after?.length ? `[Messages ${userName} already sent in this test — the new message comes after them, once, and must lead straight into the situation the criterion is about]\n${after.map((x, i) => `${i + 1}. ${truncate(x, 300)}`).join('\n')}` : '',
         critBlock || `[Test focus for each message]\n${focuses.join('\n')}`,
         creatorInstrBlock(s),
         `Write the JSON array of ${total} messages now.`,
@@ -1864,7 +1864,7 @@ function lastBotReply() {
 /**
  * Runs an automatic test.
  * @param {number} [turnsOverride]
- * @param {{ script?: string[], role?: 'A'|'B' }} [opts] script = re-send exactly these messages (A/B test)
+ * @param {{ script?: string[], role?: 'B', label?: string }} [opts] script = re-send exactly these messages; role B = compare with the baseline; before = old card text put back only for this run
  */
 /** Which scoring sheet a result belongs to: results from different sheets are not comparable. */
 function currentSheetKey(cd) {
@@ -1944,7 +1944,7 @@ async function runTest(turnsOverride, opts = {}) {
     updateRunState();
     if (s.autoMinimize && isNarrow()) setMinimized(true);
 
-    const run = { id: Date.now(), time: Date.now(), role: opts.role || '', ...(opts.lang ? { lang: opts.lang } : {}), script: [], replies: [], chatId: '', eval: null, epoch: charData.cardEpoch || 0, cardHash: cardHashNow(char) };
+    const run = { id: Date.now(), time: Date.now(), role: opts.role || '', ...(opts.before ? { before: true } : {}), ...(opts.lang ? { lang: opts.lang } : {}), script: [], replies: [], chatId: '', eval: null, epoch: charData.cardEpoch || 0, cardHash: cardHashNow(char) };
     // v4.8: the bench script is written from the criteria sheet and ignores the test type, so the story-driving test and greeting tests write their own messages
     const useBench = s.benchScript && !opts.noBench && s.scenario !== 'drive';
     let handedOff = false;
@@ -1979,7 +1979,7 @@ async function runTest(turnsOverride, opts = {}) {
             msg = plainNarration(msg); // saved scripts from before v4.13.1 may still have *actions*
             if (!msg) throw new Error('테스트 메시지 생성 결과가 비어 있어요');
             if (stopRequested) break;
-            await withTimer(`💬 ${opts.role ? `[${opts.role}] ` : ''}${i + 1}/${total}턴: 봇 응답 대기 중…`, sendAsUserAndWait(msg));
+            await withTimer(`💬 ${opts.label || opts.role ? `[${opts.label || '수정 후'}] ` : ''}${i + 1}/${total}턴: 봇 응답 대기 중…`, sendAsUserAndWait(msg));
             run.script.push(msg);
             run.replies.push(lastBotReply());
             if (Number(s.delayMs) > 0) await sleep(Number(s.delayMs));
@@ -2014,7 +2014,7 @@ async function runTest(turnsOverride, opts = {}) {
             if (entry) {
                 const cd2 = await loadCharData(char);
                 const r = arr(cd2.runs).find(x => x.id === run.id);
-                run.eval = { overall: entry.result.overall, fun: entry.result.fun, categories: entry.result.categories || [], summary: entry.result.summary || '', ...(entry.result.criteria ? { crit: critVerdictMap(entry.result), sheet: entry.result.sheet, method: entry.result.method || '' } : {}) };
+                run.eval = { overall: (entry.result.ai || entry.result).overall, fun: (entry.result.ai || entry.result).fun, categories: entry.result.categories || [], summary: entry.result.summary || '', ...(entry.result.criteria ? { crit: critVerdictMap(entry.result), ev: Object.fromEntries(arr(entry.result.criteria).filter(x => x.evidence).map(x => [x.id, truncate(x.evidence, 200)])), sheet: entry.result.sheet, method: entry.result.method || '' } : {}) };
                 if (r) {
                     r.eval = run.eval;
                     await saveCharData(char, cd2);
@@ -2564,6 +2564,8 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
     const langRow = useChat && chatId ? arr(charData.langRuns?.items).find(x => x.chatId === chatId && (!testLang || x.lang === testLang)) : null;
     if (langRow) testLang = langRow.lang;
     const marks = useChat ? marksForEval(charData, chatId, validMsgs) : [];
+    const funTexts = useChat ? [...botReplyTexts(validMsgs).values()] : [];
+    const funKey = funTexts.length ? hashText(funTexts.join('\n')) : '';
     if (useChat && !chatLog.trim()) {
         toastr.warning('평가할 대화가 없어요. 먼저 테스트를 돌리거나 “카드만 평가”를 눌러주세요.');
         return;
@@ -2639,7 +2641,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                 const botMsgs = new Set(replies.keys());
                 if (subq) raw = applySubQuestions(items, raw, botMsgs);
                 let graded = 1;
-                let wobble = null;
+                let twoRuns = null;
                 if (twice || s.evalTwice) {
                     // the same transcript graded twice can differ: merge both so one harsh pass doesn't decide
                     try {
@@ -2647,7 +2649,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                         spoilRaw.push(...arr(raw2?.spoilers));
                         if (subq) raw2 = applySubQuestions(items, raw2, botMsgs);
                         graded = 2;
-                        wobble = critWobble(items, raw, raw2);
+                        twoRuns = [raw, raw2];
                         raw = mergeCritAnswers(raw, raw2);
                     } catch (e2) { if (e2.message === '중단됨') throw e2; console.warn(LOG, 'second grading failed, keeping the first', e2); }
                 }
@@ -2667,11 +2669,20 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                     raw = applyCanonBasis(items, raw, canonPool);
                     raw = applyCreatorMarks(items, raw, marks); // a re-check can never undo the creator's own marks
                 }
-                result = criteriaToResult(items, raw, { validMsgs });
+                const funOn = items.some(x => x.group === CRIT_FUN_GROUP);
+                const funPool = useChat ? funReadPick(replies, marks, ctx().chat || []).pool : [];
+                let funRead = null;
+                if (useChat && funOn) {
+                    try { funRead = await readFun({ char, charData, chatLog, replies, marks, profileId: s.evalProfile, key: funKey }); }
+                    catch (e5) { if (e5.message === '중단됨') throw e5; console.warn(LOG, 'reading the replies for fun failed, the fun score is capped', e5); }
+                }
+                const funOpts = { read: funRead, marks: marks.filter(m => funPool.includes(m.idx)), replyCount: funPool.length };
+                const wobble = twoRuns ? critWobble(items, ...twoRuns, v => (useChat ? funScore(items, v, funOpts)?.score ?? null : null)) : null;
+                result = criteriaToResult(items, raw, { validMsgs, chat: useChat, funRead, marks: funOpts.marks, replyCount: funOpts.replyCount });
                 result.graded = graded;
                 if (useChat && timeBlock) result.spoilers = checkSpoilers(spoilRaw, validMsgs);
                 if (wobble) result.wobble = wobble;
-                result.method = critMethod(subq, useChat && passCheck === 'done');
+                result.method = critMethod(subq, useChat && passCheck === 'done', !!funRead);
                 if (useChat) result.pass_check = passCheck;
                 if (useChat) result.voice_gap = voiceGap(charData, result.parts.voice) || undefined;
                 // nothing graded = the AI ignored the sheet; a 0% result here would only mislead
@@ -2694,6 +2705,8 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
             return;
         }
         result.overall = Math.max(0, Math.min(100, Math.round(Number(result.overall) || 0)));
+        const mine = funKey && arr(charData.funRatings).find(x => x.key === funKey); // the same replies graded again keep the creator's score
+        if (mine) result = applyMyFun(result, mine);
         const nsfwUsed = !!(s.nsfwOn && s.nsfwUseInEval && charData?.nsfwProfile?.result);
         const entry = {
             time: Date.now(),
@@ -2702,6 +2715,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
             lang: useChat && testLang ? testLang : undefined,
             scriptKey: useChat ? hashText(evalUserLines(evalLimit, range).join('\n')) : '',
             range: range || undefined,
+            ...(funKey ? { funKey, funSamples: funTexts.slice(-2).map(x => truncate(x.replace(/\s+/g, ' '), 260)) } : {}),
             marksUsed: marks.length ? { good: marks.filter(x => x.kind === 'good').length, bad: marks.filter(x => x.kind === 'bad').length, dull: marks.filter(x => x.kind === 'dull').length } : undefined,
             sheet: result.sheet || (s.evalMode === 'classic' ? 'classic' : ''),
             cardHash: cardHashNow(char),
@@ -2721,8 +2735,8 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
         setMinimized(false);
         if (result.criteria) {
             const n = (v) => result.criteria.filter(x => x.verdict === v).length;
-            setStatus(`✅ 평가 완료: 기준 점수 ${result.overall}% · 통과 ${n('pass')} · 부분 ${n('partial')} · 실패 ${n('fail')}`);
-            toastr.success(`기준 점수 ${result.overall}% · 실패 ${n('fail')}개`);
+            setStatus(`✅ 평가 완료: 총점 ${result.overall}%${result.fun !== undefined ? ` · 재미 ${result.fun}%` : ''} · 통과 ${n('pass')} · 부분 ${n('partial')} · 실패 ${n('fail')}`);
+            toastr.success(`총점 ${result.overall}%${result.fun !== undefined ? ` · 재미 ${result.fun}%` : ''} · 실패 ${n('fail')}개`);
         } else {
             setStatus(`✅ 평가 완료: 원작 일치도 ${result.overall}%`);
             toastr.success(`원작 일치도 ${result.overall}%`);
@@ -3022,6 +3036,7 @@ ${continuityCardHtml()}
     </div>
 
     <div class="bt-page" data-page="result" style="display:none">
+      <div id="bt_fix_review" class="bt-result"></div>
       <div id="bt_ab_compare" class="bt-result"></div>
       <div id="bt_result" class="bt-result">${resultEmptyHtml()}</div>
       <details class="bt-card bt-fold-card" id="bt_hist_card">
@@ -3117,16 +3132,12 @@ ${doctorPageHtml()}
             <option value="append">끝에 붙이기</option>
           </select>`)}
         <div class="bt-switches">
-          ${toggle('verifyapply', '적용한 뒤 자동으로 검증', '같은 테스트 메시지로 고친 카드를 다시 테스트·평가해서, 좋아졌을 때만 남기고 아니면 되돌려요')}
+          ${toggle('verifyapply', '적용한 뒤 수정 전·후 비교', '같은 메시지로 고치기 전 카드와 고친 카드를 테스트해서 나란히 보여 줘요. 확정할지 되돌릴지는 직접 골라요')}
         </div>
         <div class="bt-grid2">
-          ${field('검증 기준', `<select id="bt_verifyrule" class="bt-input">
-              <option value="strict">좋아졌을 때만 남기기 (+3점)</option>
-              <option value="lenient">나빠졌을 때만 되돌리기 (−3점)</option>
-            </select>`)}
-          ${field('검증 테스트 횟수', '<input id="bt_verifyruns" class="bt-input bt-num" type="number" min="1" max="4" step="1">', '고친 카드로 돌릴 횟수. 많을수록 정확하지만 오래 걸려요')}
+          ${field('비교 테스트 횟수', '<input id="bt_verifyruns" class="bt-input bt-num" type="number" min="2" max="4" step="1">', '수정 전과 수정 후를 각각 몇 번 테스트할지 정해요. 많을수록 정확하지만 오래 걸려요')}
         </div>
-        <p class="bt-note">재미 점수가 5점 이상 떨어지면 원작 점수가 올라도 되돌려요. 평가 점수는 매번 ±2~3점쯤 흔들려서, 그 안의 차이는 “차이 없음”으로 봐요.</p>
+        <p class="bt-note">고치려던 문제가 나아졌는지 먼저 보고, 그다음 다른 기준이 나빠졌는지 봐요. 같은 카드도 답장이 매번 달라서 양쪽 다 2번 이상 테스트해요.</p>
       </section>
         </div>
       </details>
@@ -3369,12 +3380,9 @@ function bindPanel() {
     am.value = s.applyMode === 'append' ? 'append' : 'merge';
     am.addEventListener('change', () => { s.applyMode = am.value; saveSettings(); });
     bindCheck('verifyapply', 'verifyAfterApply');
-    const vr = $id('verifyrule');
-    vr.value = s.verifyRule === 'lenient' ? 'lenient' : 'strict';
-    vr.addEventListener('change', () => { s.verifyRule = vr.value; saveSettings(); });
     const vn = $id('verifyruns');
-    vn.value = s.verifyRuns;
-    vn.addEventListener('change', () => { s.verifyRuns = Math.max(1, Math.min(4, Number(vn.value) || 2)); vn.value = s.verifyRuns; saveSettings(); });
+    vn.value = verifyCount();
+    vn.addEventListener('change', () => { s.verifyRuns = Number(vn.value); s.verifyRuns = verifyCount(); vn.value = s.verifyRuns; saveSettings(); });
     const em = $id('evalmode');
     em.value = s.evalMode === 'classic' ? 'classic' : 'criteria';
     em.addEventListener('change', () => { s.evalMode = em.value; saveSettings(); refreshCollapsibles(); });
@@ -4011,6 +4019,8 @@ async function refreshPanelForChar() {
     renderBenchNote(data);
     renderLangResults(data);
     renderAbCompare(data);
+    fixReviewId = null;
+    renderFixReview(data);
     renderApplyLog(data);
     dietResults = {};
     renderDietResults();
@@ -4131,15 +4141,17 @@ function renderResult(entry, prevEntry, cmpNote = '') {
     const cmpHtml = cmpNote ? `<p class="bt-note bt-cmp-note bt-cmp-warn">${ico('scale-unbalanced')} ${escapeHtml(cmpNote)}</p>` : '';
     const overall = Math.max(0, Math.min(100, Number(r.overall) || 0));
     const wob = r.wobble && Number.isFinite(Number(r.wobble.spread)) ? Number(r.wobble.spread) : null;
-    const prevDelta = prevEntry?.result ? Math.abs(overall - Number(prevEntry.result.overall)) : null;
+    const prevDelta = prevEntry?.result ? Math.abs(fairPair(r, prevEntry.result, 'overall').reduce((a, b) => a - b)) : null;
     const wobbleHtml = !Array.isArray(r.criteria) ? ''
         : wob !== null ? `<p class="bt-note bt-cmp-note">${ico('scale-unbalanced')} 흔들림 ±${wob}점 (두 번 채점: ${Number(r.wobble.a)}점 · ${Number(r.wobble.b)}점) · 두 번 판정이 다른 기준 ${Number(r.wobble.diff) || 0}개${prevDelta && prevDelta <= wob ? ` · 지난번과 차이 ${prevDelta}점은 흔들림 범위 안이라 진짜 차이로 보기 어려워요` : ''}</p>`
             : r.graded === 1 ? `<p class="bt-note bt-cmp-note">${ico('circle-info')} 한 번만 채점해서 흔들림을 몰라요. 설정 → 평가의 “두 번 채점해서 합치기”를 켜면 보여요.</p>` : '';
+    const crit0 = Array.isArray(r.criteria) && r.criteria.length;
     const hasFun = r.fun !== undefined && r.fun !== null && r.fun !== '';
     const fun = Math.max(0, Math.min(100, Number(r.fun) || 0));
-    const prevOverall = prevEntry?.result ? Number(prevEntry.result.overall) : null;
+    const cmp = (key) => (prevEntry?.result ? deltaHtml(...fairPair(r, prevEntry.result, key)) : '');
+    const verdict = crit0 && isStrictMethod(r.method) ? verdictLine({ char: r.parts?.char, fun: entry.mode === 'card' ? null : hasFun ? fun : null, unsure: !r.my_fun && !!r.fun_info?.unsure }) : '';
 
-    const cats = arr(r.categories).map(cat => meterHtml(escapeHtml(cat.name), cat.score, { sub: cat.comment })).join('');
+    const cats = arr(r.categories).map(cat => meterHtml(escapeHtml(r.fun_info && cat.name === CRIT_FUN_GROUP ? `${cat.name} 기준 통과율` : cat.name), cat.score, { sub: cat.comment })).join('');
 
     const issues = [...arr(r.issues)].sort((a, b) => (SEV_ORDER[a.severity] ?? 3) - (SEV_ORDER[b.severity] ?? 3)).map(it => `
         <article class="bt-issue bt-sev-line-${SEV_ORDER[it.severity] !== undefined ? it.severity : 'low'}">
@@ -4152,18 +4164,18 @@ function renderResult(entry, prevEntry, cmpNote = '') {
             </dl>
         </article>`).join('');
 
-    const crit = Array.isArray(r.criteria) && r.criteria.length;
+    const crit = crit0;
     const sugg = crit ? '' : arr(r.card_suggestions).map((sg, i) => suggestionHtml(sg, i, 'bt-copy', 'bt-res-apply')).join('');
     const when = new Date(entry.time).toLocaleString();
-    const capA = crit ? '기준 점수' : '원작 일치도';
-    const capB = crit ? '재미 기준' : '재미·몰입';
+    const capA = crit ? '총점' : '원작 일치도';
+    const capB = crit ? '재미' : '재미·몰입';
     const critParts = crit ? criteriaResultHtml(entry, prevEntry) : null;
 
     $id('result').innerHTML = `
         ${hasFun ? `<section class="bt-card bt-hero bt-hero-dual">
             <div class="bt-hero-pair">
-                <div class="bt-hero-cell">${ringHtml(overall, 'md')}<span class="bt-hero-caption">${capA} ${deltaHtml(overall, prevOverall)}</span></div>
-                <div class="bt-hero-cell">${ringHtml(fun, 'md')}<span class="bt-hero-caption">${capB} ${deltaHtml(fun, prevEntry?.result?.fun)}</span></div>
+                <div class="bt-hero-cell">${ringHtml(overall, 'md')}<span class="bt-hero-caption">${capA} ${cmp('overall')}</span></div>
+                <div class="bt-hero-cell">${ringHtml(fun, 'md')}<span class="bt-hero-caption">${r.my_fun ? '내 재미 점수' : capB} ${cmp('fun')}</span>${r.my_fun ? `<small class="bt-note">AI는 ${pctText(r.ai?.fun)}</small>` : r.fun_info?.unsure ? '<small class="bt-note">아직 모름</small>' : ''}</div>
             </div>
             <div class="bt-hero-meta bt-hero-meta-center">
                 <span class="bt-eyebrow">${entry.mode === 'card' ? '카드만 평가' : '대화 평가'}</span>
@@ -4175,10 +4187,12 @@ function renderResult(entry, prevEntry, cmpNote = '') {
             <div class="bt-hero-meta">
                 <span class="bt-eyebrow">${entry.mode === 'card' ? '카드만 평가' : '대화 평가'}</span>
                 <h3>${capA}</h3>
-                <div class="bt-hero-sub">${deltaHtml(overall, prevOverall)}<span>${escapeHtml(when)}</span></div>
+                <div class="bt-hero-sub">${cmp('overall')}<span>${escapeHtml(when)}</span></div>
             </div>
         </section>`}
-        ${strictScoreNotes(entry)}${critParts ? critParts.head : ''}
+        ${verdict ? `<section class="bt-card bt-verdict"><p><b>${escapeHtml(verdict)}</b></p>${r.fun_read?.weak && !(r.my_fun && fun >= FUN_GOOD) ? `<p>${ico('thumbs-down')} ${escapeHtml(r.fun_read.weak)}</p>` : ''}${r.fun_read?.strong && !(r.my_fun && fun < FUN_LOW) ? `<p>${ico('thumbs-up')} ${escapeHtml(r.fun_read.strong)}</p>` : ''}</section>` : ''}
+        ${myFunHtml(entry)}
+        ${strictScoreNotes(entry)}${crit ? funReadHtml(entry) : ''}${critParts ? critParts.head : ''}
         ${cmpHtml}${judgeNote}${wobbleHtml}
         ${r.summary ? `<section class="bt-card bt-summary">${ico('quote-left')}<div class="bt-prose">${prose(r.summary)}</div></section>` : ''}
         ${entry.nsfwUsed ? `<section class="bt-card bt-nsfw-eval-info">
@@ -4197,12 +4211,13 @@ function renderResult(entry, prevEntry, cmpNote = '') {
 
     const el = $id('result');
     if (crit) bindCriteriaResult(el, r);
+    bindMyFun(entry);
     el.querySelectorAll('.bt-copy').forEach(btn => btn.addEventListener('click', () => {
         copyText(arr(r.card_suggestions)[Number(btn.dataset.idx)]?.text || '');
     }));
     el.querySelectorAll('.bt-res-apply').forEach(btn => btn.addEventListener('click', () => {
         const sg = arr(r.card_suggestions)[Number(btn.dataset.idx)];
-        if (sg) openApplyDialog({ field: sg.field, text: sg.text || '', reason: sg.reason || '' });
+        if (sg) openApplyDialog({ field: sg.field, text: sg.text || '', reason: sg.reason || '', target: arr(r.criteria).find(x => x.id === sg.crit) });
     }));
     $id('copyall').addEventListener('click', () => copyText(resultToMarkdown(entry)));
     renderNextStep();
@@ -4225,7 +4240,7 @@ function renderRawResult(raw, where = 'result') {
 
 function resultToMarkdown(entry) {
     const r = entry.result || {};
-    const lines = [`# 원작 일치도 ${r.overall}%`, '', r.summary || '', ''];
+    const lines = [`# ${r.criteria?.length ? '총점' : '원작 일치도'} ${r.overall}%`, '', ...(r.fun !== undefined && r.fun !== null ? [`- 재미 ${r.fun}%${r.my_fun ? ` (내가 매김, AI는 ${r.ai?.fun ?? '—'}%)${r.my_fun.note ? ` · ${r.my_fun.note}` : ''}` : ''}`, ''] : []), r.summary || '', ''];
     if (entry.nsfwUsed) {
         lines.push('## NSFW 프로필 반영');
         if (entry.nsfwConfidence) lines.push(`- 신뢰도: ${CONF_LABEL[entry.nsfwConfidence] || entry.nsfwConfidence}${entry.nsfwConfidenceNote ? ` · ${entry.nsfwConfidenceNote}` : ''}`);
@@ -7294,6 +7309,239 @@ function bindCriteriaUI() {
 }
 
 // ---------------------------------------------------------------------------
+// v4.21.0 재미 채점: fun has to be shown, it is not "no rule was broken".
+// - every bot reply is read for how predictable it is; an ordinary reply is worth 50
+// - more than ordinary needs a real quote from that very reply
+// - 노잼 marks and unseen criteria set a ceiling, the creator's own score replaces the AI's
+// - fun is part of the total, and the verdict in words comes from the numbers
+// The arithmetic is pure; only readFun() calls the AI.
+// ---------------------------------------------------------------------------
+
+const FUN_LEVEL = {
+    flat: { v: 20, label: '뻔함' },
+    plain: { v: 50, label: '무난함' },
+    lively: { v: 75, label: '살아 있음' },
+    great: { v: 100, label: '이 캐릭터만의 재미' },
+};
+// failed fun criteria take off up to 30 points; every reply marked 노잼 = at most 20
+const FUN_FAULT_SHARE = 0.3;
+const FUN_DULL_DROP = 80;
+const FUN_UNSURE_CAP = 60;
+// fun below FUN_LOW holds the total down to FUN_LOW_TOTAL
+const FUN_LOW = 40;
+const FUN_LOW_TOTAL = 60;
+const FUN_GOOD = 65;
+const FUN_READ_MAX = 30;
+const FUN_TOTAL_SHARE = { char: 0.6, fun: 0.3, play: 0.1 };
+
+/** Total: character 60%, fun 30%, common rules 10% (a missing part is left out), then the voice and fun ceilings. */
+function combineTotal({ char = null, play = null, voice = null, fun = null }) {
+    if (char === null && play === null) return { score: null, char, play, voice, fun, capped: false, funCapped: false };
+    let w = 0; let got = 0;
+    for (const [k, v] of Object.entries({ char, fun, play })) {
+        if (v === null || v === undefined) continue;
+        w += FUN_TOTAL_SHARE[k]; got += FUN_TOTAL_SHARE[k] * v;
+    }
+    const base = Math.round(got / w);
+    const voiceCap = voice === null ? 100 : Math.min(100, voice + VOICE_CAP_ROOM);
+    const funCap = fun !== null && fun !== undefined && fun < FUN_LOW ? FUN_LOW_TOTAL : 100;
+    const score = Math.min(base, voiceCap, funCap);
+    return { score, char, play, voice, fun, capped: score < base && voiceCap <= funCap, funCapped: score < base && funCap < voiceCap };
+}
+
+/**
+ * Fun score of one grading. read = readFun()'s result, or null when no reply was read (card only, or it failed).
+ * Returns { score, check, read, judged, total, dull, replies, cap, unsure }; null when the sheet has no fun criteria.
+ */
+function funScore(items, verdicts, { read = null, marks = [], replyCount = 0 } = {}) {
+    const mine = items.filter(x => x.group === CRIT_FUN_GROUP);
+    if (!mine.length) return null;
+    const check = critScore(mine, verdicts);
+    const judged = mine.filter(x => { const v = CRIT_VERDICT[verdicts[x.id]]?.v; return v !== null && v !== undefined; }).length;
+    const rows = arr(read?.rows);
+    if (check === null && !rows.length) return null;
+    const mean = rows.length ? rows.reduce((t, x) => t + FUN_LEVEL[x.level].v, 0) / rows.length : null;
+    const raw = mean === null ? check : mean - (100 - (check ?? 100)) * FUN_FAULT_SHARE;
+    const dull = arr(marks).filter(m => m.kind === 'dull').length;
+    const dullCap = dull && replyCount ? Math.round(100 - FUN_DULL_DROP * Math.min(1, dull / replyCount)) : 100;
+    const unsure = mean === null || judged * 2 < mine.length;
+    const cap = Math.min(dullCap, unsure ? FUN_UNSURE_CAP : 100);
+    return { score: Math.max(0, Math.min(cap, Math.round(raw))), check, read: mean === null ? null : Math.round(mean), judged, total: mine.length, dull, replies: replyCount, cap: raw > cap ? (dullCap <= cap ? 'dull' : 'unsure') : '', unsure };
+}
+
+/** The AI's per-reply calls, checked: real reply numbers only, no quote = ordinary at best, the creator's marks win. */
+function checkFunRows(list, replies, marks = []) {
+    const kind = new Map(arr(marks).map(m => [m.idx, m.kind]));
+    const seen = new Map();
+    for (const x of arr(list)) {
+        const n = Number(String(x?.n ?? '').replace(/^#/, ''));
+        if (!replies.has(n) || seen.has(n) || !Object.hasOwn(FUN_LEVEL, String(x.level))) continue;
+        let level = x.level;
+        const quote = String(x.quote || '').trim();
+        const real = quoteKey(quote).length >= 4 && quoteInReplies(quote, new Map([[n, replies.get(n)]])) !== null;
+        const unproven = !real && kind.get(n) !== 'dull' && (level === 'lively' || level === 'great');
+        if (unproven) level = 'plain';
+        if (kind.get(n) === 'dull') level = 'flat';
+        else if (kind.get(n) === 'good' && level === 'flat') level = 'plain';
+        seen.set(n, { n, level, quote: real ? truncate(quote, 160) : '', why: truncate(String(x.why || ''), 200), ...(unproven ? { unproven } : {}), ...(kind.get(n) === 'dull' ? { mine: true } : {}) });
+    }
+    return [...seen.values()].sort((a, b) => a.n - b.n);
+}
+
+/** Bot replies to read: answers to {{user}} only (the greeting is card text), marked ones first, then the latest. */
+function funReadPick(replies, marks, chat) {
+    const firstUser = arr(chat).length ? chat.findIndex(m => m?.is_user) : -1;
+    const all = [...replies.keys()].filter(n => firstUser >= 0 && n > firstUser);
+    const pool = all.length ? all : [...replies.keys()];
+    const marked = new Set(arr(marks).map(m => m.idx));
+    const keep = [...pool.filter(n => marked.has(n)), ...pool.filter(n => !marked.has(n)).reverse()].slice(0, FUN_READ_MAX);
+    return { ids: keep.sort((a, b) => a - b), pool };
+}
+
+/** Earlier scores the creator gave this character, so the reader learns this creator's taste. */
+function funTasteBlock(cd, exceptKey = '') {
+    const list = arr(cd?.funRatings).filter(x => x.key !== exceptKey).slice(0, 6);
+    if (!list.length) return '';
+    return `[How the creator scored the fun of earlier chats — calibrate to this taste, it outranks yours]\n${list.map(x => `- creator ${x.score}/10${Number.isFinite(x.ai) ? ` (a reviewer had said ${Math.round(x.ai / 10)}/10${x.ai - x.score * 10 >= 20 ? ': far too generous' : x.score * 10 - x.ai >= 20 ? ': too harsh' : ''})` : ''}${x.note ? ` — ${x.note}` : ''}${arr(x.samples).length ? `\n  replies from that chat: ${x.samples.map(y => `«${y}»`).join(' ')}` : ''}`).join('\n')}`;
+}
+
+/** Reads every bot reply for predictability. Throws when the answer covers less than half of them. */
+async function readFun({ char, charData, chatLog, replies, marks, profileId, key = '' }) {
+    const { ids } = funReadPick(replies, marks, ctx().chat || []);
+    if (!ids.length) return null;
+    const system = withCustom([
+        'You judge ONE thing: how much fun the bot\'s replies are to play with. You are a jaded roleplayer who has read thousands of bot replies. Correct, polite, well-written and in character is the MINIMUM, not fun.',
+        CHAT_CONTEXT_RULE,
+        'For each listed BOT reply, first write "expected": what any stock bot of this character type would do at that moment (a few words). Then compare the reply with it and give "level":',
+        '- "flat": it is that expected reply, or it stalls, repeats an earlier move, only agrees, explains feelings, or leaves {{user}} nothing to do.',
+        '- "plain": fine, but ten other characters could have said it. THIS IS THE DEFAULT. When you hesitate, choose it.',
+        '- "lively": one concrete thing here is specific to this character AND changes the scene or makes you want to answer.',
+        '- "great": you did not see it coming, yet it could only be this character. Rare.',
+        'SWAP TEST for "lively" and "great": put another character of the same type in. If the line still works, it is "plain". The same trick used again in a later reply drops one level each time.',
+        'Quiet scenes can be great and loud ones flat: judge the surprise and the pull, not the amount of drama, length or pretty wording. If the creator\'s direction says the bot is soothing or quiet, judge within that.',
+        '"lively" and "great" need "quote": the exact words of THAT reply that earn it, copied. Without a real quote they count as "plain".',
+        'Marks and scores by the creator are ground truth: a BORING reply is "flat". Use replies marked GOOD and the creator\'s fun style as the yardstick for what this creator enjoys.',
+        '"why": one plain, blunt Korean sentence. No praise padding, no hedging.',
+        '"weak": one Korean sentence, the main thing that makes this chat dull (or "" if nothing). "strong": one Korean sentence, the best thing really there (or "" if nothing stands out; do not invent one).',
+        NO_SHIP_RULE,
+        'JSON only, no fences: {"replies": [{"n": <message number>, "expected": "", "level": "flat"|"plain"|"lively"|"great", "quote": "", "why": ""}], "weak": "", "strong": ""}',
+    ].filter(Boolean).join('\n'), 'eval');
+    const prompt = [
+        botTypeGuide(charData), caehGuide(charData), funStyleBlock({ samples: true }), funTasteBlock(charData, key),
+        `[Character card (for context)]\n${truncate(collectCard(char), 5000)}`,
+        `[Chat log]\n${chatLog}`,
+        marksPromptBlock(marks),
+        `[Judge these BOT replies, every one]\n${ids.map(n => `#${n}`).join(', ')}`,
+        'Now output the JSON.',
+    ].filter(Boolean).join('\n\n');
+    const data = await requestJson({ system, prompt, profileId, maxTokens: Math.min(9000, 1200 + ids.length * 260), label: '🎭 답장마다 뻔한지 보는 중…', expect: ['replies'] });
+    const rows = checkFunRows(data?.replies, new Map(ids.map(n => [n, replies.get(n)])), marks);
+    if (rows.length * 2 < ids.length) throw new Error('재미를 읽은 답장이 절반도 안 돼요');
+    return { rows, weak: truncate(String(data?.weak || ''), 240), strong: truncate(String(data?.strong || ''), 240) };
+}
+
+// --- the verdict in words ---
+
+const FUN_WORDS = /재미|재밌|재밋|흥미|몰입|지루|지겨|노잼|꿀잼|유쾌|즐겁|즐거/;
+
+/** The AI's summary without its opinion on fun: that verdict comes from the score. */
+function dropFunTalk(text) {
+    return String(text || '').split(/(?<=[.!?。])\s+|\n+/).filter(x => x.trim() && !FUN_WORDS.test(x)).join(' ');
+}
+
+const funWord = (fun) => (fun < FUN_LOW ? '재미없어요' : fun < FUN_GOOD ? '재미는 평범해요' : '재밌어요');
+
+/** One sentence that always agrees with the numbers. */
+function verdictLine({ char, fun, unsure = false }) {
+    const c = char === null || char === undefined ? '' : char >= 75 ? '캐릭터는 잘 지켜요' : char >= 50 ? '캐릭터가 자주 흔들려요' : '캐릭터가 많이 달라요';
+    const f = fun === null || fun === undefined ? '' : unsure && fun >= FUN_LOW ? '재미는 아직 몰라요' : funWord(fun);
+    return [c, f].filter(Boolean).join('. ') + (c || f ? '.' : '');
+}
+
+// --- the creator's own score ---
+
+/** Puts the creator's score (0-10) into a result, or takes it out (null). The AI's numbers stay in result.ai. */
+function applyMyFun(result, my) {
+    const ai = result.ai || { overall: result.overall, fun: result.fun ?? null, parts: result.parts || null };
+    const out = { ...result, overall: ai.overall, fun: ai.fun ?? undefined, ...(ai.parts ? { parts: ai.parts } : {}) };
+    delete out.ai; delete out.my_fun;
+    if (!my) return out;
+    const fun = Math.max(0, Math.min(10, Math.round(Number(my.score) || 0))) * 10;
+    const parts = ai.parts ? combineTotal({ ...ai.parts, fun }) : null;
+    return { ...out, ai, my_fun: { score: fun / 10, note: String(my.note || '') }, fun, ...(parts ? { parts, overall: parts.score ?? ai.overall } : {}) };
+}
+
+/** Same kind of number on both sides: the creator's scores only when both results have one, else the AI's. */
+function fairPair(now, prev, key) {
+    const both = now?.my_fun && prev?.my_fun;
+    const of = (r) => (both || !r?.ai ? r?.[key] : r.ai[key]);
+    return [of(now), of(prev)];
+}
+
+const canRateFun = (entry) => entry?.mode === 'chat' && (!Array.isArray(entry.result?.criteria) || isStrictMethod(entry.result.method));
+
+/** Saves (or with null removes) the creator's score for one evaluation. */
+async function saveMyFun(entry, my) {
+    if (running) { toastr.warning('다른 작업이 진행 중이에요. 끝난 뒤에 저장해 주세요.'); return; }
+    const char = getCurrentCharacter();
+    if (!char) { btError('캐릭터 채팅을 먼저 열어주세요'); return; }
+    const cd = await loadCharData(char);
+    const e = arr(cd.history).find(x => x.time === entry.time && x.chatId === entry.chatId);
+    if (!e) { toastr.warning('이 평가 기록을 찾지 못했어요. 기록이 지워졌을 수 있어요.'); return; }
+    e.result = applyMyFun(e.result, my);
+    const key = e.funKey || `t${e.time}`;
+    const rest = arr(cd.funRatings).filter(x => x.key !== key);
+    const aiFun = e.result.ai?.fun;
+    cd.funRatings = my ? [{ key, time: Date.now(), score: e.result.my_fun.score, note: e.result.my_fun.note, ...(Number.isFinite(aiFun) ? { ai: aiFun } : {}), samples: arr(e.funSamples) }, ...rest].slice(0, 12) : rest;
+    const row = arr(cd.langRuns?.items).find(x => x.chatId === e.chatId);
+    if (row && !e.range && arr(cd.history).find(x => x.chatId === e.chatId) === e) Object.assign(row, { overall: e.result.overall, fun: e.result.fun ?? null });
+    await saveCharData(char, cd);
+    if (getCurrentCharacter()?.avatar !== char.avatar) return;
+    renderResult(e, ...comparablePrev(cd.history, e));
+    renderHistory(cd.history);
+    if (row) renderLangResults(cd);
+    toastr.success(my ? `내 재미 점수 ${e.result.my_fun.score}점을 반영했어요` : '내 재미 점수를 지웠어요');
+}
+
+function myFunHtml(entry) {
+    if (!canRateFun(entry)) return '';
+    const my = entry.result.my_fun;
+    const v = my ? my.score : 5;
+    return `<section class="bt-card bt-myfun">
+        ${cardHead('', '내 재미 점수', my ? `지금 <b>${my.score}점</b>으로 계산했어요. AI가 준 재미 점수는 ${pctText(entry.result.ai?.fun)}예요.` : 'AI 점수가 내 느낌과 다르면 직접 매겨 주세요. 이 점수가 재미 점수가 되고, 다음 평가 때 AI가 참고해요.')}
+        <div class="bt-myfun-row"><span>노잼</span><input type="range" class="bt-range" id="bt_myfun_range" min="0" max="10" step="1" value="${v}" style="--bt-range:${v * 10}%" aria-label="내 재미 점수 0에서 10"><span>꿀잼</span><output id="bt_myfun_out">${v}점</output></div>
+        <input type="text" class="bt-input" id="bt_myfun_note" maxlength="200" aria-label="이유 한 줄" placeholder="이유 한 줄 (선택) 예) 자꾸 다정하게만 대답해서 심심함" value="${escapeHtml(my?.note || '')}">
+        <div class="bt-actions"><button type="button" class="bt-btn bt-btn-primary" id="bt_myfun_save">${ico('check')}<span>${my ? '점수 바꾸기' : '내 점수로 반영'}</span></button>${my ? `<button type="button" class="bt-btn" id="bt_myfun_clear">${ico('xmark')}<span>내 점수 지우기</span></button>` : ''}</div>
+    </section>`;
+}
+
+function bindMyFun(entry) {
+    const range = $id('myfun_range');
+    if (!range) return;
+    range.addEventListener('input', () => { $id('myfun_out').textContent = `${range.value}점`; range.style.setProperty('--bt-range', `${range.value * 10}%`); });
+    $id('myfun_save').addEventListener('click', () => saveMyFun(entry, { score: Number(range.value), note: $id('myfun_note').value.trim() }));
+    $id('myfun_clear')?.addEventListener('click', () => saveMyFun(entry, null));
+}
+
+/** How the fun score was made, and each reply's level. */
+function funReadHtml(entry) {
+    const r = entry.result;
+    const f = r.fun_info;
+    if (!f) return '';
+    const rows = arr(r.fun_read?.rows);
+    const why = [
+        f.cap === 'dull' ? `답장 ${f.replies}개 중 ${f.dull}개를 노잼으로 표시해서 최고점이 내려갔어요.` : '',
+        f.cap === 'unsure' && f.read !== null ? `재미 기준 ${f.total}개 중 ${f.judged}개만 확인해서 ${FUN_UNSURE_CAP}점까지만 줬어요. 대화를 더 길게 해 보세요.` : '',
+        f.read === null ? (entry.mode === 'card' ? '카드만 봐서는 재미를 알 수 없어요. 그래서 총점에 넣지 않았어요.' : `답장마다 보는 데 실패해서 ${FUN_UNSURE_CAP}점까지만 줬어요. 다시 평가해 보세요.`) : '',
+    ].filter(Boolean);
+    const goto = (n) => `<button type="button" class="bt-linkbtn bt-gotomsg" data-mes="${n}" data-chat="${escapeHtml(entry.chatId || '')}" title="채팅에서 이 메시지로 이동">#${n}</button>`;
+    return `<details class="bt-card bt-fold-card bt-funread"><summary>${ico('masks-theater')}<span>재미 점수 근거</span><small>${rows.length ? `답장 ${rows.length}개` : ''}</small>${ico('chevron-down')}</summary>
+        ${f.read !== null ? `<p class="bt-note">답장 평균 ${f.read}점${f.check !== null && f.check < 100 ? `에서 재미 기준 감점 ${Math.round((100 - f.check) * FUN_FAULT_SHARE)}점을 뺐어요` : '이에요'}. 무난한 답장은 50점이에요.${r.my_fun ? ' 지금 재미 점수는 내가 매긴 점수예요.' : ''}</p>` : ''}
+        ${why.map(x => `<p class="bt-note bt-cmp-warn">${ico('circle-info')} ${escapeHtml(x)}</p>`).join('')}
+        ${rows.map(x => `<div class="bt-funrow ${x.level}"><div class="bt-funrow-head">${goto(x.n)}<b>${FUN_LEVEL[x.level].label}</b>${x.mine ? '<small>내 노잼 표시</small>' : ''}</div>${x.quote ? `<blockquote class="bt-quote">${escapeHtml(x.quote)}</blockquote>` : ''}${x.why && !x.unproven ? `<p>${escapeHtml(x.why)}</p>` : x.unproven ? '<p>재밌다는 근거 대사를 답장에서 찾지 못해서 무난함으로 뒀어요.</p>' : ''}</div>`).join('')}
+    </details>`;
+}
+// ---------------------------------------------------------------------------
 // Creator marks (v4.5): the creator flags bot replies as 👍 좋음 / ⚠ 캐붕 right in the chat.
 // Grading treats them as ground truth. Stored per character and chat in browser storage
 // (never in the card or chat file). A mark remembers the text it was made on, so an edited
@@ -7474,7 +7722,7 @@ async function openMarkDialog(mesid) {
         <div class="bt-mark-choices" role="radiogroup">
           <label><input type="radio" name="bt_mark_kind" value="good"> <i class="fa-solid fa-thumbs-up" aria-hidden="true"></i> 좋음 <small>이 캐릭터답게 잘 함. 채점에서 감점 근거로 쓰지 않아요</small></label>
           <label><input type="radio" name="bt_mark_kind" value="bad"> <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> 캐붕 <small>캐릭터가 깨짐. 관련 기준을 통과로 주지 않아요</small></label>
-          <label><input type="radio" name="bt_mark_kind" value="dull"> <i class="fa-solid fa-face-meh" aria-hidden="true"></i> 노잼 <small>캐릭터는 맞는데 재미없음. 재미 기준을 통과로 주지 않아요</small></label>
+          <label><input type="radio" name="bt_mark_kind" value="dull"> <i class="fa-solid fa-face-meh" aria-hidden="true"></i> 노잼 <small>캐릭터는 맞는데 재미없음. 많을수록 재미 점수의 최고점이 내려가요</small></label>
           <label><input type="radio" name="bt_mark_kind" value=""> 표시 없음</label>
         </div>
         <label class="bt-mark-note-label">메모 <small>(선택) 왜 좋은지·캐붕인지·노잼인지 적으면 채점이 더 정확해져요</small>
@@ -7580,6 +7828,7 @@ function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = fal
         marks.length ? 'CREATOR MARKS: the creator judged some replies themselves (see [Creator\'s own judgments]). They are ground truth and override your own reading. A reply marked GOOD is correct behavior: never use it as evidence for "fail" or "partial". For every reply marked OUT OF CHARACTER, list in "creator_marks" the criteria it breaks (at least one; use "u_inchar" only when nothing more specific fits) and grade those criteria "fail" or "partial", never "pass". For every reply marked BORING, list in "creator_marks" the criteria of the group "재미·몰입" it fails, grade them "fail" or "partial", and say in "cause" what made it predictable; do not deduct character accuracy for it.' : '',
         'For every "fail" and "partial": "cause" = which part of the card causes it or what the card is missing (name the field), and a fix that removes that cause: "fix_where" (field) and "fix_paste" (ready-to-paste text that directly fixes it; follow PASTE TEXT LANGUAGE) and "fix_note" (one Korean line: what the fix does).',
         'Be decisive. No hedging words (might, could, consider, 것 같다, 고려해 보세요). State the problem and the fix as facts and instructions.',
+        'Do not say anywhere in "summary" or "strengths" whether the bot is fun, boring or immersive: that is judged separately. In "summary" name the biggest problem first.',
         'Do not grade anything outside the sheet. Do not invent canon beyond the reference.',
         canonRef ? `CANON BASIS: for every criterion in the groups ${JSON.stringify(CRIT_GROUPS_CANON)}, add "canon_basis": "reference" when the [Reference material] or linked lorebook supports the criterion, "creator" when it comes from the creator's direction, the creator's note or the card itself, or "none" when nothing given here supports it and it only comes from your own memory of the work. With "reference", also add "canon_quote": one short sentence copied word for word from that material (at most 120 characters, no changes). Never deduct from your own memory alone: a "fail" or "partial" with canon_basis "none" will be turned into "na".` : '',
         'Deliberate AU changes in the creator\'s note and the creator\'s direction are correct by definition.',
@@ -7658,10 +7907,10 @@ function applyCanonBasis(items, raw, refText) {
 }
 
 /** How far two gradings of the same chat disagree: each run's score and how many criteria got a different verdict. */
-function critWobble(items, a, b) {
+function critWobble(items, a, b, funOf = () => null) {
     const vmap = (d) => Object.fromEntries(arr(d?.criteria).filter(c => c && c.id).map(c => [String(c.id), CRIT_VERDICT[c.verdict] ? c.verdict : 'na']));
     const A = vmap(a); const B = vmap(b);
-    const sa = critOverall(items, A).score; const sb = critOverall(items, B).score;
+    const sa = critOverall(items, A, funOf(A)).score; const sb = critOverall(items, B, funOf(B)).score;
     if (sa === null || sb === null) return null;
     return { a: sa, b: sb, spread: Math.abs(sa - sb), diff: items.filter(it => (A[it.id] || 'na') !== (B[it.id] || 'na')).length };
 }
@@ -7764,7 +8013,7 @@ async function recheckFails(items, raw, { char, charData, chatLog, profileId, ma
 }
 
 /** Turns the checklist verdicts into the result shape the rest of the extension uses. */
-function criteriaToResult(items, data, { validMsgs = null } = {}) {
+function criteriaToResult(items, data, { validMsgs = null, chat = true, funRead = null, marks = [], replyCount = 0 } = {}) {
     const byId = Object.fromEntries((Array.isArray(data?.criteria) ? data.criteria : []).map(c => [String(c?.id || ''), c]));
     const msgOf = (v) => {
         const n = v === null || v === undefined || v === '' ? NaN : Number(String(v).replace(/^#/, ''));
@@ -7782,8 +8031,9 @@ function criteriaToResult(items, data, { validMsgs = null } = {}) {
         const n = (v) => gr.filter(r => r.verdict === v).length;
         return { name: g, score: critScore(items, verdicts, x => x.group === g) ?? 0, comment: `통과 ${n('pass')} · 부분 ${n('partial')} · 실패 ${n('fail')}${n('na') ? ` · 확인 못 함 ${n('na')}` : ''}` };
     }).filter(c => rows.some(r => r.group === c.name && r.verdict !== 'na'));
-    const parts = critOverall(items, verdicts);
-    const fun = critScore(items, verdicts, x => x.group === CRIT_FUN_GROUP);
+    const funInfo = funScore(items, verdicts, { read: funRead, marks, replyCount });
+    const fun = funInfo ? funInfo.score : null;
+    const parts = critOverall(items, verdicts, chat ? fun : null); // a card alone cannot show whether it plays well
     // thin / unproven = not enough proof for a pass, not something to fix in the card
     const bad = rows.filter(r => r.verdict === 'fail' || (r.verdict === 'partial' && ((!r.thin && !r.unproven) || r.creator_mark.length)));
     const rank = (r) => (r.verdict === 'fail' ? 10 : 0) + r.weight * 2;
@@ -7791,9 +8041,9 @@ function criteriaToResult(items, data, { validMsgs = null } = {}) {
     for (const r of [...bad].sort((a, b) => rank(b) - rank(a))) if (top.length < 3 && !top.includes(r.id)) top.push(r.id);
     top = top.slice(0, 3);
     return {
-        overall: parts.score ?? 0, parts, fun: fun ?? undefined, summary: String(data?.summary || ''),
+        overall: parts.score ?? 0, parts, fun: fun ?? undefined, ...(funInfo ? { fun_info: funInfo } : {}), ...(funRead ? { fun_read: funRead } : {}), summary: dropFunTalk(data?.summary),
         categories, criteria: rows, top_fixes: top,
-        strengths: Array.isArray(data?.strengths) ? data.strengths.map(String) : [],
+        strengths: (Array.isArray(data?.strengths) ? data.strengths.map(String) : []).filter(x => fun === null || fun >= FUN_GOOD || !FUN_WORDS.test(x)),
         missing_info: Array.isArray(data?.missing_info) ? data.missing_info.map(String) : [],
         issues: bad.map(r => ({ severity: r.verdict === 'fail' ? (r.weight >= 3 ? 'high' : 'medium') : 'low', category: r.group, problem: `${r.text}${r.cause ? ` — ${r.cause}` : ''}`, evidence: r.applies ? `${r.evidence}${r.evidence ? ' ' : ''}(상황: ${r.applies})` : r.evidence, canon: '', fix: r.fix_note })),
         card_suggestions: bad.filter(r => r.fix_paste).map(r => ({ field: r.fix_where || 'description', action: 'edit', text: r.fix_paste, reason: `${r.text}${r.fix_note ? ` — ${r.fix_note}` : ''}`, fun_impact: r.group === CRIT_FUN_GROUP ? '+' : '0', fun_note: '', continuity: 'safe', crit: r.id })),
@@ -7902,7 +8152,7 @@ function bindCriteriaResult(el, r) {
     el.querySelectorAll('.bt-critapply').forEach(b => b.addEventListener('click', (e) => {
         e.preventDefault();
         const x = byId[b.dataset.idx];
-        if (x) openApplyDialog({ field: x.fix_where || 'description', text: x.fix_paste, reason: `기준: ${x.text}${x.cause ? ` — 원인: ${x.cause}` : ''}` });
+        if (x) openApplyDialog({ field: x.fix_where || 'description', text: x.fix_paste, reason: `기준: ${x.text}${x.cause ? ` — 원인: ${x.cause}` : ''}`, target: x });
     }));
 }
 
@@ -7910,26 +8160,23 @@ function bindCriteriaResult(el, r) {
 // v4.16.0 엄격한 채점: a pass must be proven like a deduction is.
 // - canon passes need a quote that really is in a bot reply
 // - passes get a second, strict look (the counterpart of recheckFails, which can only soften)
-// - the total leans on the character criteria (80%) and cannot rise far above the voice score
+// - the total leans on the character criteria and cannot rise far above the voice score (v4.21.0: with fun, see 21-fun-score.js)
 // ---------------------------------------------------------------------------
 
 /** Results with another method are never compared: the same chat scores lower here than before v4.16.0, and lower with the pass re-check than without. */
-const critMethod = (subq, passChecked) => `strict${subq ? '-subq' : ''}${passChecked ? '-passcheck' : ''}`;
-const isStrictMethod = (m) => String(m || '').startsWith('strict');
+const critMethod = (subq, passChecked, funRead) => `strict2${subq ? '-subq' : ''}${passChecked ? '-passcheck' : ''}${funRead ? '-fun' : ''}`;
+const isStrictMethod = (m) => String(m || '').startsWith('strict2');
 
 const CRIT_VOICE_GROUP = '말투·어휘';
-const CRIT_CHAR_SHARE = 0.8;
 const VOICE_CAP_ROOM = 30;
 const VOICE_GAP_MIN = 20;
 
-/** Total score: character criteria 80%, common roleplay rules 20%, at most 30 above the voice score. */
-function critOverall(items, verdicts) {
+/** Total score from the verdicts and the fun score (null = fun does not count), see combineTotal. */
+function critOverall(items, verdicts, fun = null) {
     const char = critScore(items, verdicts, x => CRIT_GROUPS_CANON.includes(x.group));
     const play = critScore(items, verdicts, x => !CRIT_GROUPS_CANON.includes(x.group) && x.group !== CRIT_FUN_GROUP);
     const voice = critScore(items, verdicts, x => x.group === CRIT_VOICE_GROUP);
-    const base = char === null ? play : play === null ? char : Math.round(char * CRIT_CHAR_SHARE + play * (1 - CRIT_CHAR_SHARE));
-    const cap = voice === null ? 100 : Math.min(100, voice + VOICE_CAP_ROOM);
-    return { score: base === null ? null : Math.min(base, cap), char, play, voice, capped: base !== null && base > cap };
+    return combineTotal({ char, play, voice, fun });
 }
 
 /** Message number → text of the bot replies whose numbers are in the graded log. */
@@ -8069,7 +8316,7 @@ function strictScoreNotes(entry) {
     const p = r.parts || {};
     const out = [];
     if (p.char === null) out.push(note('triangle-exclamation', '캐릭터 기준을 하나도 확인하지 못했어요. 이 점수는 공통 규칙만의 점수라 캐릭터다움을 뜻하지 않아요.', true));
-    else if (p.play !== null && p.play !== undefined) out.push(note('calculator', `캐릭터 기준 ${p.char}점 × 80% + 공통 규칙 ${p.play}점 × 20%${p.capped ? ` → 말투가 ${p.voice}점이라 총점을 ${p.voice + VOICE_CAP_ROOM}점까지만 줬어요` : ''}`));
+    else out.push(note('calculator', `캐릭터 ${p.char}점(60%)${p.fun !== null && p.fun !== undefined ? ` · 재미 ${p.fun}점(30%)` : ''}${p.play !== null && p.play !== undefined ? ` · 공통 규칙 ${p.play}점(10%)` : ''}${p.capped ? ` → 말투가 ${p.voice}점이라 총점을 ${p.voice + VOICE_CAP_ROOM}점까지만 줬어요` : p.funCapped ? ` → 재미가 ${FUN_LOW}점보다 낮아서 총점을 ${FUN_LOW_TOTAL}점까지만 줬어요` : ''}`));
     if (p.char !== null && p.voice === null && r.criteria.some(x => x.group === CRIT_VOICE_GROUP)) out.push(note('triangle-exclamation', '말투 기준을 하나도 채점하지 못해서 이 점수에는 말투가 안 들어갔어요. 점수가 높아도 말투가 좋다는 뜻은 아니에요.', true));
     const dropped = r.criteria.filter(x => x.canon_was && x.verdict === 'na').length;
     if (dropped) out.push(note('book-open', `원작 근거를 못 찾아 점수에서 빠진 기준 ${dropped}개`));
@@ -10110,7 +10357,7 @@ async function renderGuide() {
             hasRef && emptyDesc ? `<button type="button" class="bt-btn bt-btn-sm bt-btn-primary" data-bt-go="el:bt_build_run">${ico('pen-nib')}<span>봇 만들기로</span></button>`
                 : hasRef ? '' : `<button type="button" class="bt-btn bt-btn-sm" data-bt-go="el:bt_urls">${ico('arrow-down')}<span>링크 넣는 곳으로</span></button>`],
         [hasRun, '테스트 돌리기', 'AI가 유저 역할로 몇 턴 대화하고, 끝나면 자동으로 평가해요. 기존 채팅은 건드리지 않아요.', `<button type="button" class="bt-btn bt-btn-sm ${hasRef && !hasRun ? 'bt-btn-primary' : ''}" data-bt-go="tab:test">${ico('flask')}<span>테스트 탭으로</span></button>`],
-        [false, '결과 보고 하나씩 고치기', '고칠 점의 <b>카드에 넣기</b>를 누르면 카드의 알맞은 자리에 넣고, 다시 테스트해서 <b>좋아졌을 때만</b> 남겨요.', `<button type="button" class="bt-btn bt-btn-sm ${hasResult ? 'bt-btn-primary' : ''}" data-bt-go="tab:result">${ico('chart-simple')}<span>결과 탭으로</span></button>`],
+        [false, '결과 보고 하나씩 고치기', '고칠 점의 <b>카드에 넣기</b>를 누르면 카드의 알맞은 자리에 넣고, 같은 메시지로 <b>수정 전·후</b>를 비교해 줘요. 답장을 보고 확정하거나 되돌리면 돼요.', `<button type="button" class="bt-btn bt-btn-sm ${hasResult ? 'bt-btn-primary' : ''}" data-bt-go="tab:result">${ico('chart-simple')}<span>결과 탭으로</span></button>`],
     ];
     const next = steps.findIndex(([done]) => !done);
     $id('guide_steps').innerHTML = steps.map(([done, title, desc, btn], i) => `
@@ -10161,7 +10408,7 @@ const COLLAPSIBLES = [
         return d.trim() ? { text: '자료로 Description 다시 쓰기' } : { text: 'Description이 비어 있어요', tone: 'warn', open: true };
     }],
     ['bt_legacy_card', 'legacy', () => (legacyMeta()?.on ? { text: '이 채팅: 예전 캐해 들어감', tone: 'warn' } : { text: '이 채팅은 지금 카드로' })],
-    ['bt_ab_card', 'ab', (cd) => (arr(cd.runs).some(r => r.id === cd.abBaselineId) ? { text: '기준(A) 있음', tone: 'ok' } : { text: '테스트하면 자동으로 A가 돼요' })],
+    ['bt_ab_card', 'ab', (cd) => (arr(cd.runs).some(r => r.id === cd.abBaselineId) ? { text: '수정 전 테스트 있음', tone: 'ok' } : { text: '테스트하면 수정 전으로 저장돼요' })],
     ['bt_cont_card', 'cont', (cd) => (arr(cd.applyLog).some(x => !x.undone && x.kind === 'field') ? { text: '비교할 수정 있음' } : { text: '적용한 수정이 생기면 써요' })],
     ['bt_rescue_card', 'rescue', (cd) => {
         const n = (legacyMeta()?.on ? 1 : 0) + (chatNoteBlockRe().test(currentChatNote() || '') ? 1 : 0) + (getSettings().testRestore ? 1 : 0);
@@ -10172,8 +10419,8 @@ const COLLAPSIBLES = [
     ['bt_diet_card', 'diet', () => ({ text: '매번 들어가는 토큰 줄이기' })],
     ['bt_applylog_card', 'applylog', (cd) => {
         const act = arr(cd.applyLog).filter(x => !x.undone);
-        const un = act.filter(x => x.verify && ['unverified', 'aborted'].includes(x.verify.state)).length;
-        return un ? { text: `검증 안 한 수정 ${un}개`, tone: 'warn', open: true } : act.length ? { text: `적용한 수정 ${act.length}개` } : { text: '아직 없음' };
+        const un = act.filter(x => x.verify && ['unverified', 'aborted', 'review'].includes(verifyStateOf(x))).length;
+        return un ? { text: `확정 안 한 수정 ${un}개`, tone: 'warn', open: true } : act.length ? { text: `적용한 수정 ${act.length}개` } : { text: '아직 없음' };
     }],
 ];
 
@@ -10271,15 +10518,15 @@ function resultEmptyHtml() {
 // v3.3 safer applying
 //  1) a suggestion is worked INTO the field (replacing what it contradicts) instead of appended
 //  2) the dialog shows how much the field grows, what was replaced and what was dropped
-//  3) after applying, the same test messages run again; the change stays only if it clearly helped
-//  4) one change at a time: a new apply waits until the previous one is verified or accepted
+//  3) after applying, the same test messages run on the old and the new card (see 24-verify-fix.js)
+//  4) one change at a time: a new apply waits until the previous one is decided
 // ---------------------------------------------------------------------------
 
 let verifying = null; // { itemId, step } while a verification runs
 
 const VERIFY_LABEL = {
-    pending: '검증 중', kept: '효과 있음 · 유지', reverted: '효과 없음 · 되돌림', worse: '나빠짐 · 되돌림',
-    'kept-manual': '직접 유지', accepted: '검증 없이 확정', unverified: '검증 안 함', aborted: '검증 중단',
+    pending: '비교하는 중', review: '확정 기다림', confirmed: '확정함', undone: '수정 전으로 되돌림', kept: '효과 있음 · 유지', reverted: '효과 없음 · 되돌림', worse: '나빠짐 · 되돌림',
+    'kept-manual': '직접 유지', accepted: '검증 없이 확정', unverified: '검증 안 함', aborted: '비교 중단',
 };
 
 function cardHashNow(char) {
@@ -10351,7 +10598,7 @@ async function applyPreviewHtml(before, after, merged) {
 
 /** Latest change that is still waiting for a verdict (blocks stacking several unverified edits). */
 function openUnverified(cd) {
-    return arr(cd.applyLog).find(x => !x.undone && x.verify && ['unverified', 'pending', 'aborted'].includes(x.verify.state));
+    return arr(cd.applyLog).find(x => !x.undone && x.verify && ['unverified', 'pending', 'aborted', 'review'].includes(x.verify.state));
 }
 
 async function setVerifyState(char, itemId, patch) {
@@ -10361,6 +10608,7 @@ async function setVerifyState(char, itemId, patch) {
     item.verify = { ...(item.verify || {}), ...patch, at: Date.now() };
     await saveCharData(char, cd);
     renderApplyLog(cd);
+    renderFixReview(cd);
     renderActiveStrip();
     return item;
 }
@@ -10368,8 +10616,8 @@ async function setVerifyState(char, itemId, patch) {
 /** Evaluated test runs made on exactly the card this change started from. */
 function baselineRunsFor(cd, item) {
     const sheet = getSettings().evalMode === 'classic' ? null : critHash(critItems(cd));
-    const method = critMethod(getSettings().subQuestions && critItems(cd).some(x => arr(x.qs).length), getSettings().passRecheck);
-    return arr(cd.runs).filter(r => r.eval && r.time < item.time
+    const method = critMethod(getSettings().subQuestions && critItems(cd).some(x => arr(x.qs).length), getSettings().passRecheck, critItems(cd).some(x => x.group === CRIT_FUN_GROUP));
+    return arr(cd.runs).filter(r => r.eval && !r.before && !r.lang && r.time < item.time
         && (r.epoch ?? -1) === item.epochBefore
         && (!item.beforeHash || !r.cardHash || r.cardHash === item.beforeHash)
         && (!sheet || !r.eval.sheet || (r.eval.sheet === sheet && (r.eval.method || '') === method)));
@@ -10443,7 +10691,8 @@ function personaToMacroDeep(data) {
     return data;
 }
 
-async function openApplyDialog({ field, text, reason = '' }) {
+/** target = { id, text } of the criterion this fix is for, when it came from the grading. */
+async function openApplyDialog({ field, text, reason = '', target = null }) {
     const char = getCurrentCharacter();
     if (!char) { btError('캐릭터 채팅을 먼저 열어주세요'); return; }
     const c = ctx();
@@ -10458,9 +10707,11 @@ async function openApplyDialog({ field, text, reason = '' }) {
     const cd0 = await loadCharData(char);
     const open = openUnverified(cd0);
     if (open) {
-        const r = await c.callGenericPopup(`앞에 적용한 “${escapeHtml(open.label || '')}”을(를) 아직 검증하지 않았어요. 여러 수정을 한꺼번에 쌓으면 어떤 게 효과 있었는지 알 수 없고, 서로 부딪히기 쉬워요.<br><br><b>확인</b>: 그 수정을 검증 없이 확정하고 계속 · <b>취소</b>: 돌아가기 (적용 기록에서 검증할 수 있어요)`, c.POPUP_TYPE.CONFIRM, '', { okButton: '확정하고 계속', cancelButton: '취소' });
+        const r = await c.callGenericPopup(`앞에 적용한 “${escapeHtml(open.label || '')}” 수정이 아직 확정되지 않았어요. 여러 수정을 한꺼번에 쌓으면 어떤 게 효과 있었는지 알 수 없고, 서로 부딪히기 쉬워요.<br><br><b>확정하고 계속</b>: 앞 수정을 그대로 두고 계속 · <b>취소</b>: 돌아가기 (도구 → 적용 기록에서 비교하고 고를 수 있어요)`, c.POPUP_TYPE.CONFIRM, '', { okButton: '확정하고 계속', cancelButton: '취소' });
         if (r !== c.POPUP_RESULT.AFFIRMATIVE && r !== true && r !== 1) return;
-        await setVerifyState(char, open.id, { state: 'accepted' });
+        // a comparison cut off halfway may have left the old text in the card
+        try { if (await cardSideNow(open) === 'before') await setCardSide(open, 'after'); } catch (e) { btError(`앞 수정을 확정하지 못했어요: ${e.message}`); return; }
+        await setVerifyState(char, open.id, { state: open.verify.result ? 'confirmed' : 'accepted', a: undefined, b: undefined });
     }
 
     let key = normalizeField(field);
@@ -10490,7 +10741,7 @@ async function openApplyDialog({ field, text, reason = '' }) {
         <label class="bt-apply-body-label">저장될 내용 <small class="bt-apply-hint"></small>
             <textarea class="bt-apply-text" rows="14"></textarea>
         </label>
-        <label class="bt-apply-verify"><input type="checkbox" class="bt-apply-verify-on"> 적용한 뒤 같은 메시지로 테스트해서 <b>좋아졌을 때만 남기기</b>
+        <label class="bt-apply-verify"><input type="checkbox" class="bt-apply-verify-on"> 적용한 뒤 <b>수정 전·후를 비교</b>하고 직접 확정하기
             <small class="bt-apply-verify-cost"></small></label>`;
     const sel = wrap.querySelector('.bt-apply-field');
     const ta = wrap.querySelector('.bt-apply-text');
@@ -10500,10 +10751,12 @@ async function openApplyDialog({ field, text, reason = '' }) {
     const preview = wrap.querySelector('.bt-apply-preview');
     const vOn = wrap.querySelector('.bt-apply-verify-on');
     vOn.checked = s.verifyAfterApply !== false;
-    const baseRuns = arr(cd0.runs).filter(r => r.eval && (r.epoch ?? -1) === (cd0.cardEpoch || 0) && (!r.cardHash || r.cardHash === cardHashNow(char)));
+    const baseRuns = arr(cd0.runs).filter(r => r.eval && !r.before && !r.lang && (r.epoch ?? -1) === (cd0.cardEpoch || 0) && (!r.cardHash || r.cardHash === cardHashNow(char)));
     const turns = baseRuns[0]?.script?.length || Math.max(1, Number(s.turns) || 5);
-    const nB = Math.max(1, Math.min(4, Number(s.verifyRuns) || 2));
-    wrap.querySelector('.bt-apply-verify-cost').textContent = `${baseRuns.length ? '지금 카드로 한 테스트를 기준(A)으로 쓰고, ' : '먼저 지금 카드로 기준 테스트(A)를 1번 하고, '}고친 카드로 ${turns}턴 테스트를 ${nB}번 해서 평가해요. 각각 새 채팅에서 하고, 끝나면 지금 채팅으로 돌아와요.`;
+    const nV = verifyCount();
+    const noScene = !!target?.id && baseRuns.length > 0 && baseRuns.every(r => (r.eval.crit?.[target.id] || 'na') === 'na');
+    const reuse = noScene ? 0 : Math.min(nV, baseRuns.filter(r => JSON.stringify(r.script) === JSON.stringify(baseRuns[0].script)).length);
+    wrap.querySelector('.bt-apply-verify-cost').textContent = `같은 메시지로 수정 전 ${nV}번, 수정 후 ${nV}번 테스트해요. ${noScene ? '지금까지 한 테스트에는 이 문제가 드러날 장면이 없어서 한 턴을 더 넣어요. ' : ''}${reuse ? `지금 카드로 이미 한 테스트 ${reuse}번은 다시 써서, ` : ''}새로 할 테스트는 ${turns + (noScene ? 1 : 0)}턴짜리 ${2 * nV - reuse}번이에요. 끝나면 지금 채팅으로 돌아오고, 답장을 나란히 본 뒤 확정하거나 되돌리면 돼요.`;
     wrap.querySelectorAll('input[name="bt_apply_mode"]').forEach(r => { r.checked = r.value === mode; });
 
     let fillSeq = 0;
@@ -10565,12 +10818,7 @@ async function openApplyDialog({ field, text, reason = '' }) {
     const finalText = ta.value;
 
     try {
-        // a fair "before" test has to run on the card BEFORE it is written
-        if (verify && !baseRuns.length) {
-            toastr.info('먼저 지금 카드로 기준 테스트(A)를 해요');
-            const a = await runVerifyTest('기준 A', null);
-            if (!a?.eval) { toastr.warning('기준 테스트가 끝나지 않아서 적용하지 않았어요'); return; }
-        }
+        const vInfo = { state: verify ? 'pending' : 'unverified', ...(target?.id ? { target: { id: target.id, text: target.text } } : {}) };
         let itemId;
         const cdB = await loadCharData(char);
         const epochBefore = cdB.cardEpoch || 0;
@@ -10580,141 +10828,23 @@ async function openApplyDialog({ field, text, reason = '' }) {
             const keys = wrap.querySelector('.bt-apply-keys').value.split(/[,，、]/).map(x => x.trim()).filter(Boolean);
             if (!keys.length) { toastr.warning('키워드를 하나 이상 적어주세요'); return; }
             const uid = await addLoreEntry(worldName, { comment: wrap.querySelector('.bt-apply-comment').value.trim(), keys, content: finalText });
-            itemId = await logApply(char, { kind: 'lore', label: `로어북: ${wrap.querySelector('.bt-apply-comment').value.trim() || '새 항목'}`, world: worldName, uid, keys, after: finalText, epochBefore, beforeHash, verify: { state: verify ? 'pending' : 'unverified' } });
+            itemId = await logApply(char, { kind: 'lore', label: `로어북: ${wrap.querySelector('.bt-apply-comment').value.trim() || '새 항목'}`, world: worldName, uid, keys, after: finalText, epochBefore, beforeHash, verify: vInfo });
             toastr.success('로어북에 새 항목을 추가했어요');
         } else {
             const before = readField(key);
             if (before === null) throw new Error('캐릭터 편집 칸을 찾지 못했어요');
             writeField(key, finalText);
-            itemId = await logApply(char, { kind: 'field', field: key, label: APPLY_FIELDS[key].label, before, after: finalText, mode, epochBefore, beforeHash, verify: { state: verify ? 'pending' : 'unverified' } });
+            itemId = await logApply(char, { kind: 'field', field: key, label: APPLY_FIELDS[key].label, before, after: finalText, mode, epochBefore, beforeHash, verify: vInfo });
             const saved = await flushCardSaves();
             toastr[saved ? 'success' : 'warning'](`${APPLY_FIELDS[key].label}에 적용했어요${saved ? ' (저장됨 · 원본 백업됨)' : ''}`);
-            if (!saved && verify) { await setVerifyState(char, itemId, { state: 'unverified' }); toastr.warning('저장이 확인되지 않아서 검증은 건너뛰었어요'); return; }
+            if (!saved && verify) { await setVerifyState(char, itemId, { state: 'unverified' }); toastr.warning('저장이 확인되지 않아서 비교는 건너뛰었어요'); return; }
         }
         if (verify) await verifyApply(itemId);
-        else setStatus('✅ 카드에 적용했어요 — 적용 기록에서 검증할 수 있어요');
+        else setStatus('✅ 카드에 적용했어요 — 적용 기록에서 수정 전·후를 비교할 수 있어요');
     } catch (e) {
         console.error(LOG, e);
         btError(`적용 실패: ${e.message}`);
     }
-}
-
-/** One test run for verification (new chat, always evaluated). Returns the run or null. */
-async function runVerifyTest(role, script) {
-    return runTest(script ? script.length : null, { script, role, forceEval: true, forceNewChat: true, verify: true });
-}
-
-/**
- * Tests the card after a change with the same messages as the "before" run(s) and keeps the change
- * only when it clearly helped (strict) / did not clearly hurt (lenient). Otherwise it is undone.
- */
-async function verifyApply(itemId) {
-    const char = getCurrentCharacter();
-    if (!char) return;
-    if (verifying || running) { toastr.warning('이미 테스트·검증이 진행 중이에요'); return; }
-    const c = ctx();
-    const s = getSettings();
-    let cd = await loadCharData(char);
-    let item = arr(cd.applyLog).find(x => x.id === itemId);
-    if (!item || item.undone) return;
-    const origChat = c.getCurrentChatId?.() || '';
-    const nB = Math.max(1, Math.min(4, Number(s.verifyRuns) || 2));
-    verifying = { itemId, step: '준비' };
-    await setVerifyState(char, itemId, { state: 'pending' });
-    try {
-        let aRuns = baselineRunsFor(cd, item);
-        if (!aRuns.length) {
-            // verifying later from the log: run the "before" test on the old text, then put the change back
-            if (item.kind !== 'field') throw new Error('적용 전에 한 테스트가 없어서 이 로어북 수정은 검증할 수 없어요');
-            if (!editorBelongsTo(char)) throw new Error(editorProblem());
-            verifying.step = '기준 A';
-            renderActiveStrip();
-            writeField(item.field, item.before ?? '');
-            if (!await flushCardSaves()) { writeField(item.field, item.after ?? ''); await flushCardSaves(); throw new Error('카드 저장이 확인되지 않았어요'); }
-            let a;
-            try { a = await runVerifyTest('기준 A', null); } finally { writeField(item.field, item.after ?? ''); await flushCardSaves(); }
-            if (!a?.eval) throw new Error('기준 테스트가 끝나지 않았어요');
-            aRuns = [a];
-        }
-        const script = aRuns[0].script;
-        aRuns = aRuns.filter(r => JSON.stringify(r.script) === JSON.stringify(script));
-        const bRuns = [];
-        for (let i = 0; i < nB; i++) {
-            verifying.step = `B ${i + 1}/${nB}`;
-            renderActiveStrip();
-            const b = await runVerifyTest(`검증 B${i + 1}/${nB}`, script);
-            if (!b?.eval) throw new Error('검증 테스트가 중간에 멈췄어요');
-            bRuns.push(b);
-        }
-        // a run graded more leniently (e.g. its pass re-check failed) would look like an improvement
-        if (bRuns.some(b => (b.eval.method || '') !== (aRuns[0].eval.method || ''))) throw new Error('수정 전과 후의 채점 방식이 달라서(통과 재확인이 실패했을 수 있어요) 판정하지 않았어요');
-        const avg = (rs, f) => rs.reduce((t, r) => t + (Number(f(r)) || 0), 0) / rs.length;
-        const hasFun = (rs) => rs.every(r => Number.isFinite(Number(r.eval?.fun)));
-        const scoreA = avg(aRuns, r => r.eval.overall); const scoreB = avg(bRuns, r => r.eval.overall);
-        const funA = hasFun(aRuns) ? avg(aRuns, r => r.eval.fun) : null; const funB = hasFun(bRuns) ? avg(bRuns, r => r.eval.fun) : null;
-        const delta = Math.round((scoreB - scoreA) * 10) / 10;
-        const funDelta = funA !== null && funB !== null ? Math.round((funB - funA) * 10) / 10 : null;
-        const cdNow = await loadCharData(char);
-        const cdiff = critRunDiff(aRuns[0].eval, bRuns.map(r => r.eval), cdNow);
-        const keyBroke = !!cdiff?.down.some(x => x.weight >= 3); // a ★★★ rule that passed before now fails
-        // a single A run is noisy: ask for a bigger gap, and for every B run to agree on the direction
-        const margin = aRuns.length >= 2 ? 4 : 6;
-        const bScores = bRuns.map(r => Number(r.eval.overall) || 0);
-        const allBelow = bScores.every(x => x < scoreA); const allAbove = bScores.every(x => x > scoreA);
-        const verdict = (delta <= -margin && allBelow) || keyBroke || (funDelta !== null && funDelta <= -8) ? 'worse'
-            : ((delta >= margin && allAbove) || (cdiff && cdiff.up.length && !cdiff.down.length)) && (funDelta === null || funDelta > -4) ? 'better' : 'same';
-        const keep = verdict === 'better' || (verdict === 'same' && s.verifyRule === 'lenient');
-        const record = { a: Math.round(scoreA), b: bRuns.map(r => Math.round(Number(r.eval.overall) || 0)), funA: funA === null ? null : Math.round(funA), funB: funB === null ? null : Math.round(funB), delta, funDelta, verdict, aRunId: aRuns[0].id, bRunIds: bRuns.map(r => r.id), critUp: cdiff?.up.map(x => x.text) || [], critDown: cdiff?.down.map(x => x.text) || [], keyBroke };
-        if (!keep) { await undoApply(itemId, { quiet: true }); await flushCardSaves(); }
-        cd = await loadCharData(char);
-        cd.abLast = { a: aRuns[0].id, b: bRuns[bRuns.length - 1].id };
-        if (keep) cd.abBaselineId = bRuns[bRuns.length - 1].id; // the kept card becomes the new baseline
-        await saveCharData(char, cd);
-        item = await setVerifyState(char, itemId, { state: keep ? 'kept' : verdict === 'worse' ? 'worse' : 'reverted', ...record });
-        verifying = null;
-        renderActiveStrip();
-        if (origChat && c.openCharacterChat) { try { await c.openCharacterChat(origChat); } catch (e) { console.warn(LOG, 'reopen chat failed', e); } }
-        renderAbCompare(cd);
-        try { notifyFinish('ok', '수정 검증 끝'); } catch { /* optional */ }
-        await showVerifyResult(char, item);
-    } catch (e) {
-        console.error(LOG, e);
-        verifying = null;
-        await setVerifyState(char, itemId, { state: 'aborted', error: e.message });
-        toastr.warning(`검증을 끝내지 못했어요: ${e.message} — 수정은 적용된 채로 남아 있어요. 적용 기록에서 다시 검증하거나 되돌릴 수 있어요.`, '봇 테스터', { timeOut: 9000 });
-        if (origChat && c.openCharacterChat) { try { await c.openCharacterChat(origChat); } catch { /* ignore */ } }
-    } finally {
-        verifying = null;
-        renderActiveStrip();
-        updateRunState();
-    }
-}
-
-function verifySummaryText(v) {
-    if (!v || v.a === undefined) return '';
-    const f = v.funDelta === null || v.funDelta === undefined ? '' : ` · 재미 ${v.funDelta >= 0 ? '+' : ''}${v.funDelta}`;
-    return `A ${v.a}% → B ${v.b.join('·')}% (${v.delta >= 0 ? '+' : ''}${v.delta}점${f})`;
-}
-
-async function showVerifyResult(char, item) {
-    const v = item?.verify;
-    if (!v) return;
-    const c = ctx();
-    const sum = verifySummaryText(v);
-    const critLines = `${arr(v.critUp).length ? `<p class="bt-verify-crit up">통과로 바뀐 기준: ${arr(v.critUp).map(escapeHtml).join(', ')}</p>` : ''}${arr(v.critDown).length ? `<p class="bt-verify-crit down">나빠진 기준: ${arr(v.critDown).map(escapeHtml).join(', ')}</p>` : ''}`;
-    if (v.state === 'kept') {
-        toastr.success(`효과가 있어서 남겼어요. ${sum}${arr(v.critUp).length ? ` · 통과로 바뀐 기준: ${v.critUp.join(', ')}` : ''}`, '봇 테스터', { timeOut: 10000 });
-        setStatus(`✅ 검증 완료: 유지 · ${sum}`);
-        return;
-    }
-    const why = v.verdict === 'worse'
-        ? (v.keyBroke ? '꼭 지켜야 하는 기준(★★★)이 깨졌어요.' : v.funDelta !== null && v.funDelta <= -5 ? '재미 점수가 떨어졌어요.' : '점수가 떨어졌어요.')
-        : '통과로 바뀐 기준이 없고, 점수 차이도 평가 오차(±2~3점) 안이에요.';
-    setStatus(`↩️ 검증 완료: 되돌림 · ${sum}`);
-    if (!c.callGenericPopup) { toastr.info(`되돌렸어요. ${why} ${sum}`); return; }
-    const r = await c.callGenericPopup(`<h3>수정을 되돌렸어요</h3><p>${escapeHtml(why)}</p><p><b>${escapeHtml(sum)}</b></p>${critLines}<p class="bt-note">결과 탭에서 A·B 답장을 나란히 볼 수 있어요. 답장을 직접 보고 B가 낫다면 다시 적용해도 돼요.</p>`,
-        c.POPUP_TYPE.CONFIRM, '', { okButton: '그래도 다시 적용', cancelButton: '닫기' });
-    if (r === c.POPUP_RESULT.AFFIRMATIVE || r === true || r === 1) await reapplyItem(char, item.id);
 }
 
 /** Puts an undone change back after the creator looked at the replies themselves. */
@@ -10756,14 +10886,16 @@ async function renderActiveStrip() {
     const char = getCurrentCharacter();
     const s = getSettings();
     const chips = [];
-    if (verifying) chips.push(['flask', `수정 검증 중 (${verifying.step})`, 'busy', 'log']);
+    if (verifying) chips.push(['flask', `수정 전·후 비교 중 (${verifying.step})`, 'busy', 'log']);
     if (char) {
         const meta = legacyMeta();
         if (meta?.on) chips.push(['clock-rotate-left', '이 채팅: 예전 캐해 들어감', 'warn', 'rescue']);
         if (chatNoteBlockRe().test(currentChatNote() || '')) chips.push(['note-sticky', '작가 노트: 봇 테스터 블록', 'warn', 'rescue']);
         const cd = await loadCharData(char);
-        const un = arr(cd.applyLog).filter(x => !x.undone && x.verify && ['unverified', 'aborted'].includes(x.verify.state));
-        if (un.length && !verifying) chips.push(['pen-to-square', `검증 안 한 수정 ${un.length}개`, 'warn', 'log']);
+        const un = arr(cd.applyLog).filter(x => !x.undone && x.verify && ['unverified', 'aborted'].includes(verifyStateOf(x)));
+        const wait = arr(cd.applyLog).filter(x => !x.undone && verifyStateOf(x) === 'review');
+        if (wait.length && !verifying) chips.push(['scale-balanced', `확정 기다리는 수정 ${wait.length}개`, 'warn', `fix:${wait[0].id}`]);
+        if (un.length && !verifying) chips.push(['pen-to-square', `비교 안 한 수정 ${un.length}개`, 'warn', 'log']);
     }
     if (s.testRestore && !running) chips.push(['sliders', '테스트 전용 프롬이 켜진 채 남음', 'bad', 'rescue']);
     if (s.legacyAuto) chips.push(['wand-magic-sparkles', '자동 예전 캐해 켜짐', '', 'legacy']);
@@ -10771,19 +10903,22 @@ async function renderActiveStrip() {
     el.innerHTML = chips.map(([icon, text, cls, go]) => `<button type="button" class="bt-active-chip ${cls}" data-go="${go}" title="눌러서 보기">${ico(icon)}<span>${escapeHtml(text)}</span></button>`).join('');
     el.querySelectorAll('.bt-active-chip').forEach(b => b.addEventListener('click', () => {
         const go = b.dataset.go;
+        if (go.startsWith('fix:')) { openFixReview(Number(go.slice(4))); return; }
         if (go === 'legacy') { switchTab('source'); scrollPanelTo($id('legacy_card') || document.querySelector('#bt_panel [id*="legacy"]')); return; }
         switchTab('doctor');
         scrollPanelTo(go === 'log' ? $id('apply_log') : $id('rescue_card'));
     }));
 }
 
+/** True when the change was taken out. quiet (되돌리기 여러 개): no messages, throws instead of asking. */
 async function undoApply(id, { quiet = false } = {}) {
     const say = quiet ? { success() {}, info() {}, error() {}, warning() {} } : toastr;
+    if (verifying) { say.warning('비교 테스트가 끝난 뒤에 눌러 주세요'); return false; }
     const char = getCurrentCharacter();
-    if (!char) return;
+    if (!char) return false;
     const cd = await loadCharData(char);
     const item = arr(cd.applyLog).find(x => x.id === id);
-    if (!item) return;
+    if (!item) return false;
     const c = ctx();
     try {
         if (item.kind === 'lore-edit') {
@@ -10803,23 +10938,29 @@ async function undoApply(id, { quiet = false } = {}) {
             say[ok ? 'success' : 'info'](ok ? '추가했던 로어북 항목을 지웠어요' : '그 로어북 항목은 이미 없어요');
         } else {
             const cur = readField(item.field);
-            if (!quiet && cur !== null && cur !== item.after && c.callGenericPopup) {
+            const edited = cur !== null && !sameText(cur, item.after) && !sameText(cur, item.before);
+            if (edited && quiet) throw new Error('적용한 뒤에 또 바뀐 칸이에요');
+            if (edited && c.callGenericPopup) {
                 const r = await c.callGenericPopup('적용한 뒤에 이 칸이 또 바뀌었어요. 그래도 적용 전 내용으로 되돌릴까요?', c.POPUP_TYPE.CONFIRM);
-                if (r !== c.POPUP_RESULT.AFFIRMATIVE && r !== true && r !== 1) return;
+                if (r !== c.POPUP_RESULT.AFFIRMATIVE && r !== true && r !== 1) return false;
             }
             writeField(item.field, item.before ?? '');
-            await flushCardSaves();
+            if (!await flushCardSaves() && quiet) throw new Error('카드 저장이 확인되지 않았어요');
             say.success(`${item.label}을(를) 적용 전으로 되돌렸어요`);
         }
         item.undone = Date.now();
+        if (['review', 'pending', 'aborted', 'confirmed'].includes(item.verify?.state)) item.verify.state = 'undone';
         cd.cardEpoch = (cd.cardEpoch || 0) + 1;
         await saveCharData(char, cd);
         renderApplyLog(cd);
         renderActiveStrip();
+        renderFixReview(cd);
         if (!quiet) renderRescue();
+        return true;
     } catch (e) {
         if (quiet) throw e;
         btError(`되돌리기 실패: ${e.message}`);
+        return false;
     }
 }
 
@@ -10833,43 +10974,454 @@ function renderApplyLog(data) {
     if (!el) return;
     const log = data?.applyLog || [];
     if (!log.length) { el.innerHTML = '<p class="bt-note">아직 적용한 내용이 없어요. 결과 화면의 <i class="fa-solid fa-file-import"></i> 버튼으로 제안을 카드에 바로 넣을 수 있어요.</p>'; return; }
-    const tagCls = { kept: 'ok', 'kept-manual': 'ok', reverted: 'warn', worse: 'bad', pending: 'busy', aborted: 'warn', unverified: 'warn', accepted: '' };
+    const tagCls = { review: 'warn', confirmed: 'ok', undone: '', kept: 'ok', 'kept-manual': 'ok', reverted: 'warn', worse: 'bad', pending: 'busy', aborted: 'warn', unverified: 'warn', accepted: '' };
     el.innerHTML = log.map(item => {
         const v = item.verify;
-        const tag = v ? `<span class="bt-tag bt-verify-tag ${tagCls[v.state] || ''}">${escapeHtml(VERIFY_LABEL[v.state] || v.state)}</span>` : '';
+        const st = verifyStateOf(item);
+        const tag = v ? `<span class="bt-tag bt-verify-tag ${tagCls[st] || ''}">${escapeHtml(VERIFY_LABEL[st] || st)}</span>` : '';
         const sum = verifySummaryText(v);
-        const canVerify = !item.undone && v && ['unverified', 'aborted'].includes(v.state) && (item.kind === 'field' || baselineRunsFor(data, item).length);
-        const canReapply = item.undone && v && ['reverted', 'worse'].includes(v.state) && ['field', 'lore'].includes(item.kind);
+        const canVerify = !item.undone && v && !verifying && ['unverified', 'aborted'].includes(st) && ['field', 'lore'].includes(item.kind);
+        const oldText = canVerify && st === 'aborted' && item.kind === 'field' && sameText(readField(item.field), item.before) && !sameText(item.before, item.after);
+        const canReapply = item.undone && v && ['reverted', 'worse', 'undone'].includes(st) && ['field', 'lore'].includes(item.kind);
         return `
         <div class="bt-log-item ${item.undone ? 'undone' : ''}">
             <div class="bt-log-main">
                 <b>${escapeHtml(item.label || '')} ${tag}</b>
                 <small>${escapeHtml(new Date(item.time).toLocaleString())}${item.undone ? ' · 되돌림' : ''}${item.mode === 'merge' ? ' · 제자리에 고쳐 넣음' : ''}${sum ? ` · ${escapeHtml(sum)}` : ''}</small>
+                ${oldText ? '<small class="bt-log-warn">비교가 중간에 끊겨서 지금 카드에는 수정 전 내용이 들어 있어요. 이어서 비교하거나 확정하면 수정 후 내용으로 돌아와요.</small>' : ''}
             </div>
             <div class="bt-log-btns">
-            ${canVerify ? `<button type="button" class="bt-btn bt-btn-sm bt-verify" data-id="${item.id}">${ico('flask')}<span>검증</span></button>` : ''}
+            ${canVerify ? `<button type="button" class="bt-btn bt-btn-sm bt-verify" data-id="${item.id}">${ico('flask')}<span>${st === 'aborted' && (arr(v.a).length || arr(v.b).length) ? '이어서 비교' : '수정 전·후 비교'}</span></button>
+            <button type="button" class="bt-btn bt-btn-sm bt-fixkeep" data-id="${item.id}">${ico('check')}<span>그대로 확정</span></button>` : ''}
+            ${v?.result ? `<button type="button" class="bt-btn bt-btn-sm ${st === 'review' ? 'bt-btn-primary' : ''} bt-fixview" data-id="${item.id}">${ico('scale-balanced')}<span>${st === 'review' ? '보고 확정하기' : '비교 보기'}</span></button>` : ''}
             ${canReapply ? `<button type="button" class="bt-btn bt-btn-sm bt-reapply" data-id="${item.id}">${ico('rotate-right')}<span>다시 적용</span></button>` : ''}
             ${item.undone ? '' : `<button type="button" class="bt-btn bt-btn-sm bt-undo" data-id="${item.id}">${ico('rotate-left')}<span>되돌리기</span></button>`}
             </div>
         </div>`;
     }).join('');
     el.querySelectorAll('.bt-undo').forEach(b => b.addEventListener('click', () => undoApply(Number(b.dataset.id))));
+    el.querySelectorAll('.bt-fixkeep').forEach(b => b.addEventListener('click', () => decideFix(Number(b.dataset.id), true)));
+    el.querySelectorAll('.bt-fixview').forEach(b => b.addEventListener('click', () => openFixReview(Number(b.dataset.id))));
     el.querySelectorAll('.bt-verify').forEach(b => b.addEventListener('click', () => verifyApply(Number(b.dataset.id))));
     el.querySelectorAll('.bt-reapply').forEach(b => b.addEventListener('click', () => reapplyItem(getCurrentCharacter(), Number(b.dataset.id))));
 }
 
 // ---------------------------------------------------------------------------
-// A/B comparison
+// 수정 검증 (v4.20.0): the same messages on the card before / after a change, side by side.
+// Bot Tester only recommends. The creator presses 확정 / 되돌리기 / 한 번 더 테스트.
+// ---------------------------------------------------------------------------
+
+/** Most tests per side. */
+const VERIFY_MAX = 4;
+
+const verifyCount = () => Math.max(2, Math.min(VERIFY_MAX, Number(getSettings().verifyRuns) || 2));
+
+/** A verification that a reload cut off still says "pending": treat it as stopped. */
+function verifyStateOf(item) {
+    const st = item?.verify?.state || '';
+    return st === 'pending' && verifying?.itemId !== item.id ? 'aborted' : st;
+}
+
+const sameText = (a, b) => String(a ?? '').replace(/\r\n?/g, '\n') === String(b ?? '').replace(/\r\n?/g, '\n');
+
+/** Which text is in the card right now: 'before' | 'after' | 'other' (edited by hand) | '' (cannot tell). */
+async function cardSideNow(item) {
+    if (item.kind === 'field') {
+        const cur = readField(item.field);
+        if (cur === null) return '';
+        return sameText(cur, item.after) ? 'after' : sameText(cur, item.before) ? 'before' : 'other';
+    }
+    const e = (await loadWorld(item.world))?.entries?.[item.uid];
+    if (!e) return 'other';
+    return e.disable ? 'before' : sameText(e.content, item.after) ? 'after' : 'other';
+}
+
+/** Puts the card in its before / after state. Never writes over something the creator typed meanwhile. */
+async function setCardSide(item, side) {
+    const now = await cardSideNow(item);
+    if (now === side) return;
+    if (now === '') throw new Error(editorProblem());
+    if (now === 'other') throw new Error('적용한 뒤에 이 내용이 또 바뀌었어요. 직접 고친 글을 지우지 않으려고 멈췄어요');
+    if (item.kind === 'field') {
+        writeField(item.field, (side === 'before' ? item.before : item.after) ?? '');
+        if (!await flushCardSaves()) throw new Error('카드 저장이 확인되지 않았어요');
+        return;
+    }
+    const data = await loadWorld(item.world); // a new lorebook entry: "before" = switched off
+    data.entries[item.uid].disable = side === 'before';
+    await saveWorld(item.world, data);
+    try { ctx().reloadWorldInfoEditor?.(item.world, true); } catch { /* optional */ }
+}
+
+/** What is kept of one evaluated run. */
+function verifySide(run) {
+    const e = run.eval;
+    return { id: run.id, script: run.script, replies: run.replies, overall: e.overall, fun: e.fun ?? null, crit: e.crit || null, ev: e.ev || {}, sheet: e.sheet || '', method: e.method || '' };
+}
+
+/** One test run for verification (new chat, always evaluated, graded twice). Returns the run or null. */
+async function runVerifyTest(label, script, before) {
+    return runTest(script ? script.length : null, { script, label, before, forceEval: true, forceNewChat: true, verify: true, noBaseline: true });
+}
+
+/** Tests a change: `more` = one more test per side, otherwise up to the number set in the settings. */
+async function verifyApply(itemId, { more = false } = {}) {
+    const char = getCurrentCharacter();
+    if (!char) return;
+    if (verifying || running) { toastr.warning('이미 테스트·검증이 진행 중이에요'); return; }
+    const c = ctx();
+    let cd = await loadCharData(char);
+    const item = arr(cd.applyLog).find(x => x.id === itemId);
+    if (!item || item.undone) return;
+    const origChat = c.getCurrentChatId?.() || '';
+    const v = item.verify || {};
+    const hadResult = !!v.result;
+    verifying = { itemId, step: '준비' };
+    stopRequested = false;
+    const step = (t) => { verifying.step = t; renderActiveStrip(); };
+    const still = () => { if (getCurrentCharacter()?.avatar !== char.avatar) throw new Error('그사이 다른 캐릭터로 바뀌었어요'); };
+    let a = []; let b = [];
+    try {
+        await setVerifyState(char, itemId, { state: 'pending', error: '' });
+        const start = await cardSideNow(item);
+        if (start === '') throw new Error(editorProblem());
+        if (start === 'other') throw new Error('적용한 뒤에 이 내용이 또 바뀌어서, 이 수정만 따로 비교할 수 없어요');
+        if (start === 'before') await setCardSide(item, 'after'); // an earlier comparison was cut off halfway
+
+        const classic = getSettings().evalMode === 'classic';
+        const sheet = classic ? '' : critHash(critItems(cd));
+        const target = critItems(cd).find(x => x.id === v.target?.id && x.text === v.target?.text) || null;
+        // earlier tests of this same change count as long as the grading is the same
+        const usable = (x) => classic ? !x.crit : (!sheet || x.sheet === sheet);
+        const now = `${cardHashNow(char)}:${cd.cardEpoch || 0}`; // the rest of the card must be the same too
+        const onlyThis = (cd.cardEpoch || 0) === (item.epochBefore ?? -2) + 1
+            && (item.kind !== 'field' || !item.beforeHash || fieldsHash({ ...cardFieldsNow(char), [item.field]: item.before }) === item.beforeHash);
+        const kept = v.cardHash === now ? { a: arr(v.a).filter(usable), b: arr(v.b).filter(usable) } : { a: [], b: [] };
+        a = kept.a.length ? kept.a : onlyThis ? baselineRunsFor(cd, item).map(verifySide) : [];
+        // no test of the old card: start from the messages that showed the problem, if there are any
+        let script = a[0]?.script || (target && arr(cd.runs).find(r => !r.lang && ['fail', 'partial'].includes(r.eval?.crit?.[target.id]))?.script) || null;
+        const same = (x) => JSON.stringify(x.script) === JSON.stringify(script);
+        a = a.filter(same); b = kept.b.filter(same);
+        const n = Math.min(VERIFY_MAX, more ? Math.max(a.length, b.length) + 1 : verifyCount());
+        if (!kept.a.length) a = a.slice(0, n);
+        let sceneAdded = !!v.sceneAdded;
+        const save = () => setVerifyState(char, itemId, { a, b, sceneAdded, cardHash: now });
+
+        const test = async (side) => {
+            const list = side === 'before' ? a : b;
+            const label = `${side === 'before' ? '수정 전' : '수정 후'} ${list.length + 1}/${n}`;
+            step(label);
+            const run = await runVerifyTest(label, script, side === 'before');
+            if (!run?.eval) throw new Error(stopRequested ? '중단했어요' : '테스트가 중간에 멈췄어요');
+            still();
+            if (!script) script = run.script;
+            list.push(verifySide(run));
+            await save();
+        };
+        const missing = () => !!target && !sceneAdded && a.length > 0 && a.every(x => !x.crit?.[target.id] || x.crit[target.id] === 'na');
+        const addScene = async () => {
+            // the messages never lead to the situation the fix is about: add one turn that does
+            step('확인할 장면 쓰기');
+            cd = await loadCharData(char);
+            const [turn] = await withTimer('📝 고치려던 문제가 드러날 장면 쓰는 중…', generateTestBatch(1, cd, { criteria: [target], after: script }));
+            still();
+            script = [...script, turn];
+            sceneAdded = true; a = []; b = [];
+        };
+        if (missing()) await addScene();
+        if (a.length < n) {
+            await setCardSide(item, 'before');
+            try {
+                await test('before');
+                if (missing()) await addScene();
+                while (a.length < n) await test('before');
+            } finally { still(); await setCardSide(item, 'after'); }
+        } else await setCardSide(item, 'after');
+        while (b.length < n) await test('after');
+
+        if (new Set([...a, ...b].map(x => x.method)).size > 1) {
+            // e.g. the pass re-check failed in one run: those scores are more lenient and cannot be compared
+            const best = [...a, ...b].map(x => x.method).sort((x, y) => y.length - x.length)[0];
+            a = a.filter(x => x.method === best); b = b.filter(x => x.method === best);
+            await save();
+        }
+        cd = await loadCharData(char);
+        const result = judgeFix({ target: target?.id || '', goal: v.goal || '', items: classic ? [] : critItems(cd), a, b });
+        const t = pickCompareTurn(a, b, [target?.id, ...result.down.map(x => x.id), ...result.up.map(x => x.id)].filter(Boolean));
+        const pick = t ? { msg: t.a.script[t.i], a: t.a.replies[t.i], b: t.b.replies[t.i], turn: t.i + 1 } : null;
+        cd.abLast = null; // the card below replaces an older manual comparison
+        await saveCharData(char, cd);
+        await setVerifyState(char, itemId, { state: 'review', a, b, result, pick, sceneAdded, cardHash: now });
+        setStatus(`✅ 비교 끝 — ${FIX_REC_LABEL[result.rec]}`);
+        verifying = null;
+        await reopenChat(origChat);
+        try { notifyFinish('ok', '수정 검증 끝'); } catch { /* optional */ }
+        toastr.info(`수정 전·후 비교가 끝났어요. 결과 탭에서 보고 확정해 주세요. (${FIX_REC_LABEL[result.rec]})`, '봇 테스터', { timeOut: 9000 });
+        openFixReview(itemId);
+    } catch (e) {
+        console.error(LOG, e);
+        verifying = null;
+        await setVerifyState(char, itemId, { state: hadResult ? 'review' : 'aborted', error: e.message });
+        toastr.warning(`비교를 끝내지 못했어요: ${e.message}. 끝난 테스트는 남아 있어요. 적용 기록에서 이어서 하거나 되돌릴 수 있어요.`, '봇 테스터', { timeOut: 9000 });
+        if (getCurrentCharacter()?.avatar === char.avatar) await reopenChat(origChat);
+    } finally {
+        verifying = null;
+        renderActiveStrip();
+        updateRunState();
+        const ch = getCurrentCharacter();
+        if (ch) { const d = await loadCharData(ch); renderApplyLog(d); renderFixReview(d); }
+    }
+}
+
+async function reopenChat(id) {
+    const c = ctx();
+    if (!id || !c.openCharacterChat || c.getCurrentChatId?.() === id) return;
+    try { await c.openCharacterChat(id); } catch (e) { console.warn(LOG, 'reopen chat failed', e); }
+}
+
+/** The creator's own decision. keep = 수정 후로 확정, otherwise 수정 전으로 되돌리기. */
+async function decideFix(itemId, keep) {
+    const char = getCurrentCharacter();
+    if (!char) return;
+    if (verifying || running) { toastr.warning('테스트가 끝난 뒤에 눌러 주세요'); return; }
+    let cd = await loadCharData(char);
+    const item = arr(cd.applyLog).find(x => x.id === itemId);
+    if (!item || item.undone) return;
+    try {
+        if (keep) {
+            // "before" is only in the card when a verification was cut off halfway; hand edits stay
+            if (await cardSideNow(item) === 'before') await setCardSide(item, 'after');
+        } else if (!await undoApply(itemId)) return;
+        cd = await loadCharData(char);
+        const it = arr(cd.applyLog).find(x => x.id === itemId);
+        const last = arr(it.verify?.b).at(-1)?.id;
+        if (keep && arr(cd.runs).some(r => r.id === last)) { cd.abBaselineId = last; await saveCharData(char, cd); }
+        // the picked replies stay for the log; the full test replies are no longer needed
+        await setVerifyState(char, itemId, { state: !keep ? 'undone' : it.verify?.result ? 'confirmed' : 'accepted', a: undefined, b: undefined });
+        if (keep) toastr.success('수정 후 내용으로 확정했어요');
+        fixReviewId = null;
+        cd = await loadCharData(char);
+        renderFixReview(cd);
+        renderAbPanel(cd);
+    } catch (e) {
+        console.error(LOG, e);
+        btError(`${keep ? '확정' : '되돌리기'} 실패: ${e.message}`);
+    }
+}
+
+let fixReviewId = null; // the change whose comparison is open in the result tab
+
+function openFixReview(itemId) {
+    fixReviewId = itemId;
+    const ch = getCurrentCharacter();
+    if (!ch) return;
+    loadCharData(ch).then(cd => { renderFixReview(cd); switchTab('result'); setMinimized(false); scrollPanelTo($id('fix_review')); });
+}
+
+/** "2번 중 1번 지킴 · 부분 1번" */
+function sideCountText(x) {
+    return x?.n ? `${x.n}번 중 ${x.pass}번 지킴${x.partial ? ` · ${x.partial}번은 반만` : ''}` : '확인 못 함';
+}
+
+function verifySummaryText(v) {
+    if (v?.result) {
+        const { target: t, score: s } = v.result;
+        return t ? `수정 전 ${sideCountText(t.a)} → 수정 후 ${sideCountText(t.b)}` : s ? `수정 전 ${s.a}% → 수정 후 ${s.b}%` : '';
+    }
+    if (!v || typeof v.a !== 'number') return '';
+    // records made before v4.20.0
+    const f = v.funDelta === null || v.funDelta === undefined ? '' : ` · 재미 ${v.funDelta >= 0 ? '+' : ''}${v.funDelta}`;
+    return `수정 전 ${v.a}% → 수정 후 ${arr(v.b).join('·')}% (${v.delta >= 0 ? '+' : ''}${v.delta}점${f})`;
+}
+
+function fixReviewHtml(item) {
+    const v = item.verify; const r = v.result;
+    const open = !item.undone && verifyStateOf(item) === 'review';
+    const n = Math.max(arr(v.a).length, arr(v.b).length);
+    const { del, add } = changedSentences(item.kind === 'field' ? item.before : '', item.after);
+    const lines = (list) => list.length ? list.slice(0, 6).map(x => `<p>${escapeHtml(truncate(x, 400))}</p>`).join('') + (list.length > 6 ? `<p class="bt-note">그 밖에 ${list.length - 6}문장</p>` : '') : '<p class="bt-note">없음</p>';
+    const row = (name, a, b) => `<tr><th scope="row">${name}</th><td>${escapeHtml(a)}</td><td>${escapeHtml(b)}</td></tr>`;
+    const pct = (x, k) => (x ? `${x[k]}%` : '—');
+    const crit = (list, cls, icon) => list.map(x => `<p class="${cls}">${ico(icon)} ${escapeHtml(x.text)}${x.weight >= 3 ? ' <small>★★★</small>' : ''}</p>`).join('');
+    const reply = (label, cls, text) => `<div><span class="bt-ab-badge ${cls}">${label}</span><div class="bt-ab-reply">${escapeHtml(text || '(답장 없음)')}</div></div>`;
+    const btn = (cls, icon, label, main) => `<button type="button" class="bt-btn ${main ? 'bt-btn-primary' : ''} ${cls}" data-id="${item.id}">${ico(icon)}<span>${label}</span></button>`;
+    const turns = arr(v.a).length && arr(v.b).length ? arr(v.a[0].script).map((msg, i) => `
+        <details class="bt-disclosure bt-ab-turn">
+          <summary><span>${i + 1}턴</span><small>${escapeHtml(truncate(msg, 60).replace(/\n/g, ' '))}</small>${ico('chevron-down')}</summary>
+          <blockquote class="bt-quote">${escapeHtml(msg)}</blockquote>
+          <div class="bt-ab-pair">
+            <div>${v.a.map((x, k) => reply(`수정 전 ${k + 1}`, '', x.replies[i])).join('')}</div>
+            <div>${v.b.map((x, k) => reply(`수정 후 ${k + 1}`, 'bt-ab-badge-b', x.replies[i])).join('')}</div>
+          </div>
+        </details>`).join('') : '';
+    return `
+      <section class="bt-card bt-card-accent bt-fix-review">
+        ${cardHead('', open ? '이 수정을 확정할까요?' : '수정 전·후 비교', escapeHtml(item.label || ''))}
+        <div class="bt-fix-rec ${r.rec}">${ico({ keep: 'circle-check', revert: 'rotate-left', more: 'flask', look: 'eye' }[r.rec])}<div><b>${open ? FIX_REC_LABEL[r.rec] : escapeHtml(VERIFY_LABEL[v.state] || '')}</b><p>${FIX_REC_TEXT[r.code]}</p></div></div>
+        ${v.target?.text ? `<h5>고치려던 것</h5><p class="bt-fix-goal">${escapeHtml(v.target.text)}</p>` : ''}
+        <h5>카드에서 바뀐 문장</h5>
+        <div class="bt-fix-changes"><div><span class="bt-ab-badge">수정 전</span>${lines(del)}</div><div><span class="bt-ab-badge bt-ab-badge-b">수정 후</span>${lines(add)}</div></div>
+        <table class="bt-fix-table"><thead><tr><td></td><th scope="col">수정 전</th><th scope="col">수정 후</th></tr></thead><tbody>
+          ${r.target ? row('고치려던 문제', sideCountText(r.target.a), sideCountText(r.target.b)) : ''}
+          ${row('전체 점수', pct(r.score, 'a'), pct(r.score, 'b'))}
+          ${r.fun ? row('재미', pct(r.fun, 'a'), pct(r.fun, 'b')) : ''}
+        </tbody></table>
+        <div class="bt-crit-changes">${r.down.length ? `<h5>수정 후 나빠진 기준</h5>${crit(r.down, 'down', 'arrow-down')}` : '<p class="bt-note">뚜렷하게 나빠진 다른 기준은 없어요.</p>'}${arr(r.shaky).length ? `<h5>흔들린 기준</h5>${crit(r.shaky, '', 'question')}` : ''}${r.up.length ? `<h5>같이 좋아진 기준</h5>${crit(r.up, 'up', 'arrow-up')}` : ''}</div>
+        ${v.pick ? `<h5>같은 말에 한 답장 <small>${v.pick.turn}턴</small></h5><blockquote class="bt-quote">${escapeHtml(v.pick.msg)}</blockquote>
+        <div class="bt-ab-pair">${reply('수정 전', '', v.pick.a)}${reply('수정 후', 'bt-ab-badge-b', v.pick.b)}</div>` : ''}
+        ${turns ? `<details class="bt-disclosure bt-fix-all"><summary><span>답장 전부 보기</span>${ico('chevron-down')}</summary>${turns}</details>` : ''}
+        ${v.sceneAdded ? '<p class="bt-note">원래 대화에는 이 문제가 드러날 장면이 없어서, 확인할 장면을 마지막에 한 턴 넣었어요.</p>' : ''}
+        ${open ? `<div class="bt-actions bt-fix-decide">
+          ${btn('bt-fix-keep', 'check', '수정 후로 확정', r.rec === 'keep')}
+          ${btn('bt-fix-undo', 'rotate-left', '수정 전으로 되돌리기', r.rec === 'revert')}
+          ${n < VERIFY_MAX ? btn('bt-fix-more', 'flask', '한 번 더 테스트', r.rec === 'more') : ''}
+        </div>
+        <p class="bt-note">지금 카드에는 수정 후 내용이 들어 있어요. 확정하기 전까지 언제든 되돌릴 수 있어요.${n < VERIFY_MAX ? ` 한 번 더 테스트하면 수정 전과 후를 ${n + 1}번씩 비교해요.` : ''}</p>`
+            : `<div class="bt-actions bt-actions-end">${btn('bt-fix-close', 'xmark', '닫기', false)}</div>`}
+      </section>`;
+}
+
+/** Shows the comparison asked for, else the newest one that waits for a decision. */
+function renderFixReview(data) {
+    const el = $id('fix_review');
+    if (!el) return;
+    const log = arr(data?.applyLog).filter(x => x.verify?.result);
+    const item = log.find(x => x.id === fixReviewId) || log.find(x => !x.undone && verifyStateOf(x) === 'review');
+    el.innerHTML = item ? fixReviewHtml(item) : '';
+    if (!item) return;
+    const busy = running || !!verifying;
+    const on = (cls, fn) => el.querySelectorAll(cls).forEach(b => { b.classList.toggle('disabled', busy); b.addEventListener('click', fn); });
+    on('.bt-fix-keep', () => decideFix(item.id, true));
+    on('.bt-fix-undo', () => decideFix(item.id, false));
+    on('.bt-fix-more', () => verifyApply(item.id, { more: true }));
+    on('.bt-fix-close', () => { fixReviewId = null; renderFixReview(data); });
+}
+// ---------------------------------------------------------------------------
+// 수정 검증 판정 (v4.20.0): did THIS fix solve the problem it was made for?
+// Pure functions, no AI. The creator decides; this only recommends.
+// ---------------------------------------------------------------------------
+
+/** How often one criterion was kept in a set of evaluated runs. n = runs where it could be checked. */
+function critSide(evals, id) {
+    const vs = arr(evals).map(e => e?.crit?.[id]).filter(v => ['pass', 'partial', 'fail'].includes(v));
+    const nums = vs.map(v => CRIT_VERDICT[v].v);
+    return {
+        n: vs.length, pass: vs.filter(v => v === 'pass').length, partial: vs.filter(v => v === 'partial').length,
+        mean: nums.length ? nums.reduce((t, x) => t + x, 0) / nums.length : null,
+        min: nums.length ? Math.min(...nums) : null, max: nums.length ? Math.max(...nums) : null,
+    };
+}
+
+/** 1 = clearly better after, -1 = clearly worse, 0 = the same or not clear. One lucky or unlucky run never decides. */
+function sideMove(a, b) {
+    if (a.n < 2 || b.n < 2) return 0;
+    const d = b.mean - a.mean;
+    const need = Math.min(a.n, b.n) >= 3 ? 0.5 : 0.75; // two runs each must differ more than three or four
+    return d >= need ? 1 : d <= -need ? -1 : 0;
+}
+
+/**
+ * a / b = evaluations of the runs before / after the change. target = id of the criterion the fix was made for.
+ * goal 'same' = the edit only had to keep the character as it was (diet, duplicates, restyle).
+ * rec: keep | revert | more (test once more) | look (compare the replies yourself)
+ */
+function judgeFix({ target = '', goal = '', items = [], a = [], b = [] }) {
+    const mean = (l) => l.reduce((t, x) => t + x, 0) / l.length;
+    const nums = (list, key) => list.map(e => (e?.[key] === null || e?.[key] === undefined ? NaN : Number(e[key])));
+    const pair = (key) => {
+        const x = nums(a, key); const y = nums(b, key);
+        if (!x.length || !y.length || ![...x, ...y].every(Number.isFinite)) return null;
+        const delta = Math.round((mean(y) - mean(x)) * 10) / 10;
+        return { a: Math.round(mean(x)), b: Math.round(mean(y)), delta, allUp: Math.min(...y) > Math.max(...x), allDown: Math.max(...y) < Math.min(...x) };
+    };
+    const score = pair('overall'); const fun = pair('fun');
+    const up = []; const down = []; const shaky = []; // shaky = a ★★★ criterion that may have got worse
+    for (const it of items) {
+        if (it.id === target) continue;
+        const x = critSide(a, it.id); const y = critSide(b, it.id);
+        const move = sideMove(x, y);
+        if (!move && it.weight >= 3 && x.n && y.n && y.mean <= x.mean - 0.5) shaky.push({ id: it.id, text: it.text, weight: it.weight });
+        if (move) (move > 0 ? up : down).push({ id: it.id, text: it.text, weight: it.weight || 1 });
+    }
+    const t = target ? { a: critSide(a, target), b: critSide(b, target) } : null;
+    const enough = Math.min(a.length, b.length) >= 2;
+    const last = Math.min(a.length, b.length) >= 4; // enough runs: stop suggesting more tests
+    const out = (rec, code) => (rec === 'keep' && shaky.length && !last ? out('more', 'shaky') : { rec, code, target: t, up, down, shaky, score, fun });
+
+    if (!enough) return out('more', 'few');
+    if (t && sideMove(t.a, t.b) < 0) return out('revert', 'target-worse');
+    if (down.some(x => x.weight >= 3)) return out('revert', 'key-broke');
+    if (down.length >= 2 && down.length > up.length) return out('revert', 'side-effects');
+    if (fun && fun.delta <= -8 && fun.allDown) return out('revert', 'fun-down');
+    if (score && score.delta <= -6 && score.allDown && (!t || sideMove(t.a, t.b) <= 0)) return out('revert', 'score-down');
+    if (goal === 'same') return out('keep', 'kept-same');
+    if (!t) {
+        if (up.length > down.length || (score && score.delta >= 6 && score.allUp)) return out('keep', 'better');
+        return out('look', 'no-target');
+    }
+    if (!t.a.n && !t.b.n) return out('look', 'untested');
+    if (sideMove(t.a, t.b) > 0) return out('keep', 'fixed');
+    if (t.a.n < 2 || t.b.n < 2) return out(last ? 'look' : 'more', 'thin');
+    if (t.a.mean === 1 && t.b.mean === 1) return out('look', 'already-fine');
+    if (t.b.mean <= t.a.mean && t.b.mean < 1) return out(t.b.max < 1 || last ? 'revert' : 'more', t.b.max < 1 || last ? 'not-fixed' : 'unclear');
+    return out(last ? 'look' : 'more', 'unclear');
+}
+
+const FIX_REC_TEXT = {
+    fixed: '고치려던 문제가 나아졌어요.',
+    better: '전보다 나아졌어요.',
+    'kept-same': '줄이거나 바꾼 뒤에도 캐릭터가 나빠지지 않았어요.',
+    'target-worse': '고치려던 문제가 오히려 더 나빠졌어요.',
+    'key-broke': '꼭 지켜야 하는 기준(★★★)이 나빠졌어요.',
+    'side-effects': '다른 기준이 여러 개 나빠졌어요.',
+    'fun-down': '재미 점수가 크게 떨어졌어요.',
+    'score-down': '전체 점수가 떨어졌어요.',
+    'not-fixed': '고치려던 문제가 그대로예요.',
+    shaky: '나아 보이지만, 꼭 지켜야 하는 기준(★★★)이 흔들렸어요. 한 번 더 보는 게 안전해요.',
+    unclear: '될 때도 있고 안 될 때도 있어서 아직 알 수 없어요.',
+    few: '테스트가 모자라서 아직 알 수 없어요.',
+    thin: '이 문제를 확인할 장면이 모자랐어요.',
+    untested: '테스트 대화에 이 문제가 드러날 장면이 안 나왔어요. 효과가 없다는 뜻은 아니에요.',
+    'already-fine': '수정 전에도 이미 지키고 있어서, 이 수정 덕분인지는 알 수 없어요.',
+    'no-target': '점수로는 차이가 뚜렷하지 않아요. 아래 답장을 보고 골라 주세요.',
+};
+const FIX_REC_LABEL = { keep: '추천: 수정 후로 확정', revert: '추천: 수정 전으로 되돌리기', more: '추천: 한 번 더 테스트', look: '직접 보고 골라 주세요' };
+
+/** Sentences that were taken out / put in, for "카드에서 바뀐 문장". */
+function changedSentences(before, after) {
+    const split = (t) => String(t || '').split(/\n+|(?<=[.!?。！？])\s+/).map(x => x.trim()).filter(Boolean);
+    const A = split(before); const B = split(after);
+    const inA = new Set(A); const inB = new Set(B);
+    return { del: A.filter(x => !inB.has(x)), add: B.filter(x => !inA.has(x)) };
+}
+
+/** The turn that shows the difference best: where the graded quote is, else the last turn whose replies differ. */
+function pickCompareTurn(aRuns, bRuns, ids) {
+    for (const id of ids) {
+        for (const [runs, other, side] of [[aRuns, bRuns, 'a'], [bRuns, aRuns, 'b']]) {
+            for (const r of runs) {
+                const at = r.ev?.[id] ? quoteInReplies(r.ev[id], new Map(arr(r.replies).map((x, i) => [i, x]))) : null;
+                if (at !== null && other[0]?.replies?.[at]) return side === 'a' ? { i: at, a: r, b: other[0] } : { i: at, a: other[0], b: r };
+            }
+        }
+    }
+    const a = aRuns[0]; const b = bRuns[0];
+    if (!a || !b) return null;
+    for (let i = Math.min(arr(a.replies).length, arr(b.replies).length) - 1; i >= 0; i--) if (a.replies[i] !== b.replies[i]) return { i, a, b };
+    return null;
+}
+// ---------------------------------------------------------------------------
+// Before / after comparison by hand (test tab)
 // ---------------------------------------------------------------------------
 
 function abPanelHtml() {
     return `
       <section class="bt-card" id="bt_ab_card">
-        ${cardHead('A / B', '수정 전·후 비교', '카드를 고치기 전 테스트(A)와 똑같은 메시지로 고친 뒤 다시 테스트(B)해서 점수와 답장을 나란히 비교해요.')}
+        ${cardHead('', '직접 고친 뒤 비교', '카드를 손으로 고쳤을 때 써요. 고치기 전에 한 테스트와 같은 메시지로 다시 테스트해서 점수와 답장을 나란히 보여 줘요.')}
         <div id="bt_ab_status" class="bt-ab-status"></div>
         <div class="bt-actions bt-actions-split">
-          <button type="button" id="bt_ab_runb" class="bt-btn bt-btn-primary">${ico('code-compare')}<span>같은 메시지로 B 테스트</span></button>
-          <button type="button" id="bt_ab_pin" class="bt-btn">${ico('thumbtack')}<span>최근 테스트를 A로</span></button>
+          <button type="button" id="bt_ab_runb" class="bt-btn bt-btn-primary">${ico('code-compare')}<span>고친 카드로 테스트</span></button>
+          <button type="button" id="bt_ab_pin" class="bt-btn">${ico('thumbtack')}<span>최근 테스트를 수정 전으로</span></button>
         </div>
       </section>`;
 }
@@ -10882,9 +11434,9 @@ function renderAbPanel(data) {
     const latest = runs[0];
     const fmt = (r) => `${new Date(r.time).toLocaleString()} · ${r.script.length}턴${r.eval ? ` · <b style="color:${scoreColor(r.eval.overall)}">${r.eval.overall}%</b>` : ' · 평가 전'}`;
     el.innerHTML = a
-        ? `<div class="bt-ab-row"><span class="bt-ab-badge">A</span><span>${fmt(a)}</span></div>
+        ? `<div class="bt-ab-row"><span class="bt-ab-badge">수정 전</span><span>${fmt(a)}</span></div>
            ${latest && latest.id !== a.id ? `<div class="bt-ab-row"><span class="bt-ab-badge bt-ab-badge-b">최근</span><span>${fmt(latest)}</span></div>` : ''}`
-        : '<p class="bt-note">아직 기준(A)이 없어요. 위에서 테스트를 한 번 돌리면 자동으로 A가 돼요.</p>';
+        : '<p class="bt-note">아직 수정 전 테스트가 없어요. 카드를 고치기 전에 위에서 테스트를 한 번 돌려 주세요.</p>';
     $id('ab_runb')?.classList.toggle('disabled', !a || running);
     $id('ab_pin')?.classList.toggle('disabled', !latest || (a && latest.id === a.id) || running);
 }
@@ -10894,9 +11446,9 @@ async function runAbB() {
     if (!char) { btError('캐릭터 채팅을 먼저 열어주세요'); return; }
     const cd = await loadCharData(char);
     const a = arr(cd.runs).find(r => r.id === cd.abBaselineId);
-    if (!a) { toastr.warning('기준(A) 테스트가 없어요. 먼저 테스트를 한 번 돌려주세요.'); return; }
+    if (!a) { toastr.warning('수정 전 테스트가 없어요. 카드를 고치기 전에 테스트를 한 번 돌려 주세요.'); return; }
     if (!a.eval) {
-        toastr.info('A는 아직 평가 전이라, B와 함께 비교하려면 A 채팅도 평가가 필요해요. A를 새로 돌리는 걸 추천해요.');
+        toastr.info('수정 전 테스트가 아직 평가 전이라 점수는 비교할 수 없어요. 답장만 나란히 보여 줄게요.');
     }
     await runTest(a.script.length, { script: a.script, role: 'B' });
 }
@@ -10909,7 +11461,7 @@ async function pinLatestAsA() {
     cd.abBaselineId = cd.runs[0].id;
     await saveCharData(char, cd);
     renderAbPanel(cd);
-    toastr.success('최근 테스트를 기준(A)으로 정했어요');
+    toastr.success('최근 테스트를 수정 전으로 정했어요');
 }
 
 function renderAbCompare(data) {
@@ -10935,46 +11487,45 @@ function renderAbCompare(data) {
             <summary><span>${i + 1}턴</span><small>${escapeHtml(truncate(msg, 60).replace(/\n/g, ' '))}</small>${ico('chevron-down')}</summary>
             <blockquote class="bt-quote">${escapeHtml(msg)}</blockquote>
             <div class="bt-ab-pair">
-                <div><span class="bt-ab-badge">A</span><div class="bt-ab-reply">${escapeHtml(a.replies[i] || '(답장 없음)')}</div></div>
-                <div><span class="bt-ab-badge bt-ab-badge-b">B</span><div class="bt-ab-reply">${escapeHtml(b.replies[i] || '(답장 없음)')}</div></div>
+                <div><span class="bt-ab-badge">수정 전</span><div class="bt-ab-reply">${escapeHtml(a.replies[i] || '(답장 없음)')}</div></div>
+                <div><span class="bt-ab-badge bt-ab-badge-b">수정 후</span><div class="bt-ab-reply">${escapeHtml(b.replies[i] || '(답장 없음)')}</div></div>
             </div>
         </details>`).join('');
     const cdiff = critRunDiff(a.eval, [b.eval], data);
     const critAB = cdiff && (cdiff.up.length || cdiff.down.length) ? `<section class="bt-card bt-crit-changes">${cardHead('', '기준별로 달라진 것')}
-        ${cdiff.up.map(x => `<p class="up">${ico('arrow-up')} ${escapeHtml(x.text)} <small>A보다 B가 나아짐</small></p>`).join('')}
-        ${cdiff.down.map(x => `<p class="down">${ico('arrow-down')} ${escapeHtml(x.text)} <small>B에서 나빠짐${x.weight >= 3 ? ' · ★★★' : ''}</small></p>`).join('')}</section>`
-        : cdiff ? `<section class="bt-card bt-summary">${ico('equals')}<div class="bt-prose"><p>기준별 판정은 A와 B가 같아요.</p></div></section>` : '';
-    const verdict = !sameMethod && sa !== null && sb !== null ? 'A와 B를 매긴 채점 방식이 달라서 점수를 비교할 수 없어요. A 테스트를 새로 돌려 주세요.'
+        ${cdiff.up.map(x => `<p class="up">${ico('arrow-up')} ${escapeHtml(x.text)} <small>수정 후 나아짐</small></p>`).join('')}
+        ${cdiff.down.map(x => `<p class="down">${ico('arrow-down')} ${escapeHtml(x.text)} <small>수정 후 나빠짐${x.weight >= 3 ? ' · ★★★' : ''}</small></p>`).join('')}</section>`
+        : cdiff ? `<section class="bt-card bt-summary">${ico('equals')}<div class="bt-prose"><p>기준별 판정은 수정 전과 후가 같아요.</p></div></section>` : '';
+    const verdict = !sameMethod && sa !== null && sb !== null ? '수정 전과 후를 매긴 채점 방식이 달라서 점수를 비교할 수 없어요. 수정 전 테스트를 새로 돌려 주세요.'
         : sa === null || sb === null ? '한쪽이 평가 전이라 점수 비교는 못 했어요.'
-        : sb - sa >= 3 ? `수정 후(B)가 ${sb - sa}점 더 높아요. 고친 게 효과가 있었어요.`
-        : sa - sb >= 3 ? `수정 후(B)가 ${sa - sb}점 낮아요. 되돌리거나 다른 방향으로 고쳐 보세요.`
+        : sb - sa >= 3 ? `수정 후가 ${sb - sa}점 더 높아요. 한 번씩만 테스트한 결과라 운일 수도 있어요. 아래 답장도 같이 봐 주세요.`
+        : sa - sb >= 3 ? `수정 후가 ${sa - sb}점 낮아요. 한 번씩만 테스트한 결과라 운일 수도 있어요. 아래 답장도 같이 봐 주세요.`
         : '점수 차이가 거의 없어요 (±2점은 평가 오차 범위예요). 아래 답장을 직접 비교해 보세요.';
     el.innerHTML = `
         <section class="bt-card bt-hero bt-hero-dual">
             <div class="bt-hero-pair">
-                <div class="bt-hero-cell">${sa === null ? '<div class="bt-ring bt-ring-md"></div>' : ringHtml(sa, 'md')}<span class="bt-hero-caption">A · 수정 전</span></div>
-                <div class="bt-hero-cell">${sb === null ? '<div class="bt-ring bt-ring-md"></div>' : ringHtml(sb, 'md')}<span class="bt-hero-caption">B · 수정 후 ${sa !== null && sb !== null && sameMethod ? deltaHtml(sb, sa) : ''}</span></div>
+                <div class="bt-hero-cell">${sa === null ? '<div class="bt-ring bt-ring-md"></div>' : ringHtml(sa, 'md')}<span class="bt-hero-caption">수정 전</span></div>
+                <div class="bt-hero-cell">${sb === null ? '<div class="bt-ring bt-ring-md"></div>' : ringHtml(sb, 'md')}<span class="bt-hero-caption">수정 후 ${sa !== null && sb !== null && sameMethod ? deltaHtml(sb, sa) : ''}</span></div>
             </div>
             <div class="bt-hero-meta bt-hero-meta-center">
-                <span class="bt-eyebrow">A / B</span>
                 <h3>수정 전·후 비교</h3>
                 <div class="bt-hero-sub"><span>같은 메시지 ${a.script.length}턴</span></div>
             </div>
         </section>
         <section class="bt-card bt-summary">${ico('scale-balanced')}<div class="bt-prose"><p>${escapeHtml(verdict)}</p></div></section>
         ${critAB}
-        ${rows ? `<section class="bt-card">${cardHead('', '항목별 비교')}<div class="bt-ab-cats"><div class="bt-ab-cat bt-ab-head"><span>항목</span><b>A</b><b>B</b><span>차이</span></div>${rows}</div></section>` : ''}
+        ${rows ? `<section class="bt-card">${cardHead('', '항목별 비교')}<div class="bt-ab-cats"><div class="bt-ab-cat bt-ab-head"><span>항목</span><b>전</b><b>후</b><span>차이</span></div>${rows}</div></section>` : ''}
         ${a.eval?.summary || b.eval?.summary ? `<section class="bt-card">${cardHead('', '총평 비교')}
-            <div class="bt-ab-pair"><div><span class="bt-ab-badge">A</span><div class="bt-prose">${prose(a.eval?.summary || '')}</div></div><div><span class="bt-ab-badge bt-ab-badge-b">B</span><div class="bt-prose">${prose(b.eval?.summary || '')}</div></div></div></section>` : ''}
-        <section class="bt-card">${cardHead('', '턴별 답장 비교', '같은 메시지에 A와 B가 어떻게 답했는지 펼쳐서 보세요.')}${turns}</section>
-        <div class="bt-actions bt-actions-end"><button type="button" id="bt_ab_newa" class="bt-btn">${ico('thumbtack')}<span>B를 새 기준(A)으로</span></button></div>`;
+            <div class="bt-ab-pair"><div><span class="bt-ab-badge">수정 전</span><div class="bt-prose">${prose(a.eval?.summary || '')}</div></div><div><span class="bt-ab-badge bt-ab-badge-b">수정 후</span><div class="bt-prose">${prose(b.eval?.summary || '')}</div></div></div></section>` : ''}
+        <section class="bt-card">${cardHead('', '턴별 답장 비교', '같은 메시지에 수정 전과 후가 어떻게 답했는지 펼쳐서 보세요.')}${turns}</section>
+        <div class="bt-actions bt-actions-end"><button type="button" id="bt_ab_newa" class="bt-btn">${ico('thumbtack')}<span>이 결과를 다음 비교의 수정 전으로</span></button></div>`;
     $id('ab_newa')?.addEventListener('click', async () => {
         const char = getCurrentCharacter();
         const cd = await loadCharData(char);
         cd.abBaselineId = b.id;
         await saveCharData(char, cd);
         renderAbPanel(cd);
-        toastr.success('B를 새 기준(A)으로 정했어요');
+        toastr.success('다음 비교부터 이 결과를 수정 전으로 써요');
     });
 }
 
@@ -11458,7 +12009,7 @@ async function applyReplace(item, newText, { tag = '요약', note = '', noun = '
             <p class="bt-apply-note">지금 내용을 아래 <b>${escapeHtml(nounText)}</b>(으)로 <b>바꿔요</b>. 필요하면 직접 고친 뒤 <b>적용</b>을 누르세요. 원래 내용은 백업돼서 <b>도구 → 적용 기록</b>에서 되돌릴 수 있어요.</p>
             ${note ? `<p class="bt-apply-reason">${escapeHtml(note)}</p>` : ''}
             <label>새 내용 <textarea class="bt-apply-text" rows="16"></textarea></label>
-            ${item.kind === 'field' ? `<label class="bt-apply-verify"><input type="checkbox" class="bt-apply-vcheck" ${getSettings().verifyAfterApply ? 'checked' : ''}> 적용한 뒤 같은 대본으로 전/후 테스트해서, 나빠지면 되돌리기</label>` : ''}`;
+            ${item.kind === 'field' ? `<label class="bt-apply-verify"><input type="checkbox" class="bt-apply-vcheck" ${getSettings().verifyAfterApply ? 'checked' : ''}> 적용한 뒤 <b>수정 전·후를 비교</b>하고 직접 확정하기</label>` : ''}`;
         wrap.querySelector('textarea').value = newText;
         const res = await c.callGenericPopup(wrap, c.POPUP_TYPE.CONFIRM, '', { okButton: '적용', cancelButton: '취소', wide: true, allowVerticalScrolling: true });
         if (res !== c.POPUP_RESULT.AFFIRMATIVE && res !== true && res !== 1) return false;
@@ -11482,11 +12033,11 @@ async function applyReplace(item, newText, { tag = '요약', note = '', noun = '
             const epochBefore = (await loadCharData(char)).cardEpoch || 0;
             const beforeHash = cardHashNow(char);
             writeField(item.field, text);
-            const itemId = await logApply(char, { kind: 'field', field: item.field, label: `${item.label} (${tag})`, before, after: text, epochBefore, beforeHash, verify: { state: verify ? 'pending' : 'unverified' } });
+            const itemId = await logApply(char, { kind: 'field', field: item.field, label: `${item.label} (${tag})`, before, after: text, epochBefore, beforeHash, verify: { state: verify ? 'pending' : 'unverified', ...(['요약', '핵심', '중복 정리'].includes(tag) ? { goal: 'same' } : {}) } });
             const saved = await flushCardSaves();
             toastr.success(`${item.label}을(를) ${nounText}(으)로 바꿨어요 (원본 백업됨)`);
             if (verify && saved) verifyApply(itemId); // runs in the background; the strip shows progress
-            else if (verify) { await setVerifyState(char, itemId, { state: 'unverified' }); toastr.warning('저장이 확인되지 않아서 검증은 건너뛰었어요'); }
+            else if (verify) { await setVerifyState(char, itemId, { state: 'unverified' }); toastr.warning('저장이 확인되지 않아서 비교는 건너뛰었어요'); }
             return true;
         }
         toastr.success(`${item.label}을(를) ${nounText}(으)로 바꿨어요 (원본 백업됨)`);
@@ -12026,7 +12577,7 @@ function renderRestyleResults() {
                 <button type="button" class="bt-btn bt-btn-sm bt-btn-primary bt-restyle-apply" data-key="${k}">${ico('file-import')}<span>적용</span></button>
             </div>
         </section>`;
-    }).join('') + '<p class="bt-note">적용한 뒤 <b>A/B 비교</b>로 실제 롤플이 더 재밌어졌는지 확인해 보세요.</p>';
+    }).join('') + '<p class="bt-note">적용한 뒤 <b>수정 전·후 비교</b>로 실제 롤플이 더 재밌어졌는지 확인해 보세요.</p>';
     el.querySelector('.bt-restyle-trial')?.addEventListener('click', () => runTrial('restyle'));
     el.querySelector('[data-act="replay"]')?.addEventListener('click', () => runTrial('restyle', { replay: true }));
     el.querySelector('[data-act="trialback"]')?.addEventListener('click', () => { const r = restyleResults.description; [r.rewritten, r.trial.other] = [r.trial.other, r.rewritten]; [r.after, r.trial.otherTok] = [r.trial.otherTok, r.after]; r.trial.useFixed = !r.trial.useFixed; renderRestyleResults(); });
@@ -15076,7 +15627,7 @@ async function restoreCardToVersion(versionId, keys = null) {
 }
 
 async function undoAllApplies() {
-    if (running) return;
+    if (running || verifying) return;
     const char = getCurrentCharacter();
     if (!char) return;
     const c = ctx();
@@ -15916,7 +16467,7 @@ async function applyWholeAll() {
     for (const x of todo) if (await applyWholePart(x, { ask: false })) n++;
     for (const x of lore) if (await applyWholeNewLore(x)) n++;
     renderWholeFixes();
-    if (n) { toastr.success(`${n}개를 적용했어요. A/B 비교로 실제 롤플이 나아졌는지 확인해 보세요.`); runDoctorLocal(true); }
+    if (n) { toastr.success(`${n}개를 적용했어요. 수정 전·후 비교로 실제 롤플이 나아졌는지 확인해 보세요.`); runDoctorLocal(true); }
 }
 
 // --- UI ---
@@ -16033,7 +16584,7 @@ function renderWholeFixes() {
         <div class="bt-stack">${partHtml}${loreHtml}</div>
         ${removeHtml}
         ${fx.parts.length || fx.newLore.length ? `<div class="bt-actions"><button type="button" id="bt_whole_applyall" class="bt-btn bt-btn-primary bt-btn-wide">${ico('check-double')}<span>남은 것 모두 적용</span></button></div>` : '<p class="bt-note">고친 결과가 없어요. 다시 해 보세요.</p>'}
-        <p class="bt-note">적용한 뒤 <b>A/B 비교</b>로 실제 롤플이 더 나아졌는지 확인해 보세요.</p>
+        <p class="bt-note">적용한 뒤 <b>수정 전·후 비교</b>로 실제 롤플이 더 나아졌는지 확인해 보세요.</p>
       </section>`;
     el.querySelectorAll('.bt-whole-copy').forEach(b => b.addEventListener('click', () => copyText(fx.parts[Number(b.dataset.i)]?.text || '')));
     el.querySelectorAll('.bt-whole-apply').forEach(b => b.addEventListener('click', async () => {
