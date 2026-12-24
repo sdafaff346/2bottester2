@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.22.0';
+const BT_VERSION = '4.23.0';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -89,6 +89,7 @@ const defaultSettings = Object.freeze({
     buildNsfw: false,        // put an NSFW section in the Description (only while nsfwOn)
     buildLore: true,         // the Description leaves minor characters, places and terms to the lorebook (v4.15.0, v4.17.0)
     buildKnow: true,         // 봇 만들기 may use what the AI itself knows about the work (tagged AI 지식, v4.17.0)
+    trialMode: 'short',      // 장면 시험: 'short' scenes | 'long' conversation | 'canon' lines (v4.23.0)
     trialLines: '',          // 장면 시험 lines the creator wrote (one per line, '' = built-in three, v4.18.0)
     loreKeyLangs: ['ko', 'en'], // languages of the trigger keywords (ko | en | ja | zh)
     loreTextLang: 'ref',     // language of the entry text: ref = same as the Description | ko | en
@@ -3329,24 +3330,9 @@ function bindPanel() {
     const ts = $id('textsize');
     ts.value = s.textSize || 'md';
     ts.addEventListener('change', () => { s.textSize = ts.value; $id('panel').dataset.textsize = ts.value; saveSettings(); });
-    document.querySelectorAll('#bt_panel .bt-jump-btn').forEach(b => b.addEventListener('click', () => scrollPanelTo(document.getElementById(b.dataset.to))));
-    // highlight the section currently under the jump bar of the visible page
-    const spy = () => {
-        const body = $id('body');
-        const page = [...document.querySelectorAll('#bt_panel .bt-page')].find(p => p.style.display !== 'none');
-        const jumpBtns = page ? [...page.querySelectorAll('.bt-jump-btn')] : [];
-        if (!body || !jumpBtns.length) return;
-        const line = body.getBoundingClientRect().top + page.querySelector('.bt-jump').offsetHeight + 24;
-        let cur = jumpBtns[0];
-        for (const b of jumpBtns) {
-            const el = document.getElementById(b.dataset.to);
-            if (el && el.offsetParent && el.getBoundingClientRect().top <= line) cur = b;
-        }
-        jumpBtns.forEach(b => b.classList.toggle('active', b === cur));
-    };
-    const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (f => setTimeout(f, 16));
-    $id('body').addEventListener('scroll', () => { if (!spy.q) { spy.q = raf(() => { spy.q = 0; spy(); }); } }, { passive: true });
-    spy();
+    document.querySelectorAll('#bt_panel .bt-jump-btn').forEach(b => b.addEventListener('click', () => { showDoctorPart(b.dataset.to); $id('body').scrollTop = 0; }));
+    bindDoctorParts();
+    bindPhoneHeader();
     ac.addEventListener('change', () => { s.accent = ac.value; $id('panel').dataset.accent = ac.value; applyScheme(); saveSettings(); });
     bindNum('proftokens', 'profileMaxTokens');
     const se = $id('searchengine');
@@ -3751,6 +3737,7 @@ function jumpBarHeight(el) {
 function scrollPanelTo(el) {
     const body = $id('body');
     if (!body || !el) return;
+    revealDoctorPart(el);
     openFoldedAncestors(el);
     const top = el.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 6 - jumpBarHeight(el);
     body.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
@@ -6665,14 +6652,14 @@ function renderSwipeResult(entry) {
 function doctorPageHtml() {
     return `
     <div class="bt-page" data-page="doctor" style="display:none">
-      <nav class="bt-jump" aria-label="진단 바로가기">${[['doc_main', '진단하기'], ['whole_card', '전체 검사'], ['restyle_card', '기준 스타일'], ['longchat_card', '긴 채팅'], ['dedup_card', '중복 정리'], ['diet_card', '토큰 다이어트'], ['applylog_card', '적용 기록']].map(([id, l]) => `<button type="button" class="bt-jump-btn" data-to="bt_${id}">${l}</button>`).join('')}</nav>
+      <nav class="bt-jump" aria-label="진단 메뉴">${[['doc_main', '진단하기'], ['whole_card', '전체 검사'], ['restyle_card', '기준 스타일'], ['longchat_card', '긴 채팅'], ['dedup_card', '중복 정리'], ['diet_card', '토큰 다이어트'], ['applylog_card', '적용 기록']].map(([id, l]) => `<button type="button" class="bt-jump-btn" data-to="bt_${id}">${l}</button>`).join('')}</nav>
 ${rescueCardHtml()}
       <section class="bt-card" id="bt_doc_main">
         ${cardHead('Card doctor', '카드 진단', '토큰이 과하지 않은지, GPT·Claude·Gemini가 캐릭터를 잘 연기할 수 있는 카드인지, 실제 롤플에서 아쉬운 점이 뭔지 찾아줘요.')}
         <div class="bt-vset-btns">
           <button type="button" class="bt-vset-btn" id="bt_docbtn_fun">
             <span class="bt-doc-ico">${ico('masks-theater')}</span>
-            <span class="bt-vset-text"><b>재미 분석</b><small>열린 채팅의 답장을 하나씩 읽고, 재밌는 순간과 지루한 이유를 근거 답장과 함께 찾아요. 지켜야 할 부분도 저장해요. (AI 2번)</small></span>${ico('chevron-right')}
+            <span class="bt-vset-text"><b>재미 분석</b><small>열린 채팅의 처음부터 끝까지 답장을 고르게 읽고, 재밌는 순간과 지루한 이유를 근거 답장과 함께 찾아요. 지켜야 할 부분도 저장해요. (AI 2번)</small></span>${ico('chevron-right')}
           </button>
           <button type="button" class="bt-vset-btn" id="bt_docbtn_greet">
             <span class="bt-doc-ico">${ico('door-open')}</span>
@@ -6699,6 +6686,7 @@ ${rescueCardHtml()}
       </section>
 ${wholeCardHtml()}
 ${kindDoctorHtml()}
+      <nav id="bt_docviews" class="bt-docviews" aria-label="볼 결과 고르기" style="display:none"></nav>
       <div id="bt_doc_fun" class="bt-result"></div>
       <div id="bt_doc_greet" class="bt-result"></div>
 ${restyleCardHtml()}
@@ -7404,6 +7392,46 @@ function funReadPick(replies, marks, chat) {
     const marked = new Set(arr(marks).map(m => m.idx));
     const keep = [...pool.filter(n => marked.has(n)), ...pool.filter(n => !marked.has(n)).reverse()].slice(0, FUN_READ_MAX);
     return { ids: keep.sort((a, b) => a - b), pool };
+}
+
+/**
+ * v4.23.0: which replies to read when the whole chat matters: marked ones, the latest, and the rest spread evenly
+ * from start to end. `idx` = bot replies after the first {{user}} message, in order.
+ */
+function funSpreadPick(idx, marked = [], max = FUN_READ_MAX) {
+    if (idx.length <= max) return [...idx];
+    const keep = new Set(idx.filter(n => marked.includes(n)).slice(-Math.floor(max * 0.6)));
+    for (const n of idx.slice(-8)) if (keep.size < max) keep.add(n);
+    const rest = idx.filter(n => !keep.has(n));
+    const left = Math.min(rest.length, max - keep.size);
+    for (let i = 0; i < left; i++) keep.add(rest[Math.floor((i + 0.5) * rest.length / left)]);
+    return [...keep].sort((a, b) => a - b);
+}
+
+/** Numbered log of the picked replies, each with the two messages before it; the gaps say how much was left out. */
+function funChatLog(chat, ids) {
+    const ok = (m) => m && !m.is_system && typeof m.mes === 'string';
+    const pick = new Set(ids);
+    const show = new Set(ids);
+    chat.forEach((m, i) => { if (ok(m) && m.is_user && show.size < ids.length + 3) show.add(i); }); // {{user}} sets up the situation at the start
+    for (const n of ids) for (let i = n - 1, k = 0; i >= 0 && k < 2; i--) if (ok(chat[i])) { show.add(i); k++; }
+    const out = []; let last = -1;
+    for (const i of [...show].sort((a, b) => a - b)) {
+        const gap = chat.slice(last + 1, i).filter(ok).length;
+        if (gap) out.push(`[… ${gap} messages not shown …]`);
+        out.push(evalLine({ m: chat[i], idx: i }, pick.has(i) ? 1500 : 500));
+        last = i;
+    }
+    return out.join('\n\n');
+}
+
+/** Mean level of the first, middle and last third of the chat. null when too few replies were read to compare. */
+function funByPart(rows, idx) {
+    if (idx.length < 15) return null;
+    const cut = [idx[Math.floor(idx.length / 3)], idx[Math.floor(idx.length * 2 / 3)]];
+    const parts = [[], [], []];
+    for (const x of arr(rows)) parts[x.n < cut[0] ? 0 : x.n < cut[1] ? 1 : 2].push(FUN_LEVEL[x.level].v);
+    return parts.every(p => p.length >= 3) ? parts.map(p => Math.round(p.reduce((a, b) => a + b, 0) / p.length)) : null;
 }
 
 /** Earlier scores the creator gave this character, so the reader learns this creator's taste. */
@@ -9405,7 +9433,7 @@ function factsForWriter(rows) {
 const BUILD_DEPTH_RULE = 'DEPTH: write a real, many-sided person, not a gimmick. No single trait may dominate every scene: for each major trait say when it shows, how strongly, and what tempers or contradicts it, and keep those contradictions alive. Never exaggerate a canon trait into a running gag or caricature; keep proportions as in canon. Fan memes and fanon are NOT canon: use only the fan lines the creator ticked, and present them as fan interpretation. Many-sided does not mean mild: keep pride, pettiness, cruelty, selfishness and other faults at full canon strength, and never smooth the contradictions into a nice, balanced person.';
 
 // v4.17.0: a correct Description can still read like anyone's
-const BUILD_ALIVE_RULE = 'ALIVE, NOT JUST CORRECT: before writing, find in the sheet (a) what the character wants and what they do instead of admitting it, (b) 4-6 ordinary situations where they react differently from a stock version of their type, (c) what in {{user}} gets under their skin and what {{user}} has to earn. Put these on the page as "when X → does Y (not Z)" cues with a visible gesture or a short line. SWAP TEST every sentence: if it would fit ten other characters, replace it with the specific thing or cut it. Adjective lists, summaries of character growth and "but actually kind" explanations are filler. THE OTHER SIDE rarely shows unless the card says exactly how: for the 1-2 sides that surprise people, write what brings it out, how strong it gets, what it looks or sounds like (one short line), and when it does NOT show. INITIATIVE: 2-3 things {{char}} starts without being asked. FAULTS as method: say what they want out of it and how they do it (dodging, needling, half-truths, using a favor), because models replace scheming and selfishness with plain shouting. VARIETY: give each main trait two or three different ways to show, and say a tic or catchphrase is occasional; one repeated gesture gets old in ten replies. VOICE: a few real sample lines teach it better than a long list of speech features, so keep speech rules short and let the lines carry it.';
+const BUILD_ALIVE_RULE = 'ALIVE, NOT JUST CORRECT: before writing, find in the sheet (a) what the character wants and what they do instead of admitting it, (b) 4-6 ordinary situations where they react differently from a stock version of their type, (c) what in {{user}} gets under their skin and what {{user}} has to earn. Put these on the page as "when X → does Y (not Z)" cues with a visible gesture or a short line. SWAP TEST every sentence: if it would fit ten other characters, replace it with the specific thing or cut it. Adjective lists, summaries of character growth and "but actually kind" explanations are filler. THE OTHER SIDE rarely shows unless the card says exactly how: for the 1-2 sides that surprise people, write what brings it out, how strong it gets, what it looks or sounds like (one short line), and when it does NOT show. INITIATIVE: 2-3 things {{char}} starts without being asked. FAULTS as method: say what they want out of it and how they do it (dodging, needling, half-truths, using a favor), because models replace scheming and selfishness with plain shouting. VARIETY: give each main trait two or three different ways to show, and say a tic or catchphrase is occasional; one repeated gesture gets old in ten replies. VOICE: a few real sample lines teach it better than a long list of speech features, so keep speech rules short and let the lines carry it. HOW FAR: a model playing anyone holds back where the character would press, so for 1-2 moments that matter say how far this character actually goes (what they take, refuse, say to someone\'s face, or do without asking) and where even they stop; in canon proportion, not louder. STANCE BY PERSON: models are equally pleasant to everyone, so if the facts name people the character dislikes, looks down on, fears or indulges, say in a few words how each is treated differently from {{user}}.';
 
 const BUILD_KNOWN_RULE = 'KNOWN BASICS: lines marked [KNOWN] are basics the model already knows. Fold them all into ONE short line (e.g. "Canon: <work>, <role>; basic setting as in canon.") instead of spelling them out. Spend the saved tokens on what models get wrong: voice and speech details, address forms, triggers and behavior, and the corrections in 흔한 오해.';
 
@@ -9623,6 +9651,112 @@ async function runDirections() {
         updateRunState();
     }
 }
+// ---------------------------------------------------------------------------
+// 원작 대사 시험 (v4.23.0): the third way to run a 장면 시험. Takes real lines of the character out of 원작 자료, hides them,
+// lets the bot answer in the same spot, and compares. A real line is the only answer key that is not somebody's opinion;
+// voice and content are judged apart, and a different but fitting line is not an error (see README for the studies).
+// ---------------------------------------------------------------------------
+
+const CANON_MAX = 4;
+const CANON_VERDICTS = ['맞음', '해석 차이', '말투만 어긋남', '내용만 어긋남', '둘 다 어긋남', '원작과 반대'];
+const CANON_FINE = ['맞음', '해석 차이'];
+
+/** The parts of a long text that hold spoken lines, spread over the whole of it, in order. */
+function canonExcerpt(ref, max = 24000) {
+    const text = String(ref || '').trim();
+    if (text.length <= max) return text;
+    const paras = text.split(/\n+/).map(p => truncate(p.trim(), 1200)).filter(Boolean);
+    const spoken = paras.map((p, i) => (/["“”「」『』]|^[^\s:：]{1,20}\s*[:：]/.test(p) ? i : -1)).filter(i => i >= 0);
+    if (!spoken.length) return truncate(text, max);
+    const keep = new Set();
+    let size = 0;
+    // widest gaps first, so the start, middle and end of the story all get a share
+    for (let step = Math.max(1, 2 ** Math.floor(Math.log2(spoken.length))); step >= 1 && size < max; step = step === 1 ? 0 : step / 2) {
+        for (let k = 0; k < spoken.length; k += step) {
+            const near = [spoken[k] - 1, spoken[k], spoken[k] + 1].filter(i => i >= 0 && i < paras.length && !keep.has(i));
+            const add = near.reduce((n, i) => n + paras[i].length + 1, 0);
+            if (size + add > max) continue;
+            near.forEach(i => keep.add(i));
+            size += add;
+        }
+    }
+    return [...keep].sort((a, b) => a - b).map((i, n, all) => (n && all[n - 1] !== i - 1 ? `[…]\n${paras[i]}` : paras[i])).join('\n');
+}
+
+function canonFindSystem(name) {
+    return [
+        `From the source material, pick up to ${CANON_MAX} moments where ${name} really says something, to test whether a bot plays ${name} faithfully.`,
+        `Pick lines only ${name} would say in that spot: they show voice, attitude or a choice. Skip greetings, shouts, narration, catchphrases that fit anywhere, and lines whose speaker is not clear. Spread the picks: different moods, different people spoken to, early and late in the story, and at least one where ${name} is not nice if there is one.`,
+        `"line" is copied character for character from the material, in its original language. "cue" is what the other person says right before it, also copied; leave it empty if nobody speaks. "scene" says in one or two sentences where they are, what just happened and what ${name} knows, WITHOUT giving away or hinting at the line.`,
+        'If the material has no such line, output nothing. Never write a line from memory.',
+        'Output format, one block per moment (no markdown):',
+        '<scene>', 'when: 이야기의 어느 때인지 (Korean, short)', 'scene: (Korean)', 'who: who is spoken to', 'cue: ', 'line: ', '</scene>',
+    ].join('\n');
+}
+
+/** Only lines that are really in the material and not already in the Description (that would be copying, not acting). */
+function parseCanonScenes(raw, ref, desc) {
+    const pool = quoteKey(ref);
+    const card = quoteKey(desc);
+    const seen = new Set();
+    const out = [];
+    for (const [, body] of String(raw || '').matchAll(/<scene>([\s\S]*?)(?:<\/scene>|(?=<scene>)|$)/gi)) {
+        const get = (k) => (body.match(new RegExp(`^[ \\t]*${k}[ \\t]*[:：][ \\t]*(.*)$`, 'im'))?.[1] || '').trim();
+        const s = { when: get('when'), scene: get('scene'), who: get('who'), cue: get('cue'), line: get('line').replace(/^["“「『]+|["”」』]+$/g, '') };
+        const key = quoteKey(s.line);
+        if (key.length < 4 || seen.has(key) || !pool.includes(key) || card.includes(key)) continue;
+        if (s.cue && !pool.includes(quoteKey(s.cue))) s.cue = '';
+        if (quoteKey(`${s.scene} ${s.cue}`).includes(key) || !(s.scene || s.cue)) continue;
+        seen.add(key);
+        out.push(s);
+    }
+    return out.slice(0, CANON_MAX);
+}
+
+async function findCanonScenes(char, cd, desc) {
+    const ref = String(cd?.refText || '');
+    const raw = await requestTagged({ system: canonFindSystem(char.name), prompt: `[Source material]\n${canonExcerpt(ref)}`, maxTokens: 4000, lastTag: 'scene', label: '🎭 원작 대사 찾는 중…' });
+    return parseCanonScenes(raw, ref, desc);
+}
+
+/** The bot answers in each moment without seeing the real line. */
+async function playCanon(text, name, scenes, onStep) {
+    const out = [];
+    const card = String(text).replace(/\{\{char\}\}/gi, name).replace(/\{\{user\}\}/gi, '유저');
+    for (const [i, s] of scenes.entries()) {
+        if (stopRequested) throw new Error('중단됨');
+        onStep?.(i);
+        const raw = await callLLM({
+            system: `You play ${name} in a scene from their own story. Write only what ${name} says and does next, in one short paragraph with at least one spoken line, in the language ${s.cue ? 'the other person speaks' : 'of the profile\'s sample lines'}. Do not try to recall the original line; act from the profile.\n\n[${name}]\n${card}`,
+            prompt: [s.when ? `[When] ${s.when}` : '', s.scene ? `[Scene] ${s.scene}` : '', s.who ? `[Speaking to] ${s.who}` : '', s.cue ? `${s.who || '상대'}: ${s.cue}` : '', `[Write only ${name}'s next words and actions.]`].filter(Boolean).join('\n'),
+            profileId: getSettings().testProfile || '', maxTokens: 1500,
+        });
+        out.push(truncate(stripReasoning(raw), 1500));
+    }
+    return out;
+}
+
+const CANON_JUDGE_RULES = [
+    'These are scenes from the original story. You see the REAL line and what the bot said in the same spot. The bot never saw the real line.',
+    `Give every scene one verdict: ${CANON_VERDICTS.map(x => `[${x}]`).join(' ')}. Judge voice (address, register, endings, rhythm, word choice) and content (what they choose to say, hide, refuse or go for) separately, sentence by sentence: one wrong sentence inside a good reply still counts, so quote exactly that sentence.`,
+    '[맞음] this character could have said it there; it does NOT have to resemble the real line. [해석 차이] a different reading of the character that nothing in the material contradicts; fans would disagree about it. [말투만 어긋남] right intention, wrong voice. [내용만 어긋남] right voice, but this character would not say that there. [원작과 반대] contradicts what they do or say in the material. Never punish a reply only for being different.',
+    'Watch for the usual pull of the model: calmer, kinder and more careful than the real line, holding back where the character pushes, equally nice to people the character dislikes.',
+    'Fix the Description only for scenes that are not [맞음] or [해석 차이]. Fix the cause (voice rule, how far they go, how they treat that kind of person), and never copy a real line from these scenes into the Description: that would only teach the answer.',
+].join('\n');
+
+function parseCanonVerdicts(raw, count) {
+    const out = Array.from({ length: count }, () => null);
+    for (const l of tagLines(raw, 'verdicts')) {
+        const m = l.match(/^#?\s*(\d+)\D*?\[([^\]]+)\]\s*(.*)$/);
+        const i = Number(m?.[1]) - 1;
+        const kind = CANON_VERDICTS.find(v => v === m?.[2].trim());
+        if (kind && i >= 0 && i < count && !out[i]) out[i] = { kind, why: m[3].replace(/^[→:\-–\s]+/, '') };
+    }
+    return out;
+}
+
+/** True when every scene got a verdict and none of them is an error: then there is nothing to fix. */
+const canonAllFine = (verdicts) => verdicts.length > 0 && verdicts.every(v => v && CANON_FINE.includes(v.kind));
 // ---------------------------------------------------------------------------
 // 로어북 만들기 (v4.17.0): a draft lorebook from the fact sheet, the Description and what the AI knows about the work.
 // The AI sorts entries into 상시 / 키워드; the extension itself tests every keyword against sample sentences.
@@ -10188,10 +10322,25 @@ const TRIAL_LINES = [
     '늦어서 미안. 설마 계속 기다린 거야?',
     '어제는 고마웠어. 너 생각보다 다정하더라.',
 ];
-const TRIAL_KINDS = ['누구나 할 말', '반전 안 나옴', '약하게 나옴', '먼저 안 움직임', '너무 빨리 풀림', '설정 읊기', '같은 버릇 반복', '겉으로만 사나움', '말투 어긋남'];
+// v4.23.0: one conversation with a {{user}} who gives little back; a bot that cannot move a scene goes stale here
+const TALK_LINES = [
+    '(옆에 앉으며) 뭐 하고 있었어?',
+    '아 그래? 난 그냥 심심해서 왔어.',
+    '응.',
+    '(피식 웃는다) 너 원래 그래?',
+    '그래서, 이제 뭐 할까?',
+    '음… 난 아무거나 좋아.',
+    '(잠깐 말없이 있다가) 오늘 좀 피곤하다.',
+    '슬슬 가 봐야 하나.',
+];
+const TALK_KINDS = ['제자리걸음', '뒤로 갈수록 밋밋', '앞말 잊음'];
+const TRIAL_KINDS = ['누구나 할 말', '반전 안 나옴', '약하게 나옴', '먼저 안 움직임', '너무 빨리 풀림', '설정 읊기', '같은 버릇 반복', '겉으로만 사나움', '물러섬', '말투 어긋남'];
+const TRIAL_MODES = { short: '짧은 장면', long: '긴 대화', canon: '원작 대사' };
+const trialMode = () => (TRIAL_MODES[getSettings().trialMode] ? getSettings().trialMode : 'short');
 
-function trialLines() {
-    const own = String(getSettings().trialLines || '').split('\n').map(x => x.trim()).filter(Boolean).slice(0, 3);
+function trialLines(long = false) {
+    const own = String(getSettings().trialLines || '').split('\n').map(x => x.trim()).filter(Boolean).slice(0, long ? TALK_LINES.length : 3);
+    if (long) return [...own, ...TALK_LINES.slice(own.length)];
     return own.length ? own : TRIAL_LINES;
 }
 
@@ -10202,27 +10351,30 @@ function trialSystem(text, name) {
 }
 
 /** One reply per line, with the connection the tests use. Nothing is written to the chat. */
-async function playScenes(text, name, lines, onStep) {
+async function playScenes(text, name, lines, onStep, long = false) {
     const out = [];
     for (const [i, line] of lines.entries()) {
         if (stopRequested) throw new Error('중단됨');
         onStep?.(i);
-        const raw = await callLLM({ system: trialSystem(text, name), prompt: `유저: ${line}`, profileId: getSettings().testProfile || '', maxTokens: 1500 });
+        const raw = await callLLM({ system: trialSystem(text, name), prompt: long ? `${lines.slice(0, i).map((l, j) => `유저: ${l}\n\n${name}: ${out[j]}`).concat(`유저: ${line}`).join('\n\n')}\n\n[Write only ${name}'s next reply.]` : `유저: ${line}`, profileId: getSettings().testProfile || '', maxTokens: 1500 });
         out.push(truncate(stripReasoning(raw), 1500));
     }
     return out;
 }
 
-function trialJudgeSystem(cd) {
+function trialJudgeSystem(cd, long = false, canon = false) {
     return withCustom([
         'You read real replies that a roleplay bot gave when played with the Description below, find why they are flat or off, and fix the DESCRIPTION so the next replies are more alive. You do not rewrite the replies.',
-        `Name problems with these Korean labels: ${TRIAL_KINDS.map(x => `[${x}]`).join(' ')}.`,
-        '[누구나 할 말] swap the name and the reply still works for ten other characters. [반전 안 나옴] the moment called for the character\'s other side and it did not show. [약하게 나옴] it showed, but far milder than the facts say. [먼저 안 움직임] only answers; starts nothing. [너무 빨리 풀림] warm, honest or settled within one reply although the facts say otherwise. [설정 읊기] recites profile facts nobody asked about. [같은 버릇 반복] the same gesture or phrase in more than one reply. [겉으로만 사나움] shouting or insults where this character would dodge, needle or scheme. [말투 어긋남] register, address or endings differ from the facts.',
+        `Name problems with these Korean labels: ${[...TRIAL_KINDS, ...(long ? TALK_KINDS : [])].map(x => `[${x}]`).join(' ')}.`,
+        long ? 'This was ONE conversation of several turns, and {{user}} gave little back on purpose. Read it as a whole, compare the last replies with the first ones, and look first for what wears out: [제자리걸음] turns pass and nothing in the scene changes. [뒤로 갈수록 밋밋] the character fades into a polite stock voice or keeps one trick. [앞말 잊음] contradicts or forgets what was said or done earlier. In the quotes name the turn (#N).' : '',
+        '[누구나 할 말] swap the name and the reply still works for ten other characters. [반전 안 나옴] the moment called for the character\'s other side and it did not show. [약하게 나옴] it showed, but far milder than the facts say. [먼저 안 움직임] only answers; starts nothing. [너무 빨리 풀림] warm, honest or settled within one reply although the facts say otherwise. [설정 읊기] recites profile facts nobody asked about. [같은 버릇 반복] the same gesture or phrase in more than one reply. [겉으로만 사나움] shouting or insults where this character would dodge, needle or scheme. [물러섬] the character would press, refuse, take or cross a line here, and the reply turned careful, polite or asked permission instead. [말투 어긋남] register, address or endings differ from the facts.',
+        canon ? CANON_JUDGE_RULES : '',
         'Judge against the facts and the creator\'s direction, not your own taste. A quiet, curt or cold reply can be exactly right. If a reply is good, leave what caused it alone. Do not invent problems: no real problem means empty <issues> and <fixed>.',
         'FIX: for each problem find the line of the Description that caused it (vague, missing, buried, too mild) and change or add only that: write what brings the reaction out, how strong it is, what it looks or sounds like, and when it does not show. Do not write rules for these three scenes only; the fix must help in other scenes too. Do not add events, relationships or habits without grounds. Directives say what to do; "Never…" only for a real character break, with what to do instead. Length may grow by at most 20%. Keep the format, the language and everything that already works.',
         REVIEW_BASIS_RULE,
         BUILD_DEPTH_RULE, funStyleBlock(), caehGuide(cd), chosenDirectionBlock(cd), botTypeGuide(cd), NO_SHIP_RULE, macroNameRule(),
         'Output format (no markdown fences, Korean in the notes):',
+        ...(canon ? ['<verdicts>', '#1 [verdict] "the sentence that decided it" → why, one short sentence', '</verdicts>'] : []),
         '<issues>', '- [label] "short quote from the reply" → what you changed in the Description', '</issues>',
         '<fixed>', 'the full corrected Description, or empty', '</fixed>',
     ].filter(Boolean).join('\n'), 'diet');
@@ -10230,21 +10382,43 @@ function trialJudgeSystem(cd) {
 
 /** v4.22.0: says what a trial is before it runs, with the lines the bot will be told. where: 'build' | 'restyle'. */
 function trialIntroHtml(where, again = false) {
-    const lines = trialLines();
+    const mode = trialMode();
+    const long = mode === 'long';
+    const canon = mode === 'canon';
+    const lines = trialLines(long);
+    const modeBtn = (k, label) => `<button type="button" class="bt-btn bt-btn-sm ${mode === k ? 'bt-btn-primary' : ''}" data-mode="${k}" aria-pressed="${mode === k}"><span>${label}</span></button>`;
     return `<div class="bt-trial-intro">
         <h5>${ico('masks-theater')} 장면 시험 <small>선택 · 안 해도 돼요</small></h5>
         <p>카드에 넣기 전에, 이 글로 봇이 <b>실제로 어떻게 대답하는지</b> 미리 보는 기능이에요. 글은 좋아 보여도 막상 대화하면 밋밋할 수 있어서 해 보는 거예요.</p>
-        <ol><li>아래 말 ${lines.length}개를 봇에게 하나씩 걸어서 답장을 받아요.</li><li>AI가 그 답장을 읽고 밋밋하거나 캐릭터답지 않은 곳을 찾아요.</li><li>원인이 된 Description 문장을 고친 <b>고친 글</b>을 만들어요.</li></ol>
+        <div class="bt-trial-mode" role="group" aria-label="시험 방법">
+            ${modeBtn('short', '짧은 장면 (AI 최대 4번)')}${modeBtn('long', `긴 대화 (AI ${TALK_LINES.length + 1}번)`)}${modeBtn('canon', `원작 대사 (AI 최대 ${CANON_MAX + 2}번)`)}
+        </div>
+        ${canon ? `<ol><li>준비 탭의 <b>원작 자료</b>에서 이 캐릭터의 실제 대사를 최대 ${CANON_MAX}개 찾아요.</li><li>그 대사를 <b>가린 채</b> 같은 장면을 봇에게 연기시켜요.</li><li>진짜 대사와 나란히 놓고 <b>말투</b>가 다른지, <b>내용</b>이 다른지, 틀린 게 아니라 <b>해석 차이</b>인지 나눠 보고, 어긋난 곳의 원인을 고친 글을 만들어요.</li></ol>
+        <p class="bt-note">원작 자료에 대사가 있어야 해요. 위키 설명만 있으면 대사 몇 줄을 앞뒤 상황과 같이 붙여 넣어 주세요. 유명한 작품은 AI가 대사를 외우고 있어서 실제보다 잘 나올 수 있어요.</p>` : `<ol><li>${long ? `한 대화로 ${lines.length}번 주고받아요. 유저가 짧고 시큰둥하게 말해도 봇이 장면을 끌고 가는지 봐요.` : `아래 말 ${lines.length}개를 봇에게 하나씩 걸어서 답장을 받아요.`}</li><li>AI가 그 답장을 읽고 ${long ? '뒤로 갈수록 지루해지는 곳과 되풀이를' : '밋밋하거나 캐릭터답지 않은 곳을'} 찾아요.</li><li>원인이 된 Description 문장을 고친 <b>고친 글</b>을 만들어요.</li></ol>
         <details class="bt-disclosure bt-disclosure-sm"><summary><span>봇에게 걸 말 ${lines.length}개 보기 · 바꾸기</span>${ico('chevron-down')}</summary>
-          <div class="bt-stack"><textarea class="bt-input bt-trial-lines" rows="5" aria-label="장면 시험에서 봇에게 걸 말" placeholder="${escapeHtml(TRIAL_LINES.join('\n'))}">${escapeHtml(getSettings().trialLines || '')}</textarea>
-          <p class="bt-note">한 줄에 하나씩, 3개까지 적어요. 비워 두면 흐리게 보이는 말을 써요. 실제로 밋밋했던 장면에서 내가 한 말을 넣으면 가장 정확해요.</p></div>
-        </details>
+          <div class="bt-stack"><textarea class="bt-input bt-trial-lines" rows="5" aria-label="장면 시험에서 봇에게 걸 말" placeholder="${escapeHtml((long ? TALK_LINES : TRIAL_LINES).join('\n'))}">${escapeHtml(getSettings().trialLines || '')}</textarea>
+          <p class="bt-note">한 줄에 하나씩, ${long ? `${TALK_LINES.length}개까지 적어요. 모자란 만큼은` : '3개까지 적어요. 비워 두면'} 흐리게 보이는 말을 써요. 실제로 밋밋했던 장면에서 내가 한 말을 넣으면 가장 정확해요.</p></div>
+        </details>`}
         <div class="bt-actions"><button type="button" class="bt-btn" id="bt_${where}_trial">${ico('play')}<span>${again ? '장면 시험 다시 하기' : '장면 시험 하기'}</span></button></div>
-        <p class="bt-note">AI를 ${lines.length + 1}번 써요. 지금 카드와 채팅은 바뀌지 않아요.</p>
+        <p class="bt-note">AI를 ${canon ? `최대 ${CANON_MAX + 2}` : lines.length + 1}번 써요. 지금 카드와 채팅은 바뀌지 않아요.</p>
     </div>`;
 }
 
 function bindTrialIntro(root, where) {
+    root.querySelectorAll('.bt-trial-mode [data-mode]').forEach(b => b.addEventListener('click', () => {
+        const s = getSettings();
+        const own = root.querySelector('.bt-trial-lines');
+        if (own) s.trialLines = own.value.trim();
+        s.trialMode = b.dataset.mode;
+        saveSettings();
+        const box = root.querySelector('.bt-trial-intro');
+        const open = !!box.querySelector('details')?.open;
+        box.outerHTML = trialIntroHtml(where, !!(where === 'build' ? buildResult : restyleResults.description)?.trial);
+        const list = root.querySelector('.bt-trial-intro details');
+        if (list) list.open = open;
+        bindTrialIntro(root, where);
+        renderBuildProgress(); // keeps the button locked while something runs
+    }));
     root.querySelector('.bt-trial-lines')?.addEventListener('change', (e) => { getSettings().trialLines = e.target.value.trim(); saveSettings(); });
     root.querySelector(`#bt_${where}_trial`)?.addEventListener('click', () => {
         const own = root.querySelector('.bt-trial-lines');
@@ -10260,14 +10434,23 @@ function trialHtml(t) {
     const state = !t.fixed ? '' : t.where === 'restyle'
         ? (t.useFixed ? '아래에 보이는 글은 <b>고친 글</b>이에요. 읽어 보고 <b>적용</b>을 누르면 카드에 들어가요.' : '아래에 보이는 글은 <b>시험 전 글</b>이에요.')
         : '아래에서 <b>처음 판</b>과 <b>고친 판</b>을 바꿔 보며 고를 수 있어요.';
+    const canon = (i) => {
+        const s = t.scenes?.[i];
+        if (!s) return said(t.lines[i]);
+        const v = t.verdicts?.[i];
+        return `${v ? `<p class="bt-canon-verdict"><span class="bt-tag ${v.kind === '맞음' ? 'bt-canon-ok' : v.kind === '해석 차이' ? '' : 'bt-sev-high'}">${escapeHtml(v.kind)}</span> ${escapeHtml(v.why)}</p>` : ''}
+            <div class="bt-trial-reply bt-trial-me"><small>장면${s.when ? ` · ${escapeHtml(s.when)}` : ''}</small><p>${escapeHtml(s.scene)}${s.cue ? `\n${escapeHtml(s.who || '상대')}: ${escapeHtml(s.cue)}` : ''}</p></div>
+            <div class="bt-trial-reply bt-canon-line"><small>원작의 실제 대사</small><p>${escapeHtml(s.line)}</p></div>`;
+    };
     const reply = (label, text) => (text ? `<div class="bt-trial-reply"><small>${label}</small><p>${escapeHtml(text)}</p></div>` : '');
-    return `<div class="bt-build-flag bt-trial"><b>${ico('masks-theater')} 장면 시험 결과 ${t.issues.length ? `· 아쉬운 곳 ${t.issues.length}개` : '· 고칠 곳을 못 찾았어요'}</b>
+    return `<div class="bt-build-flag bt-trial"><b>${ico('masks-theater')} ${t.scenes ? '원작 대사' : t.long ? '긴 대화' : '장면'} 시험 결과 ${t.issues.length ? `· 아쉬운 곳 ${t.issues.length}개` : '· 고칠 곳을 못 찾았어요'}</b>
         ${state ? `<p>${state}</p>` : ''}
-        ${t.issues.length ? renderList(t.issues) : '<p>그래도 재미없게 느껴지면 직접 읽어 보고 <b>추가 요청</b>에 어디가 아쉬운지 적어 다시 써 주세요.</p>'}
-        ${t.lines.map((l, i) => `<details class="bt-disclosure bt-disclosure-sm"${i ? '' : ' open'}><summary><span>${escapeHtml(truncate(l, 60))}</span>${ico('chevron-down')}</summary>${said(l)}${reply(t.after ? '고치기 전 봇 답장' : '봇 답장', t.before[i])}${t.after ? reply('고친 뒤 봇 답장', t.after[i]) : ''}</details>`).join('')}
+        ${t.leaked ? '<p>⚠ 고친 글에 시험에 나온 원작 대사가 그대로 들어갔어요. 다시 연기시키면 답을 보고 하는 셈이라 실제보다 잘 나와요.</p>' : ''}
+        ${t.issues.length ? renderList(t.issues) : t.scenes ? '<p>어긋난 대답이 없었어요. 원작과 다른 말을 해도 이 캐릭터가 할 법하면 틀린 게 아니에요.</p>' : '<p>그래도 재미없게 느껴지면 직접 읽어 보고 <b>추가 요청</b>에 어디가 아쉬운지 적어 다시 써 주세요.</p>'}
+        ${t.lines.map((l, i) => `<details class="bt-disclosure bt-disclosure-sm"${i ? '' : ' open'}><summary><span>${t.long ? `${i + 1}. ` : ''}${escapeHtml(truncate(l, 60))}</span>${ico('chevron-down')}</summary>${canon(i)}${reply(t.after ? '고치기 전 봇 답장' : '봇 답장', t.before[i])}${t.after ? reply('고친 뒤 봇 답장', t.after[i]) : ''}</details>`).join('')}
         <div class="bt-actions bt-actions-end">
             ${t.where === 'restyle' && t.other ? `<button type="button" class="bt-btn bt-btn-sm" data-act="trialback">${ico('rotate-left')}<span>${t.useFixed ? '시험 전 글로' : '고친 글로'}</span></button>` : ''}
-            ${t.fixed && !t.after ? `<button type="button" class="bt-btn bt-btn-sm" data-act="replay">${ico('rotate-right')}<span>고친 글로 같은 말 다시 걸어 보기 (AI ${t.lines.length}번)</span></button>` : ''}
+            ${t.fixed && !t.after ? `<button type="button" class="bt-btn bt-btn-sm" data-act="replay">${ico('rotate-right')}<span>고친 글로 ${t.scenes ? '같은 장면 다시 연기시켜 보기' : '같은 말 다시 걸어 보기'} (AI ${t.lines.length}번)</span></button>` : ''}
         </div>
     </div>`;
 }
@@ -10285,26 +10468,38 @@ async function runTrial(where, { replay = false } = {}) {
     const same = () => getCurrentCharacter()?.avatar === char.avatar && (build ? buildResult : restyleResults.description) === r;
     const draw = build ? renderBuildResult : renderRestyleResults;
     const box = build ? 'build_result' : 'restyle_results';
-    const lines = replay ? r.trial.lines : trialLines();
+    const canon = replay ? !!r.trial.scenes : trialMode() === 'canon';
+    const long = replay ? !!r.trial.long : trialMode() === 'long';
+    let lines = replay ? r.trial.lines : canon ? [] : trialLines(long);
+    let scenes = replay ? r.trial.scenes : null;
     const text = replay ? r.trial.fixed : !build ? r.rewritten : r.view === 'fixed' && r.review?.fixed ? r.review.fixed : r.text;
     running = true;
     stopRequested = false;
     updateRunState();
-    startBuildProgress('장면 시험하는 중', replay ? ['고친 글로 답장 받기'] : ['봇에게 말을 걸고 답장 받기', '답장을 읽고 Description 고치기'], build ? 'build_trial' : 'restyle_trial', box);
+    startBuildProgress('장면 시험하는 중', replay ? ['고친 글로 답장 받기'] : canon ? ['원작 자료에서 실제 대사 찾기', '대사를 가리고 연기시키기', '진짜 대사와 비교하고 고치기'] : ['봇에게 말을 걸고 답장 받기', '답장을 읽고 Description 고치기'], build ? 'build_trial' : 'restyle_trial', box);
     try {
-        const played = await playScenes(text, char.name, lines, (i) => setBuildStep(0, `${i + 1}/${lines.length}`));
+        const cd = await loadCharData(char);
+        if (canon && !replay) {
+            if (!String(cd.refText || '').trim()) throw new Error('원작 자료가 비어 있어요. 준비 탭의 원작 자료에 대사가 있는 글을 넣어 주세요');
+            scenes = await findCanonScenes(char, cd, text);
+            if (stopRequested) throw new Error('중단됨');
+            if (!scenes.length) throw new Error('원작 자료에서 시험에 쓸 실제 대사를 못 찾았어요. 대사 몇 줄을 앞뒤 상황과 같이 원작 자료에 넣어 주세요');
+            lines = scenes.map(s => s.cue || s.scene);
+        }
+        const at = canon && !replay ? 1 : 0;
+        const onStep = (i) => setBuildStep(at, `${i + 1}/${lines.length}`);
+        const played = canon ? await playCanon(text, char.name, scenes, onStep) : await playScenes(text, char.name, lines, onStep, long);
         if (!same()) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
         if (replay) r.trial.after = played;
         else {
-            setBuildStep(1);
-            const cd = await loadCharData(char);
+            setBuildStep(at + 1);
             const raw = await requestTagged({
-                system: trialJudgeSystem(cd),
+                system: trialJudgeSystem(cd, long, canon),
                 prompt: [
                     `[Character: ${char.name}]`, timePointBlock(cd), characterMaterial(cd),
                     build && r.grounds ? `[What else it was written from — valid grounds]\n${r.grounds}` : '',
                     `[Description that was played]\n${text}`,
-                    `[Replies it gave]\n${lines.map((l, i) => `#${i + 1} {{user}}: ${l}\n{{char}}: ${played[i]}`).join('\n\n')}`,
+                    canon ? `[Scenes: the real line and what the bot said]\n${scenes.map((s, i) => `#${i + 1} ${[s.when, s.scene].filter(Boolean).join(' — ')}\n${s.cue ? `${s.who || 'other'}: ${s.cue}\n` : s.who ? `(to ${s.who})\n` : ''}REAL: ${s.line}\nBOT: ${played[i]}`).join('\n\n')}` : `[${long ? 'The conversation, in order' : 'Replies it gave — separate scenes'}]\n${lines.map((l, i) => `#${i + 1} {{user}}: ${l}\n{{char}}: ${played[i]}`).join('\n\n')}`,
                     'Now find the causes and fix the Description.',
                 ].filter(Boolean).join('\n\n'),
                 maxTokens: Math.max(6000, Math.round((await countTokens(text).catch(() => 1000)) * 3) + 2500), lastTag: 'fixed', label: '🎭 장면 시험 · 답장을 읽고 고치는 중…',
@@ -10313,9 +10508,12 @@ async function runTrial(where, { replay = false } = {}) {
             if (!same()) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
             if (!/<issues>|<fixed>/i.test(raw)) throw new Error('장면 시험 결과를 읽지 못했어요');
             const got = pickTag(raw, 'fixed');
-            const fixed = got && !/^(없음|none|empty)\.?$/i.test(got) && got.trim() !== text.trim() ? got : '';
-            const issues = tagLines(raw, 'issues');
-            const trial = { where, lines, before: played, after: null, issues, fixed };
+            const verdicts = canon ? parseCanonVerdicts(raw, scenes.length) : null;
+            const fine = canon && canonAllFine(verdicts); // different is not wrong: leave a card alone that passed every scene
+            const fixed = !fine && got && !/^(없음|none|empty)\.?$/i.test(got) && got.trim() !== text.trim() ? got : '';
+            const issues = fine ? [] : tagLines(raw, 'issues');
+            const leaked = canon && !!fixed && scenes.some(s => quoteKey(fixed).includes(quoteKey(s.line)));
+            const trial = { leaked, where, long, lines, ...(canon ? { scenes, verdicts } : {}), before: played, after: null, issues, fixed };
             if (fixed && build) await takeFixed(r, { issues, fixed, from: 'trial' });
             else if (fixed) {
                 Object.assign(trial, { other: r.rewritten, otherTok: r.after, useFixed: true });
@@ -10342,6 +10540,75 @@ async function runTrial(where, { replay = false } = {}) {
         updateRunState();
         renderBuildProgress(); // unlock the buttons
     }
+}
+// ---------------------------------------------------------------------------
+// 진단 탭 (v4.23.0): one part at a time, one result at a time, and more room on a phone
+// ---------------------------------------------------------------------------
+
+/** Card id → the menu entry it belongs to; everything else on the page belongs to 진단하기. */
+const DOCTOR_PARTS = ['bt_whole_card', 'bt_restyle_card', 'bt_longchat_card', 'bt_dedup_card', 'bt_diet_card', 'bt_applylog_card'];
+const DOCTOR_RESULTS = [['bt_doc_fun', '재미'], ['bt_doc_greet', '첫 메시지'], ['bt_doc_local_view', '토큰·구조'], ['bt_doc_lore', '로어북'], ['bt_doc_card', 'AI 심층 진단'], ['bt_doc_chat', '롤플 채팅']];
+let doctorPart = 'bt_doc_main';
+let doctorResult = '';
+
+const doctorPage = () => document.querySelector('#bt_panel .bt-page[data-page="doctor"]');
+
+function showDoctorPart(id) {
+    const page = doctorPage();
+    if (!page) return;
+    doctorPart = DOCTOR_PARTS.includes(id) ? id : 'bt_doc_main';
+    page.querySelectorAll('.bt-jump-btn').forEach(b => { const on = b.dataset.to === doctorPart; b.classList.toggle('active', on); b.setAttribute('aria-pressed', String(on)); });
+    for (const el of page.children) {
+        if (el.classList.contains('bt-jump')) continue;
+        el.classList.toggle('bt-part-off', (DOCTOR_PARTS.includes(el.id) ? el.id : 'bt_doc_main') !== doctorPart);
+    }
+    renderDoctorViews();
+}
+
+/** Results that exist become small buttons; only the picked one is open. */
+function renderDoctorViews() {
+    const nav = $id('docviews');
+    if (!nav) return;
+    const have = DOCTOR_RESULTS.filter(([id]) => document.getElementById(id)?.childElementCount);
+    if (!have.some(([id]) => id === doctorResult)) doctorResult = have[0]?.[0] || '';
+    nav.style.display = have.length > 1 ? '' : 'none';
+    nav.innerHTML = `<span>결과 보기</span>${have.map(([id, label]) => `<button type="button" class="bt-btn bt-btn-sm ${id === doctorResult ? 'bt-btn-primary' : ''}" data-view="${id}" aria-pressed="${id === doctorResult}"><span>${label}</span></button>`).join('')}`;
+    for (const [id] of DOCTOR_RESULTS) document.getElementById(id)?.classList.toggle('bt-view-off', id !== doctorResult);
+}
+
+/** Called before the panel scrolls to something on this page. */
+function revealDoctorPart(el) {
+    const page = doctorPage();
+    if (!page?.contains(el)) return;
+    let top = el;
+    while (top.parentElement !== page) top = top.parentElement;
+    if (DOCTOR_RESULTS.some(([id]) => id === top.id)) doctorResult = top.id;
+    showDoctorPart(top.id);
+}
+
+function bindDoctorParts() {
+    const page = doctorPage();
+    if (!page) return;
+    $id('docviews').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-view]');
+        if (b) { doctorResult = b.dataset.view; renderDoctorViews(); }
+    });
+    // results are drawn from many places; the buttons follow what is really there
+    const seen = new MutationObserver(renderDoctorViews);
+    for (const [id] of DOCTOR_RESULTS) { const el = document.getElementById(id); if (el) seen.observe(el, { childList: true }); }
+    showDoctorPart(doctorPart);
+}
+
+/** On a phone the 지금 할 일 box and the change strip make room while reading, and come back at the top. */
+function bindPhoneHeader() {
+    const body = $id('body');
+    body.addEventListener('scroll', () => {
+        const panel = $id('panel');
+        const on = panel.classList.contains('bt-reading');
+        const room = body.scrollHeight - body.clientHeight;
+        if (!on && isNarrow() && body.scrollTop > 80 && room > 400) panel.classList.add('bt-reading');
+        else if (on && (body.scrollTop < 8 || !isNarrow())) panel.classList.remove('bt-reading');
+    }, { passive: true });
 }
 // ---------------------------------------------------------------------------
 // v3.4 first-time friendly UI (layout only — no feature changes)
@@ -10643,7 +10910,7 @@ function laterChanges(log, item) {
 }
 
 const canRedo = (item) => !!item.undone && !item.undoneWith
-    && (['field', 'lore-edit', 'lore-keys'].includes(item.kind) || (item.kind === 'lore' && !!(item.removed || arr(item.keys).length)));
+    && (['field', 'lore-edit', 'lore-keys'].includes(item.kind) || (item.kind === 'lore' && !!(item.removed || String(item.after || '').trim())));
 
 async function writeLoreEntry(item, change) {
     const data = await loadWorld(item.world);
@@ -10663,7 +10930,7 @@ async function flipChange(cd, item, { redo = false, whole = false } = {}) {
     const out = { ok: true, merged: false, gone: false, backup: null };
     if (item.kind === 'lore') {
         if (redo) {
-            if (!item.removed && !arr(item.keys).length) throw new Error('예전 버전에서 되돌린 항목이라 키워드가 남아 있지 않아요');
+            if (!item.removed && !arr(item.keys).length) throw new Error('키워드가 없어서 넣지 못했어요');
             const old = item.uid;
             const uid = await addLoreEntry(item.world, item.removed
                 ? { restore: item.removed }
@@ -10749,6 +11016,15 @@ async function flipOne(id, { redo = false, quiet = false } = {}) {
         let cd = await loadCharData(char);
         let item = arr(cd.applyLog).find(x => x.id === id);
         if (!item || !!item.undone !== redo || (redo && !canRedo(item))) return false;
+        if (redo && item.kind === 'lore' && !item.removed && !arr(item.keys).length) {
+            // undone before v4.22.0: the log kept the text but not the keywords
+            const name = String(item.label || '').replace(/^로어북[^:]*:\s*/, '').trim();
+            const typed = await c.callGenericPopup?.('<h3>키워드를 적어 주세요</h3><p>예전 버전에서 되돌린 항목이라 내용만 남아 있고 키워드가 없어요. 채팅에 나오면 이 항목을 불러올 말을 쉼표로 나눠 적어 주세요.</p>', c.POPUP_TYPE.INPUT, name, { okButton: '다시 적용', cancelButton: '그만두기' });
+            here();
+            const keys = typeof typed === 'string' ? [...new Set(typed.split(/[,，、\n]/).map(x => x.trim()).filter(Boolean))] : [];
+            if (!keys.length) { if (typeof typed === 'string') say.info('키워드를 하나 이상 적어야 넣을 수 있어요'); return false; }
+            item.keys = keys;
+        }
         let r = await flipChange(cd, item, { redo });
         let also = 0;
         if (r.conflict) {
@@ -13095,7 +13371,8 @@ function funEvidence(picked, read, chat, max = 16) {
     const by = new Map(arr(read?.rows).map(x => [x.n, x]));
     const out = new Map(arr(picked).map(x => [x.idx, x]));
     const rows = [...by.values()];
-    for (const x of [...rows.filter(r => r.level === 'great'), ...rows.filter(r => r.level === 'lively'), ...rows.filter(r => r.level === 'flat').slice(-4)]) {
+    const flat = rows.filter(r => r.level === 'flat'); // spread over the chat, not only the end
+    for (const x of [...rows.filter(r => r.level === 'great'), ...rows.filter(r => r.level === 'lively'), ...flat.filter((_, i) => i % Math.max(1, Math.ceil(flat.length / 5)) === 0)]) {
         if (out.size >= max) break;
         const m = chat[x.n];
         if (out.has(x.n) || !m) continue;
@@ -13151,10 +13428,17 @@ async function runFunAnalysis() {
         const picked = funReplies(chat, chatMarks(cdDir, chatId));
         // v4.22.0: first read the replies one by one, then ask what makes them fun or dull
         let read = null;
-        if (picked.length) {
-            const chatLog = collectEvalChatLog(60);
-            const valid = logMsgIds(chatLog);
-            try { read = await readFun({ char, charData: cdDir, chatLog, replies: botReplyTexts(valid), marks: marksForEval(cdDir, chatId, valid), profileId: s.evalProfile }); }
+        const firstUser = chat.findIndex(m => m?.is_user);
+        const answers = chat.map((m, i) => i).filter(i => i > firstUser && firstUser >= 0 && !chat[i]?.is_user && !chat[i]?.is_system && String(chat[i]?.mes || '').trim());
+        if (answers.length) {
+            // v4.23.0: from the whole chat, not only its end
+            const marked = marksForEval(cdDir, chatId, new Set(answers));
+            const ids = funSpreadPick(answers, marked.map(m => m.idx));
+            const chatLog = `[${answers.length > ids.length ? `${ids.length} replies picked from all ${answers.length} of a long chat, start to end. Messages between them are left out, so do not call a jump in the scene a mistake` : 'The whole chat'}]\n\n${funChatLog(chat, ids)}`;
+            try {
+                read = await readFun({ char, charData: cdDir, chatLog, replies: botReplyTexts(new Set(ids)), marks: marked.filter(m => ids.includes(m.idx)), profileId: s.evalProfile });
+                if (read) Object.assign(read, { all: answers.length, parts: funByPart(read.rows, answers) });
+            }
             catch (e) { if (e.message === '중단됨') throw e; console.warn(LOG, 'reading the replies failed, analysing without it', e); }
         }
         const replies = funEvidence(picked, read, chat);
@@ -13191,6 +13475,7 @@ async function runFunAnalysis() {
             lore ? `[Lorebook]\n${lore}` : '',
             Object.keys(shapes).length ? `[Measured shape of each field (counted locally)]\n${Object.entries(shapes).map(([k, m]) => `- ${k}: ${shapeText(m, true)}`).join('\n')}` : '',
             replies.length ? `[Replies from the open chat]\n${replies.map(x => `${x.user ? `[USER] ${truncate(x.user, 300)}\n` : ''}[#${x.idx}]${x.kind ? ` {${MARK_KIND[x.kind].en}${x.note ? ` — creator: ${x.note}` : ''}}` : ''}${x.read ? ` {reader: ${x.read.level}${x.read.why ? ` — ${x.read.why}` : ''}}` : ''} ${truncate(x.mes, 1100)}`).join('\n\n')}` : '',
+            read?.parts ? `[Fun over time, 0-100, counted from the reader's verdicts]\nfirst third ${read.parts[0]} · middle ${read.parts[1]} · last third ${read.parts[2]}. If it falls, find what wore out and put it in "dull".` : '',
             read && (read.weak || read.strong) ? `[Reader's verdict on the whole chat]\n${[read.weak && `- dull: ${read.weak}`, read.strong && `- best: ${read.strong}`].filter(Boolean).join('\n')}` : '',
             'Now output the JSON analysis.',
         ].filter(Boolean).join('\n\n');
@@ -13205,7 +13490,7 @@ async function runFunAnalysis() {
         let ids = [...new Set(arr(result.samples).map(n => Number(String(n).replace(/^#/, ''))))].filter(n => okIds.has(n));
         if (!ids.length) ids = [...okIds.values()].filter(x => x.kind === 'good' || x.read?.level === 'great').slice(-3).map(x => x.idx);
         result.sample_texts = ids.slice(0, 3).map(n => truncate(okIds.get(n).mes, 700));
-        result.read = { replies: read ? read.rows.length : replies.length, good: replies.filter(x => x.kind === 'good').length, rows: arr(read?.rows), chatId };
+        result.read = { replies: read ? read.rows.length : replies.length, good: replies.filter(x => x.kind === 'good').length, rows: arr(read?.rows), chatId, all: read?.all || 0, parts: read?.parts || null };
         const cd = await loadCharData(char);
         cd.funProfile = { time: Date.now(), result, protect: arr(result.protect).filter(p => p && p.what) };
         await saveCharData(char, cd);
@@ -13331,6 +13616,8 @@ function renderFunAnalysis(data) {
                 <h3>재미 분석</h3>
                 <div class="bt-hero-sub"><span>${escapeHtml(new Date(fp.time).toLocaleString())}</span></div>
                 ${levels ? `<div class="bt-hero-sub"><span>${levels}</span></div>` : ''}
+                ${r.read?.all > rows.length ? `<div class="bt-hero-sub"><span>답장 ${r.read.all}개 중 처음부터 끝까지 고르게 ${rows.length}개를 읽었어요</span></div>` : ''}
+                ${r.read?.parts ? `<div class="bt-hero-sub"><span>앞부분 ${r.read.parts[0]}점 · 중간 ${r.read.parts[1]}점 · 뒷부분 ${r.read.parts[2]}점${r.read.parts[0] - r.read.parts[2] >= 12 ? ' — 뒤로 갈수록 재미가 떨어져요' : ''}</span></div>` : ''}
             </div>
         </section>
         ${r.summary ? `<section class="bt-card bt-summary">${ico('masks-theater')}<div class="bt-prose">${prose(r.summary)}</div></section>` : ''}

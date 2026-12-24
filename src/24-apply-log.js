@@ -90,7 +90,7 @@ function laterChanges(log, item) {
 }
 
 const canRedo = (item) => !!item.undone && !item.undoneWith
-    && (['field', 'lore-edit', 'lore-keys'].includes(item.kind) || (item.kind === 'lore' && !!(item.removed || arr(item.keys).length)));
+    && (['field', 'lore-edit', 'lore-keys'].includes(item.kind) || (item.kind === 'lore' && !!(item.removed || String(item.after || '').trim())));
 
 async function writeLoreEntry(item, change) {
     const data = await loadWorld(item.world);
@@ -110,7 +110,7 @@ async function flipChange(cd, item, { redo = false, whole = false } = {}) {
     const out = { ok: true, merged: false, gone: false, backup: null };
     if (item.kind === 'lore') {
         if (redo) {
-            if (!item.removed && !arr(item.keys).length) throw new Error('예전 버전에서 되돌린 항목이라 키워드가 남아 있지 않아요');
+            if (!item.removed && !arr(item.keys).length) throw new Error('키워드가 없어서 넣지 못했어요');
             const old = item.uid;
             const uid = await addLoreEntry(item.world, item.removed
                 ? { restore: item.removed }
@@ -196,6 +196,15 @@ async function flipOne(id, { redo = false, quiet = false } = {}) {
         let cd = await loadCharData(char);
         let item = arr(cd.applyLog).find(x => x.id === id);
         if (!item || !!item.undone !== redo || (redo && !canRedo(item))) return false;
+        if (redo && item.kind === 'lore' && !item.removed && !arr(item.keys).length) {
+            // undone before v4.22.0: the log kept the text but not the keywords
+            const name = String(item.label || '').replace(/^로어북[^:]*:\s*/, '').trim();
+            const typed = await c.callGenericPopup?.('<h3>키워드를 적어 주세요</h3><p>예전 버전에서 되돌린 항목이라 내용만 남아 있고 키워드가 없어요. 채팅에 나오면 이 항목을 불러올 말을 쉼표로 나눠 적어 주세요.</p>', c.POPUP_TYPE.INPUT, name, { okButton: '다시 적용', cancelButton: '그만두기' });
+            here();
+            const keys = typeof typed === 'string' ? [...new Set(typed.split(/[,，、\n]/).map(x => x.trim()).filter(Boolean))] : [];
+            if (!keys.length) { if (typeof typed === 'string') say.info('키워드를 하나 이상 적어야 넣을 수 있어요'); return false; }
+            item.keys = keys;
+        }
         let r = await flipChange(cd, item, { redo });
         let also = 0;
         if (r.conflict) {

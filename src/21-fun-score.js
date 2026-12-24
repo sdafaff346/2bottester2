@@ -88,6 +88,46 @@ function funReadPick(replies, marks, chat) {
     return { ids: keep.sort((a, b) => a - b), pool };
 }
 
+/**
+ * v4.23.0: which replies to read when the whole chat matters: marked ones, the latest, and the rest spread evenly
+ * from start to end. `idx` = bot replies after the first {{user}} message, in order.
+ */
+function funSpreadPick(idx, marked = [], max = FUN_READ_MAX) {
+    if (idx.length <= max) return [...idx];
+    const keep = new Set(idx.filter(n => marked.includes(n)).slice(-Math.floor(max * 0.6)));
+    for (const n of idx.slice(-8)) if (keep.size < max) keep.add(n);
+    const rest = idx.filter(n => !keep.has(n));
+    const left = Math.min(rest.length, max - keep.size);
+    for (let i = 0; i < left; i++) keep.add(rest[Math.floor((i + 0.5) * rest.length / left)]);
+    return [...keep].sort((a, b) => a - b);
+}
+
+/** Numbered log of the picked replies, each with the two messages before it; the gaps say how much was left out. */
+function funChatLog(chat, ids) {
+    const ok = (m) => m && !m.is_system && typeof m.mes === 'string';
+    const pick = new Set(ids);
+    const show = new Set(ids);
+    chat.forEach((m, i) => { if (ok(m) && m.is_user && show.size < ids.length + 3) show.add(i); }); // {{user}} sets up the situation at the start
+    for (const n of ids) for (let i = n - 1, k = 0; i >= 0 && k < 2; i--) if (ok(chat[i])) { show.add(i); k++; }
+    const out = []; let last = -1;
+    for (const i of [...show].sort((a, b) => a - b)) {
+        const gap = chat.slice(last + 1, i).filter(ok).length;
+        if (gap) out.push(`[… ${gap} messages not shown …]`);
+        out.push(evalLine({ m: chat[i], idx: i }, pick.has(i) ? 1500 : 500));
+        last = i;
+    }
+    return out.join('\n\n');
+}
+
+/** Mean level of the first, middle and last third of the chat. null when too few replies were read to compare. */
+function funByPart(rows, idx) {
+    if (idx.length < 15) return null;
+    const cut = [idx[Math.floor(idx.length / 3)], idx[Math.floor(idx.length * 2 / 3)]];
+    const parts = [[], [], []];
+    for (const x of arr(rows)) parts[x.n < cut[0] ? 0 : x.n < cut[1] ? 1 : 2].push(FUN_LEVEL[x.level].v);
+    return parts.every(p => p.length >= 3) ? parts.map(p => Math.round(p.reduce((a, b) => a + b, 0) / p.length)) : null;
+}
+
 /** Earlier scores the creator gave this character, so the reader learns this creator's taste. */
 function funTasteBlock(cd, exceptKey = '') {
     const list = arr(cd?.funRatings).filter(x => x.key !== exceptKey).slice(0, 6);

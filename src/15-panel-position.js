@@ -28,6 +28,7 @@ function jumpBarHeight(el) {
 function scrollPanelTo(el) {
     const body = $id('body');
     if (!body || !el) return;
+    revealDoctorPart(el);
     openFoldedAncestors(el);
     const top = el.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 6 - jumpBarHeight(el);
     body.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });

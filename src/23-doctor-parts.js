@@ -1,0 +1,69 @@
+// ---------------------------------------------------------------------------
+// 진단 탭 (v4.23.0): one part at a time, one result at a time, and more room on a phone
+// ---------------------------------------------------------------------------
+
+/** Card id → the menu entry it belongs to; everything else on the page belongs to 진단하기. */
+const DOCTOR_PARTS = ['bt_whole_card', 'bt_restyle_card', 'bt_longchat_card', 'bt_dedup_card', 'bt_diet_card', 'bt_applylog_card'];
+const DOCTOR_RESULTS = [['bt_doc_fun', '재미'], ['bt_doc_greet', '첫 메시지'], ['bt_doc_local_view', '토큰·구조'], ['bt_doc_lore', '로어북'], ['bt_doc_card', 'AI 심층 진단'], ['bt_doc_chat', '롤플 채팅']];
+let doctorPart = 'bt_doc_main';
+let doctorResult = '';
+
+const doctorPage = () => document.querySelector('#bt_panel .bt-page[data-page="doctor"]');
+
+function showDoctorPart(id) {
+    const page = doctorPage();
+    if (!page) return;
+    doctorPart = DOCTOR_PARTS.includes(id) ? id : 'bt_doc_main';
+    page.querySelectorAll('.bt-jump-btn').forEach(b => { const on = b.dataset.to === doctorPart; b.classList.toggle('active', on); b.setAttribute('aria-pressed', String(on)); });
+    for (const el of page.children) {
+        if (el.classList.contains('bt-jump')) continue;
+        el.classList.toggle('bt-part-off', (DOCTOR_PARTS.includes(el.id) ? el.id : 'bt_doc_main') !== doctorPart);
+    }
+    renderDoctorViews();
+}
+
+/** Results that exist become small buttons; only the picked one is open. */
+function renderDoctorViews() {
+    const nav = $id('docviews');
+    if (!nav) return;
+    const have = DOCTOR_RESULTS.filter(([id]) => document.getElementById(id)?.childElementCount);
+    if (!have.some(([id]) => id === doctorResult)) doctorResult = have[0]?.[0] || '';
+    nav.style.display = have.length > 1 ? '' : 'none';
+    nav.innerHTML = `<span>결과 보기</span>${have.map(([id, label]) => `<button type="button" class="bt-btn bt-btn-sm ${id === doctorResult ? 'bt-btn-primary' : ''}" data-view="${id}" aria-pressed="${id === doctorResult}"><span>${label}</span></button>`).join('')}`;
+    for (const [id] of DOCTOR_RESULTS) document.getElementById(id)?.classList.toggle('bt-view-off', id !== doctorResult);
+}
+
+/** Called before the panel scrolls to something on this page. */
+function revealDoctorPart(el) {
+    const page = doctorPage();
+    if (!page?.contains(el)) return;
+    let top = el;
+    while (top.parentElement !== page) top = top.parentElement;
+    if (DOCTOR_RESULTS.some(([id]) => id === top.id)) doctorResult = top.id;
+    showDoctorPart(top.id);
+}
+
+function bindDoctorParts() {
+    const page = doctorPage();
+    if (!page) return;
+    $id('docviews').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-view]');
+        if (b) { doctorResult = b.dataset.view; renderDoctorViews(); }
+    });
+    // results are drawn from many places; the buttons follow what is really there
+    const seen = new MutationObserver(renderDoctorViews);
+    for (const [id] of DOCTOR_RESULTS) { const el = document.getElementById(id); if (el) seen.observe(el, { childList: true }); }
+    showDoctorPart(doctorPart);
+}
+
+/** On a phone the 지금 할 일 box and the change strip make room while reading, and come back at the top. */
+function bindPhoneHeader() {
+    const body = $id('body');
+    body.addEventListener('scroll', () => {
+        const panel = $id('panel');
+        const on = panel.classList.contains('bt-reading');
+        const room = body.scrollHeight - body.clientHeight;
+        if (!on && isNarrow() && body.scrollTop > 80 && room > 400) panel.classList.add('bt-reading');
+        else if (on && (body.scrollTop < 8 || !isNarrow())) panel.classList.remove('bt-reading');
+    }, { passive: true });
+}

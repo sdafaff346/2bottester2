@@ -571,24 +571,9 @@ function bindPanel() {
     const ts = $id('textsize');
     ts.value = s.textSize || 'md';
     ts.addEventListener('change', () => { s.textSize = ts.value; $id('panel').dataset.textsize = ts.value; saveSettings(); });
-    document.querySelectorAll('#bt_panel .bt-jump-btn').forEach(b => b.addEventListener('click', () => scrollPanelTo(document.getElementById(b.dataset.to))));
-    // highlight the section currently under the jump bar of the visible page
-    const spy = () => {
-        const body = $id('body');
-        const page = [...document.querySelectorAll('#bt_panel .bt-page')].find(p => p.style.display !== 'none');
-        const jumpBtns = page ? [...page.querySelectorAll('.bt-jump-btn')] : [];
-        if (!body || !jumpBtns.length) return;
-        const line = body.getBoundingClientRect().top + page.querySelector('.bt-jump').offsetHeight + 24;
-        let cur = jumpBtns[0];
-        for (const b of jumpBtns) {
-            const el = document.getElementById(b.dataset.to);
-            if (el && el.offsetParent && el.getBoundingClientRect().top <= line) cur = b;
-        }
-        jumpBtns.forEach(b => b.classList.toggle('active', b === cur));
-    };
-    const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (f => setTimeout(f, 16));
-    $id('body').addEventListener('scroll', () => { if (!spy.q) { spy.q = raf(() => { spy.q = 0; spy(); }); } }, { passive: true });
-    spy();
+    document.querySelectorAll('#bt_panel .bt-jump-btn').forEach(b => b.addEventListener('click', () => { showDoctorPart(b.dataset.to); $id('body').scrollTop = 0; }));
+    bindDoctorParts();
+    bindPhoneHeader();
     ac.addEventListener('change', () => { s.accent = ac.value; $id('panel').dataset.accent = ac.value; applyScheme(); saveSettings(); });
     bindNum('proftokens', 'profileMaxTokens');
     const se = $id('searchengine');

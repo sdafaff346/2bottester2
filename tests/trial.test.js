@@ -77,3 +77,58 @@ test('로어북: 가나가 든 키워드만 있으면 중국어 키워드가 없
     assert.deepStrictEqual(f.loreScripts('図書館の鍵'), ['ja']);
     assert.ok(f.loreScripts('圖書館').includes('zh'));
 });
+
+// v4.23.0
+test('장면 시험 긴 대화: 앞에서 주고받은 말을 같이 보내고, 모자란 말은 기본 말로 채움', async () => {
+    const f = await load(['stripReasoning', 'truncate', 'TRIAL_LINES', 'TALK_LINES', 'trialLines', 'trialSystem', 'playScenes'], `${ARR}
+const st = { trialLines: '가', testProfile: '' }; let stopRequested = false; const calls = []; globalThis.__btLong = calls;
+const getSettings = () => st; const callLLM = async (o) => { calls.push(o); return '답' + calls.length; };`);
+    const lines = f.trialLines(true);
+    assert.deepStrictEqual([lines.length, lines[0]], [f.TALK_LINES.length, '가']);
+    await f.playScenes('x', '미루', ['하나', '둘'], null, true);
+    assert.ok(globalThis.__btLong[1].prompt.startsWith('유저: 하나\n\n미루: 답1\n\n유저: 둘'));
+});
+
+test('원작 대사 시험: 자료에 없는 대사, 카드에 이미 있는 대사, 상황에 답이 새는 장면은 버림', async () => {
+    const f = await load(['quoteKey', 'CANON_MAX', 'parseCanonScenes'], ARR);
+    const ref = '미루가 웃었다. "우산은 네가 써. 난 안 젖어."\n하나: 왜 안 자?\n미루: "별 세고 있었는데 망쳤잖아."\n미루: "그건 내 몫이야, 손대지 마."\n미루: "다시는 부탁하지 않을게."';
+    const block = (scene, cue, line) => `<scene>\nwhen: 초반\nscene: ${scene}\nwho: 하나\ncue: ${cue}\nline: ${line}\n</scene>`;
+    const raw = [
+        block('비 오는 정류장', '', '"우산은 네가 써. 난 안 젖어."'),
+        block('밤 옥상', '왜 안 자?', '별 세고 있었는데 망쳤잖아.'),
+        block('밤 옥상', '', '지어낸 대사입니다.'),
+        block('간식을 나눈다', '', '그건 내 몫이야, 손대지 마.'),
+        block('미루가 다시는 부탁하지 않을게 라고 말한다', '', '다시는 부탁하지 않을게.'),
+        block('또 비', '없던 말', '우산은 네가 써. 난 안 젖어.'),
+    ].join('\n');
+    const got = f.parseCanonScenes(raw, ref, '예시: "그건 내 몫이야, 손대지 마"');
+    assert.deepStrictEqual(got.map(s => s.line), ['우산은 네가 써. 난 안 젖어.', '별 세고 있었는데 망쳤잖아.']);
+    assert.deepStrictEqual(got.map(s => s.cue), ['', '왜 안 자?']);
+});
+
+test('원작 대사 시험: 봇에게 진짜 대사를 보여 주지 않음', async () => {
+    const f = await load(['stripReasoning', 'truncate', 'playCanon'], `let stopRequested = false; const calls = []; globalThis.__btCn = calls;
+const getSettings = () => ({}); const callLLM = async (o) => { calls.push(o); return '답'; };`);
+    await f.playCanon('{{char}}', '미루', [{ when: '초반', scene: '정류장', who: '하나', cue: '비 온다', line: '정답대사' }]);
+    assert.ok(!JSON.stringify(globalThis.__btCn).includes('정답대사'));
+    assert.match(globalThis.__btCn[0].prompt, /하나: 비 온다/);
+});
+
+test('원작 대사 시험: 맞음·해석 차이뿐이면 고칠 것 없음, 판정이 빠지면 통과로 치지 않음', async () => {
+    const f = await load(['pickTag', 'tagLines', 'CANON_VERDICTS', 'CANON_FINE', 'parseCanonVerdicts', 'canonAllFine'], '');
+    const ok = f.parseCanonVerdicts('<verdicts>\n#1 [맞음] "가" → 이유\n- #2 [해석 차이] 이유\n</verdicts>', 2);
+    assert.deepStrictEqual(ok.map(v => v.kind), ['맞음', '해석 차이']);
+    assert.strictEqual(f.canonAllFine(ok), true);
+    assert.strictEqual(f.canonAllFine(f.parseCanonVerdicts('<verdicts>\n#1 [맞음] 이유\n</verdicts>', 2)), false);
+    assert.strictEqual(f.canonAllFine(f.parseCanonVerdicts('<verdicts>\n#1 [맞음] a\n#2 [말투만 어긋남] b\n</verdicts>', 2)), false);
+});
+
+test('원작 자료가 길면 대사가 있는 곳을 처음·중간·끝에서 고르게 뽑음', async () => {
+    const f = await load(['truncate', 'canonExcerpt'], '');
+    const text = Array.from({ length: 900 }, (_, i) => (i % 9 ? `설명 문단 ${i} ${'가'.repeat(60)}` : `"대사${i}번"`)).join('\n');
+    const out = f.canonExcerpt(text, 6000);
+    assert.ok(out.length <= 7000, String(out.length));
+    const at = [...out.matchAll(/대사(\d+)번/g)].map(m => Number(m[1]));
+    assert.ok(at.some(x => x < 200) && at.some(x => x > 350 && x < 550) && at.some(x => x > 700), at.join());
+    assert.strictEqual(f.canonExcerpt('짧음'), '짧음');
+});

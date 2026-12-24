@@ -38,7 +38,8 @@ function funEvidence(picked, read, chat, max = 16) {
     const by = new Map(arr(read?.rows).map(x => [x.n, x]));
     const out = new Map(arr(picked).map(x => [x.idx, x]));
     const rows = [...by.values()];
-    for (const x of [...rows.filter(r => r.level === 'great'), ...rows.filter(r => r.level === 'lively'), ...rows.filter(r => r.level === 'flat').slice(-4)]) {
+    const flat = rows.filter(r => r.level === 'flat'); // spread over the chat, not only the end
+    for (const x of [...rows.filter(r => r.level === 'great'), ...rows.filter(r => r.level === 'lively'), ...flat.filter((_, i) => i % Math.max(1, Math.ceil(flat.length / 5)) === 0)]) {
         if (out.size >= max) break;
         const m = chat[x.n];
         if (out.has(x.n) || !m) continue;
@@ -94,10 +95,17 @@ async function runFunAnalysis() {
         const picked = funReplies(chat, chatMarks(cdDir, chatId));
         // v4.22.0: first read the replies one by one, then ask what makes them fun or dull
         let read = null;
-        if (picked.length) {
-            const chatLog = collectEvalChatLog(60);
-            const valid = logMsgIds(chatLog);
-            try { read = await readFun({ char, charData: cdDir, chatLog, replies: botReplyTexts(valid), marks: marksForEval(cdDir, chatId, valid), profileId: s.evalProfile }); }
+        const firstUser = chat.findIndex(m => m?.is_user);
+        const answers = chat.map((m, i) => i).filter(i => i > firstUser && firstUser >= 0 && !chat[i]?.is_user && !chat[i]?.is_system && String(chat[i]?.mes || '').trim());
+        if (answers.length) {
+            // v4.23.0: from the whole chat, not only its end
+            const marked = marksForEval(cdDir, chatId, new Set(answers));
+            const ids = funSpreadPick(answers, marked.map(m => m.idx));
+            const chatLog = `[${answers.length > ids.length ? `${ids.length} replies picked from all ${answers.length} of a long chat, start to end. Messages between them are left out, so do not call a jump in the scene a mistake` : 'The whole chat'}]\n\n${funChatLog(chat, ids)}`;
+            try {
+                read = await readFun({ char, charData: cdDir, chatLog, replies: botReplyTexts(new Set(ids)), marks: marked.filter(m => ids.includes(m.idx)), profileId: s.evalProfile });
+                if (read) Object.assign(read, { all: answers.length, parts: funByPart(read.rows, answers) });
+            }
             catch (e) { if (e.message === '중단됨') throw e; console.warn(LOG, 'reading the replies failed, analysing without it', e); }
         }
         const replies = funEvidence(picked, read, chat);
@@ -134,6 +142,7 @@ async function runFunAnalysis() {
             lore ? `[Lorebook]\n${lore}` : '',
             Object.keys(shapes).length ? `[Measured shape of each field (counted locally)]\n${Object.entries(shapes).map(([k, m]) => `- ${k}: ${shapeText(m, true)}`).join('\n')}` : '',
             replies.length ? `[Replies from the open chat]\n${replies.map(x => `${x.user ? `[USER] ${truncate(x.user, 300)}\n` : ''}[#${x.idx}]${x.kind ? ` {${MARK_KIND[x.kind].en}${x.note ? ` — creator: ${x.note}` : ''}}` : ''}${x.read ? ` {reader: ${x.read.level}${x.read.why ? ` — ${x.read.why}` : ''}}` : ''} ${truncate(x.mes, 1100)}`).join('\n\n')}` : '',
+            read?.parts ? `[Fun over time, 0-100, counted from the reader's verdicts]\nfirst third ${read.parts[0]} · middle ${read.parts[1]} · last third ${read.parts[2]}. If it falls, find what wore out and put it in "dull".` : '',
             read && (read.weak || read.strong) ? `[Reader's verdict on the whole chat]\n${[read.weak && `- dull: ${read.weak}`, read.strong && `- best: ${read.strong}`].filter(Boolean).join('\n')}` : '',
             'Now output the JSON analysis.',
         ].filter(Boolean).join('\n\n');
@@ -148,7 +157,7 @@ async function runFunAnalysis() {
         let ids = [...new Set(arr(result.samples).map(n => Number(String(n).replace(/^#/, ''))))].filter(n => okIds.has(n));
         if (!ids.length) ids = [...okIds.values()].filter(x => x.kind === 'good' || x.read?.level === 'great').slice(-3).map(x => x.idx);
         result.sample_texts = ids.slice(0, 3).map(n => truncate(okIds.get(n).mes, 700));
-        result.read = { replies: read ? read.rows.length : replies.length, good: replies.filter(x => x.kind === 'good').length, rows: arr(read?.rows), chatId };
+        result.read = { replies: read ? read.rows.length : replies.length, good: replies.filter(x => x.kind === 'good').length, rows: arr(read?.rows), chatId, all: read?.all || 0, parts: read?.parts || null };
         const cd = await loadCharData(char);
         cd.funProfile = { time: Date.now(), result, protect: arr(result.protect).filter(p => p && p.what) };
         await saveCharData(char, cd);
@@ -274,6 +283,8 @@ function renderFunAnalysis(data) {
                 <h3>재미 분석</h3>
                 <div class="bt-hero-sub"><span>${escapeHtml(new Date(fp.time).toLocaleString())}</span></div>
                 ${levels ? `<div class="bt-hero-sub"><span>${levels}</span></div>` : ''}
+                ${r.read?.all > rows.length ? `<div class="bt-hero-sub"><span>답장 ${r.read.all}개 중 처음부터 끝까지 고르게 ${rows.length}개를 읽었어요</span></div>` : ''}
+                ${r.read?.parts ? `<div class="bt-hero-sub"><span>앞부분 ${r.read.parts[0]}점 · 중간 ${r.read.parts[1]}점 · 뒷부분 ${r.read.parts[2]}점${r.read.parts[0] - r.read.parts[2] >= 12 ? ' — 뒤로 갈수록 재미가 떨어져요' : ''}</span></div>` : ''}
             </div>
         </section>
         ${r.summary ? `<section class="bt-card bt-summary">${ico('masks-theater')}<div class="bt-prose">${prose(r.summary)}</div></section>` : ''}

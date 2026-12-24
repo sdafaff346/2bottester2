@@ -2655,3 +2655,21 @@
 
 /* v4.22.0 the jump bar covers the body's own top padding, so no strip of text shows above it */
 #bt_panel .bt-jump { top: -12px; margin-top: -12px; padding-top: 12px; }
+
+/* v4.23.0 진단 탭: one part and one result at a time; more room on a phone */
+#bt_panel .bt-part-off, #bt_panel .bt-view-off { display: none !important; }
+#bt_panel .bt-docviews { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 12px; }
+#bt_panel .bt-docviews > span { font-size: 12.5px; color: var(--bt-muted); margin-right: 4px; }
+#bt_panel .bt-trial-mode { display: flex; flex-wrap: wrap; gap: 6px; }
+#bt_panel .bt-canon-verdict { margin: 8px 0 0; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+#bt_panel .bt-canon-ok { color: var(--bt-good); background: color-mix(in srgb, var(--bt-good) 13%, transparent); box-shadow: none; }
+#bt_panel .bt-trial .bt-actions .bt-btn { background: var(--bt-surface); box-shadow: inset 0 0 0 1px var(--bt-line); white-space: normal; }
+#bt_panel .bt-canon-line { border-left: 3px solid var(--bt-accent); }
+#bt_panel .bt-hero-meta .bt-hero-sub span { overflow-wrap: anywhere; }
+@media (max-width: 768px) {
+    #bt_panel .bt-jump { position: static; box-shadow: none; }
+    #bt_panel .bt-next { padding: 8px 8px 8px 14px; min-height: 0; border-radius: 12px; }
+    #bt_panel .bt-next-text { font-size: 14px; }
+    #bt_panel .bt-next-label { font-size: 12px; }
+    #bt_panel.bt-reading .bt-next, #bt_panel.bt-reading .bt-active { display: none !important; }
+}

@@ -101,3 +101,24 @@ test('v4.21.0: 총평은 점수와 같은 말만 함', async () => {
     assert.match(f.verdictLine({ char: 60, fun: 60, unsure: true }), /아직 몰라요/);
     assert.match(f.verdictLine({ char: 60, fun: 80 }), /재밌어요/);
 });
+
+test('v4.23.0: 재미 분석은 긴 채팅을 처음부터 끝까지 고르게 읽고 표시한 답장을 넣음', async () => {
+    const f = await load(['FUN_READ_MAX', 'funSpreadPick'], STUBS);
+    const idx = Array.from({ length: 200 }, (_, i) => i * 2 + 1);
+    const got = f.funSpreadPick(idx, [51], 24);
+    assert.strictEqual(got.length, 24);
+    assert.strictEqual(new Set(got).size, 24);
+    assert.ok(got.includes(51) && got.includes(399));
+    assert.ok(got.filter(n => n < 133).length >= 4 && got.filter(n => n >= 133 && n < 266).length >= 4, got.join());
+    assert.deepStrictEqual(f.funSpreadPick([1, 3], [], 24), [1, 3]);
+});
+
+test('v4.23.0: 앞·중간·뒤 재미 점수는 답장이 충분할 때만', async () => {
+    const f = await load(['FUN_LEVEL', 'funByPart'], STUBS);
+    const idx = Array.from({ length: 30 }, (_, i) => i);
+    const rows = idx.map(n => ({ n, level: n < 10 ? 'great' : 'flat' }));
+    const p = f.funByPart(rows, idx);
+    assert.ok(p[0] > p[2], String(p));
+    assert.strictEqual(f.funByPart(rows.slice(0, 5), idx), null);
+    assert.strictEqual(f.funByPart(rows, idx.slice(0, 10)), null);
+});
