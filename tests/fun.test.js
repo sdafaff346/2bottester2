@@ -90,3 +90,23 @@ test('기준 스타일 영어: 되돌려 넣기, 매크로가 빠지거나 답�
     assert.strictEqual(style.devices[0], '딴청 — 들키면');
     assert.strictEqual(f.mergeStyleEnglish('짧게 쓴다', null, null).ref, '짧게 쓴다');
 });
+
+test('v4.22.0 재미 분석: 점수는 답장에서, 근거 없는 말은 거름', async () => {
+    const f = await load(['truncate', 'quoteKey', 'quoteInReplies', 'FUN_LEVEL', 'FUN_DULL_DROP', 'funEvidence', 'funOfReplies', 'checkFunAnalysis'], STUBS);
+    assert.strictEqual(f.funOfReplies(null), null);
+    assert.strictEqual(f.funOfReplies({ rows: [{ level: 'plain' }, { level: 'great' }] }), 75);
+    assert.strictEqual(f.funOfReplies({ rows: [{ level: 'great', mine: true }, { level: 'great', mine: true }] }), 20);
+    const chat = [{ mes: '첫 메시지' }, { is_user: true, mes: '안녕' }, { mes: '빈 컵을 민다' }, { is_user: true, mes: '응' }, { mes: '그래' }];
+    const ev = f.funEvidence([{ idx: 4, kind: 'good', mes: '그래', user: '응' }], { rows: [{ n: 2, level: 'lively' }, { n: 4, level: 'plain' }] }, chat);
+    assert.deepStrictEqual(ev.map(x => [x.idx, x.kind, x.user, x.read?.level]), [[2, '', '안녕', 'lively'], [4, 'good', '응', 'plain']]);
+    const r = f.checkFunAnalysis({
+        engines: [{ strength: 'strong', evidence: '빈 컵을 네 쪽으로 민다' }, { strength: 'strong', evidence: '지어낸 긴 문장이에요' }],
+        protect: [{ what: '가', quote: '빈 컵을 네 쪽으로' }, { what: '나', quote: '없는 인용문이에요' }],
+        devices: [{ name: '딴청', msgs: ['#2', 77], msg: 4 }, { name: '옛것' }],
+        dull: [{ what: '반복', msgs: [4] }, { what: '근거 없음', msgs: [99] }],
+    }, '늘 빈 컵을 네 쪽으로 민다.', new Map([[2, 'a'], [4, 'b']]));
+    assert.deepStrictEqual(r.engines.map(x => [x.strength, !!x.unproven]), [['strong', false], ['ok', true]]);
+    assert.deepStrictEqual(r.protect.map(x => x.quote), ['빈 컵을 네 쪽으로', '']);
+    assert.deepStrictEqual(r.devices.map(x => x.msgs), [[2, 4], []]);
+    assert.deepStrictEqual(r.dull.map(x => x.what), ['반복']);
+});

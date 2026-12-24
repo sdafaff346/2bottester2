@@ -49,16 +49,46 @@ function trialJudgeSystem(cd) {
     ].filter(Boolean).join('\n'), 'diet');
 }
 
+/** v4.22.0: says what a trial is before it runs, with the lines the bot will be told. where: 'build' | 'restyle'. */
+function trialIntroHtml(where, again = false) {
+    const lines = trialLines();
+    return `<div class="bt-trial-intro">
+        <h5>${ico('masks-theater')} 장면 시험 <small>선택 · 안 해도 돼요</small></h5>
+        <p>카드에 넣기 전에, 이 글로 봇이 <b>실제로 어떻게 대답하는지</b> 미리 보는 기능이에요. 글은 좋아 보여도 막상 대화하면 밋밋할 수 있어서 해 보는 거예요.</p>
+        <ol><li>아래 말 ${lines.length}개를 봇에게 하나씩 걸어서 답장을 받아요.</li><li>AI가 그 답장을 읽고 밋밋하거나 캐릭터답지 않은 곳을 찾아요.</li><li>원인이 된 Description 문장을 고친 <b>고친 글</b>을 만들어요.</li></ol>
+        <details class="bt-disclosure bt-disclosure-sm"><summary><span>봇에게 걸 말 ${lines.length}개 보기 · 바꾸기</span>${ico('chevron-down')}</summary>
+          <div class="bt-stack"><textarea class="bt-input bt-trial-lines" rows="5" aria-label="장면 시험에서 봇에게 걸 말" placeholder="${escapeHtml(TRIAL_LINES.join('\n'))}">${escapeHtml(getSettings().trialLines || '')}</textarea>
+          <p class="bt-note">한 줄에 하나씩, 3개까지 적어요. 비워 두면 흐리게 보이는 말을 써요. 실제로 밋밋했던 장면에서 내가 한 말을 넣으면 가장 정확해요.</p></div>
+        </details>
+        <div class="bt-actions"><button type="button" class="bt-btn" id="bt_${where}_trial">${ico('play')}<span>${again ? '장면 시험 다시 하기' : '장면 시험 하기'}</span></button></div>
+        <p class="bt-note">AI를 ${lines.length + 1}번 써요. 지금 카드와 채팅은 바뀌지 않아요.</p>
+    </div>`;
+}
+
+function bindTrialIntro(root, where) {
+    root.querySelector('.bt-trial-lines')?.addEventListener('change', (e) => { getSettings().trialLines = e.target.value.trim(); saveSettings(); });
+    root.querySelector(`#bt_${where}_trial`)?.addEventListener('click', () => {
+        const own = root.querySelector('.bt-trial-lines');
+        if (own) { getSettings().trialLines = own.value.trim(); saveSettings(); }
+        runTrial(where);
+    });
+}
+
 /** The scenes and replies, before and after the fix. '' when no trial was made. */
 function trialHtml(t) {
     if (!t) return '';
+    const said = (l) => `<div class="bt-trial-reply bt-trial-me"><small>내가 건 말</small><p>${escapeHtml(l)}</p></div>`;
+    const state = !t.fixed ? '' : t.where === 'restyle'
+        ? (t.useFixed ? '아래에 보이는 글은 <b>고친 글</b>이에요. 읽어 보고 <b>적용</b>을 누르면 카드에 들어가요.' : '아래에 보이는 글은 <b>시험 전 글</b>이에요.')
+        : '아래에서 <b>처음 판</b>과 <b>고친 판</b>을 바꿔 보며 고를 수 있어요.';
     const reply = (label, text) => (text ? `<div class="bt-trial-reply"><small>${label}</small><p>${escapeHtml(text)}</p></div>` : '');
-    return `<div class="bt-build-flag bt-trial"><b>${ico('masks-theater')} 장면 시험 ${t.issues.length ? `· 밋밋하거나 어긋난 곳 ${t.issues.length}개` : '· 고칠 곳을 못 찾았어요'}</b>
+    return `<div class="bt-build-flag bt-trial"><b>${ico('masks-theater')} 장면 시험 결과 ${t.issues.length ? `· 아쉬운 곳 ${t.issues.length}개` : '· 고칠 곳을 못 찾았어요'}</b>
+        ${state ? `<p>${state}</p>` : ''}
         ${t.issues.length ? renderList(t.issues) : '<p>그래도 재미없게 느껴지면 직접 읽어 보고 <b>추가 요청</b>에 어디가 아쉬운지 적어 다시 써 주세요.</p>'}
-        ${t.lines.map((l, i) => `<details class="bt-disclosure bt-disclosure-sm"${i ? '' : ' open'}><summary><span>${escapeHtml(truncate(l, 60))}</span>${ico('chevron-down')}</summary>${reply(t.after ? '고치기 전' : '나온 답장', t.before[i])}${t.after ? reply('고친 뒤', t.after[i]) : ''}</details>`).join('')}
+        ${t.lines.map((l, i) => `<details class="bt-disclosure bt-disclosure-sm"${i ? '' : ' open'}><summary><span>${escapeHtml(truncate(l, 60))}</span>${ico('chevron-down')}</summary>${said(l)}${reply(t.after ? '고치기 전 봇 답장' : '봇 답장', t.before[i])}${t.after ? reply('고친 뒤 봇 답장', t.after[i]) : ''}</details>`).join('')}
         <div class="bt-actions bt-actions-end">
             ${t.where === 'restyle' && t.other ? `<button type="button" class="bt-btn bt-btn-sm" data-act="trialback">${ico('rotate-left')}<span>${t.useFixed ? '시험 전 글로' : '고친 글로'}</span></button>` : ''}
-            ${t.fixed && !t.after ? `<button type="button" class="bt-btn bt-btn-sm" data-act="replay">${ico('rotate-right')}<span>고친 판도 연기시켜 보기 (AI ${t.lines.length}번)</span></button>` : ''}
+            ${t.fixed && !t.after ? `<button type="button" class="bt-btn bt-btn-sm" data-act="replay">${ico('rotate-right')}<span>고친 글로 같은 말 다시 걸어 보기 (AI ${t.lines.length}번)</span></button>` : ''}
         </div>
     </div>`;
 }
@@ -81,7 +111,7 @@ async function runTrial(where, { replay = false } = {}) {
     running = true;
     stopRequested = false;
     updateRunState();
-    startBuildProgress('장면 시험하는 중', replay ? ['고친 판으로 연기하기'] : ['평범한 장면 연기하기', '답장을 읽고 고치기'], build ? 'build_trial' : 'restyle_trial', box);
+    startBuildProgress('장면 시험하는 중', replay ? ['고친 글로 답장 받기'] : ['봇에게 말을 걸고 답장 받기', '답장을 읽고 Description 고치기'], build ? 'build_trial' : 'restyle_trial', box);
     try {
         const played = await playScenes(text, char.name, lines, (i) => setBuildStep(0, `${i + 1}/${lines.length}`));
         if (!same()) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
@@ -118,7 +148,7 @@ async function runTrial(where, { replay = false } = {}) {
         if (build) await saveBuildDraft(r);
         endBuildProgress();
         draw();
-        setStatus(replay ? '✅ 고친 판의 답장이 나왔어요 — 전후를 비교해 보세요' : r.trial.fixed ? `✅ 장면 시험 끝 — ${r.trial.issues.length}곳을 찾아 고친 판을 만들었어요` : '✅ 장면 시험 끝 — 답장을 읽어 보세요');
+        setStatus(replay ? '✅ 고친 글로 받은 답장이 나왔어요 — 전후를 비교해 보세요' : r.trial.fixed ? `✅ 장면 시험 끝 — ${r.trial.issues.length}곳을 찾아 고친 글을 만들었어요` : '✅ 장면 시험 끝 — 답장을 읽어 보세요');
         scrollPanelTo($id(box)?.querySelector('.bt-trial') || $id(box));
     } catch (e) {
         // the result itself is still good: show it again and say what failed

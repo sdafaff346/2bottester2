@@ -177,6 +177,8 @@ function funGuard(charData, { style: withStyle = true } = {}) {
     if (protect.length) {
         parts.push(`PROTECTED PARTS OF THIS CARD (do not remove, shorten or dilute):\n${protect.slice(0, 20).map(p => `- ${p.what}${p.quote ? `: "${truncate(p.quote, 160)}"` : ''}`).join('\n')}`);
     }
+    const dull = arr(charData?.funProfile?.result?.dull).filter(x => x?.what).slice(0, 5); // v4.22.0
+    if (dull.length) parts.push(`WHAT MAKES THIS BOT DULL RIGHT NOW (found in its own replies — do not add more of it, reduce it when you can):\n${dull.map(x => `- ${x.what}${x.cause ? ` (cause: ${x.cause})` : ''}`).join('\n')}`);
     return parts.join('\n\n');
 }
 

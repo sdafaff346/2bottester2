@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.21.1';
+const BT_VERSION = '4.22.0';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -188,7 +188,7 @@ async function loadCharData(char) {
  * v4.11.1: fields the creator edits by hand while a long job runs (source tab, reply marks). A job saves the
  * copy it loaded minutes earlier, so for these fields the stored value wins when it was saved after that load.
  */
-const HAND_KEYS = ['urls', 'refText', 'refBackup', 'authorNote', 'timePoint', 'timePast', 'workTitle', 'buildFacts', 'buildDraft', 'caehDir', 'buildLoreSet', 'caehBase', 'caehCaution', 'anchorBind', 'anchorText', 'anchorTime', 'sourceLang', 'botKind', 'rosterText', 'marks'];
+const HAND_KEYS = ['urls', 'refText', 'refBackup', 'authorNote', 'timePoint', 'timePast', 'workTitle', 'buildFacts', 'buildDraft', 'caehDir', 'buildLoreSet', 'caehBase', 'caehCaution', 'anchorBind', 'anchorText', 'anchorTime', 'sourceLang', 'botKind', 'rosterText', 'marks', 'applyLog', 'cardEpoch'];
 const handSaved = new Map(); // charKey → { field: time of the last save that changed it on purpose }
 
 /** hand = the HAND_KEYS this save changes on purpose (they are written as given). */
@@ -1467,6 +1467,8 @@ function funGuard(charData, { style: withStyle = true } = {}) {
     if (protect.length) {
         parts.push(`PROTECTED PARTS OF THIS CARD (do not remove, shorten or dilute):\n${protect.slice(0, 20).map(p => `- ${p.what}${p.quote ? `: "${truncate(p.quote, 160)}"` : ''}`).join('\n')}`);
     }
+    const dull = arr(charData?.funProfile?.result?.dull).filter(x => x?.what).slice(0, 5); // v4.22.0
+    if (dull.length) parts.push(`WHAT MAKES THIS BOT DULL RIGHT NOW (found in its own replies — do not add more of it, reduce it when you can):\n${dull.map(x => `- ${x.what}${x.cause ? ` (cause: ${x.cause})` : ''}`).join('\n')}`);
     return parts.join('\n\n');
 }
 
@@ -3334,7 +3336,7 @@ function bindPanel() {
         const page = [...document.querySelectorAll('#bt_panel .bt-page')].find(p => p.style.display !== 'none');
         const jumpBtns = page ? [...page.querySelectorAll('.bt-jump-btn')] : [];
         if (!body || !jumpBtns.length) return;
-        const line = body.getBoundingClientRect().top + 64;
+        const line = body.getBoundingClientRect().top + page.querySelector('.bt-jump').offsetHeight + 24;
         let cur = jumpBtns[0];
         for (const b of jumpBtns) {
             const el = document.getElementById(b.dataset.to);
@@ -3735,6 +3737,12 @@ function setMinimized(min) {
     clampPanel();
 }
 
+/** Height of the jump bar that stays on top of the page this element is on; it must not cover the element. */
+function jumpBarHeight(el) {
+    const bar = el?.closest('.bt-page')?.querySelector('.bt-jump');
+    return bar?.offsetParent && !bar.contains(el) && getComputedStyle(bar).position === 'sticky' ? bar.offsetHeight : 0;
+}
+
 /**
  * Scroll inside the panel only. (Element.scrollIntoView also scrolls SillyTavern's
  * page on some browsers — especially mobile Safari — which pushed the panel header
@@ -3744,7 +3752,7 @@ function scrollPanelTo(el) {
     const body = $id('body');
     if (!body || !el) return;
     openFoldedAncestors(el);
-    const top = el.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 6;
+    const top = el.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 6 - jumpBarHeight(el);
     body.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
     resetPageScroll();
 }
@@ -6664,7 +6672,7 @@ ${rescueCardHtml()}
         <div class="bt-vset-btns">
           <button type="button" class="bt-vset-btn" id="bt_docbtn_fun">
             <span class="bt-doc-ico">${ico('masks-theater')}</span>
-            <span class="bt-vset-text"><b>재미 분석</b><small>이 봇이 왜 재밌는지 형식을 분석하고, 지켜야 할 부분을 저장해요. 먼저 해두면 다른 제안이 재미를 해치지 않아요.</small></span>${ico('chevron-right')}
+            <span class="bt-vset-text"><b>재미 분석</b><small>열린 채팅의 답장을 하나씩 읽고, 재밌는 순간과 지루한 이유를 근거 답장과 함께 찾아요. 지켜야 할 부분도 저장해요. (AI 2번)</small></span>${ico('chevron-right')}
           </button>
           <button type="button" class="bt-vset-btn" id="bt_docbtn_greet">
             <span class="bt-doc-ico">${ico('door-open')}</span>
@@ -6702,7 +6710,7 @@ ${longChatCardHtml()}
 ${dedupCardHtml()}
 ${dietCardHtml()}
       <section class="bt-card" id="bt_applylog_card">
-        ${cardHead('History', '적용 기록', '봇 테스터로 카드에 넣은 내용이에요. 되돌리면 적용 전 내용으로 돌아가요.')}
+        ${cardHead('History', '적용 기록', '봇 테스터로 카드와 로어북에 넣은 내용이에요. 하나만 골라 되돌려도 다른 수정은 남고, 되돌린 것도 다시 적용할 수 있어요.')}
         <div id="bt_apply_log" class="bt-stack"></div>
       </section>
     </div>`;
@@ -7038,8 +7046,8 @@ async function logApply(char, item) {
     const cd = await loadCharData(char);
     const id = Date.now() * 1000 + Math.floor(Math.random() * 1000);
     cd.cardEpoch = (cd.cardEpoch || 0) + 1; // every change starts a new "card state" for A/B baselines
-    cd.applyLog = [{ id, time: Date.now(), ...item }, ...arr(cd.applyLog)].slice(0, 30);
-    await saveCharData(char, cd);
+    cd.applyLog = trimApplyLog([{ id, time: Date.now(), ...item }, ...arr(cd.applyLog)]);
+    await saveApplyLog(char, cd);
     renderActiveStrip();
     renderApplyLog(cd);
     renderContPick(cd);
@@ -7523,6 +7531,12 @@ function bindMyFun(entry) {
     $id('myfun_clear')?.addEventListener('click', () => saveMyFun(entry, null));
 }
 
+/** One line per reply: number, level, the quote that earned it, why. */
+function funRowsHtml(rows, chatId) {
+    const goto = (n) => `<button type="button" class="bt-linkbtn bt-gotomsg" data-mes="${n}" data-chat="${escapeHtml(chatId || '')}" title="채팅에서 이 메시지로 이동">#${n}</button>`;
+    return arr(rows).map(x => `<div class="bt-funrow ${x.level}"><div class="bt-funrow-head">${goto(x.n)}<b>${FUN_LEVEL[x.level].label}</b>${x.mine ? '<small>내 노잼 표시</small>' : ''}</div>${x.quote ? `<blockquote class="bt-quote">${escapeHtml(x.quote)}</blockquote>` : ''}${x.why && !x.unproven ? `<p>${escapeHtml(x.why)}</p>` : x.unproven ? '<p>재밌다는 근거 대사를 답장에서 찾지 못해서 무난함으로 뒀어요.</p>' : ''}</div>`).join('');
+}
+
 /** How the fun score was made, and each reply's level. */
 function funReadHtml(entry) {
     const r = entry.result;
@@ -7534,11 +7548,10 @@ function funReadHtml(entry) {
         f.cap === 'unsure' && f.read !== null ? `재미 기준 ${f.total}개 중 ${f.judged}개만 확인해서 ${FUN_UNSURE_CAP}점까지만 줬어요. 대화를 더 길게 해 보세요.` : '',
         f.read === null ? (entry.mode === 'card' ? '카드만 봐서는 재미를 알 수 없어요. 그래서 총점에 넣지 않았어요.' : `답장마다 보는 데 실패해서 ${FUN_UNSURE_CAP}점까지만 줬어요. 다시 평가해 보세요.`) : '',
     ].filter(Boolean);
-    const goto = (n) => `<button type="button" class="bt-linkbtn bt-gotomsg" data-mes="${n}" data-chat="${escapeHtml(entry.chatId || '')}" title="채팅에서 이 메시지로 이동">#${n}</button>`;
     return `<details class="bt-card bt-fold-card bt-funread"><summary>${ico('masks-theater')}<span>재미 점수 근거</span><small>${rows.length ? `답장 ${rows.length}개` : ''}</small>${ico('chevron-down')}</summary>
         ${f.read !== null ? `<p class="bt-note">답장 평균 ${f.read}점${f.check !== null && f.check < 100 ? `에서 재미 기준 감점 ${Math.round((100 - f.check) * FUN_FAULT_SHARE)}점을 뺐어요` : '이에요'}. 무난한 답장은 50점이에요.${r.my_fun ? ' 지금 재미 점수는 내가 매긴 점수예요.' : ''}</p>` : ''}
         ${why.map(x => `<p class="bt-note bt-cmp-warn">${ico('circle-info')} ${escapeHtml(x)}</p>`).join('')}
-        ${rows.map(x => `<div class="bt-funrow ${x.level}"><div class="bt-funrow-head">${goto(x.n)}<b>${FUN_LEVEL[x.level].label}</b>${x.mine ? '<small>내 노잼 표시</small>' : ''}</div>${x.quote ? `<blockquote class="bt-quote">${escapeHtml(x.quote)}</blockquote>` : ''}${x.why && !x.unproven ? `<p>${escapeHtml(x.why)}</p>` : x.unproven ? '<p>재밌다는 근거 대사를 답장에서 찾지 못해서 무난함으로 뒀어요.</p>' : ''}</div>`).join('')}
+        ${funRowsHtml(rows, entry.chatId)}
     </details>`;
 }
 // ---------------------------------------------------------------------------
@@ -8413,14 +8426,10 @@ function buildCardHtml() {
           ${field('길이', `<select id="bt_build_len" class="bt-input">${Object.entries(BUILD_LENS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>`, '기본 틀이면 보통')}
         </div>
         ${field('추가 요청', '<textarea id="bt_build_req" class="bt-input" rows="2" placeholder="예) 말투 부분을 자세히 / 현대 AU 기준으로 / 외모는 짧게"></textarea>', '선택')}
-        <details class="bt-disclosure bt-disclosure-sm"><summary><span>장면 시험에 쓸 말 바꾸기</span>${ico('chevron-down')}</summary>
-          <div class="bt-stack"><textarea id="bt_trial_lines" class="bt-input" rows="5" aria-label="장면 시험에 쓸 유저 대사" placeholder="${escapeHtml(TRIAL_LINES.join('\n'))}"></textarea>
-          <p class="bt-note">유저가 할 말을 한 줄에 하나씩, 3개까지 적어요. 비워 두면 위에 흐리게 보이는 말을 써요. 밋밋했던 장면을 넣으면 가장 정확해요.</p></div>
-        </details>
         <div class="bt-actions">
           <button type="button" id="bt_build_run" class="bt-btn bt-btn-primary bt-btn-wide">${ico('list-check')}<span>사실표 만들기</span></button>
         </div>
-        <p class="bt-note">① 사실표 만들기 → ② 원하면 캐해 방향 고르기 → ③ Description 쓰기 → ④ 원하면 장면 시험·검수하기 → ⑤ 로어북 만들기. 단계마다 AI를 1번 불러요(장면 시험만 4번). 로어북은 Description이 이미 있으면 바로 만들 수 있어요. 자료가 그대로면 저장된 사실표를 바로 열어요. 첫 메시지·예시 대화·고급 정의는 만들지 않아요. 넣을 때 원래 Description은 백업돼서 <b>도구 → 적용 기록</b>에서 되돌릴 수 있어요.</p>
+        <p class="bt-note">① 사실표 만들기 → ② 원하면 캐해 방향 고르기 → ③ Description 쓰기 → ④ 원하면 장면 시험(봇이 어떻게 대답하는지 미리 보기)·검수하기 → ⑤ 로어북 만들기. 단계마다 AI를 1번 불러요(장면 시험만 4번). 로어북은 Description이 이미 있으면 바로 만들 수 있어요. 자료가 그대로면 저장된 사실표를 바로 열어요. 첫 메시지·예시 대화·고급 정의는 만들지 않아요. 넣을 때 원래 Description은 백업돼서 <b>도구 → 적용 기록</b>에서 되돌릴 수 있어요.</p>
       </section>
       <div id="bt_build_facts" class="bt-result"></div>
       <div id="bt_build_dir" class="bt-result"></div>
@@ -8617,7 +8626,7 @@ function setBuildStep(i, sub = '') {
     if (!p) return;
     p.step = i;
     if (sub && p.steps[i]) p.steps[i].sub = sub;
-    setStatus(`${/사실표/.test(p.title) ? '📋' : /검수|확인/.test(p.title) ? '🔎' : /로어북/.test(p.title) ? '📚' : '✍️'} 봇 만들기 · ${p.steps[i]?.label || ''} 중…`);
+    setStatus(`${/사실표/.test(p.title) ? '📋' : /검수|확인/.test(p.title) ? '🔎' : /로어북/.test(p.title) ? '📚' : '✍️'} ${p.where === 'restyle_results' ? '장면 시험' : '봇 만들기'} · ${p.steps[i]?.label || ''} 중…`);
     renderBuildProgress();
 }
 
@@ -8627,7 +8636,7 @@ function endBuildProgress() {
     renderBuildProgress();
 }
 
-const BUILD_BTN_LABEL = { build_run: '사실표 만들기', build_write: '이대로 Description 쓰기', build_review: '검수하기', build_dirmake: '캐해 방향 3개 보기', build_trial: '장면 시험', blore_run: '로어북 만들기', blore_verify: 'AI 지식 다시 확인' };
+const BUILD_BTN_LABEL = { build_run: '사실표 만들기', build_write: '이대로 Description 쓰기', build_review: '검수하기', build_dirmake: '캐해 방향 3개 보기', build_trial: '장면 시험 하기', restyle_trial: '장면 시험 하기', blore_run: '로어북 만들기', blore_verify: 'AI 지식 다시 확인' };
 
 function renderBuildProgress() {
     const p = buildProgress;
@@ -8638,6 +8647,8 @@ function renderBuildProgress() {
         const sp = b.querySelector('span');
         if (sp && p && p.btn === id) sp.textContent = '진행 중…';
         else if (sp && sp.textContent === '진행 중…') sp.textContent = id === 'build_review' && buildResult?.review ? '다시 검수' : label;
+        // a trial already shown can be run again
+        if (sp && id.endsWith('_trial') && (id === 'build_trial' ? buildResult?.trial : restyleResults.description?.trial) && !(p && p.btn === id)) sp.textContent = '장면 시험 다시 하기';
     }
     const el = p && $id(p.where);
     if (!el) return;
@@ -9110,15 +9121,15 @@ function renderBuildResult() {
         <div class="bt-actions bt-actions-end">
           <button type="button" class="bt-btn bt-btn-sm" id="bt_build_copy">${ico('copy')}<span>복사</span></button>
           <button type="button" class="bt-btn bt-btn-sm" id="bt_build_review">${ico('magnifying-glass-chart')}<span>${rv ? '다시 검수' : '검수하기'}</span></button>
-          <button type="button" class="bt-btn bt-btn-sm" id="bt_build_trial">${ico('masks-theater')}<span>장면 시험</span></button>
           <button type="button" class="bt-btn bt-btn-sm" id="bt_build_again">${ico('rotate-right')}<span>다시 쓰기</span></button>
           <button type="button" class="bt-btn bt-btn-sm bt-btn-primary" id="bt_build_apply">${ico('file-import')}<span>${rv?.fixed ? (useFixed ? '고친 판 넣기' : '처음 판 넣기') : 'Description에 넣기'}</span></button>
         </div>
-        <p class="bt-note"><b>장면 시험</b>은 이 Description으로 평범한 장면 3개를 실제로 연기시켜 보고, 밋밋하게 나온 원인을 찾아 고친 판을 만들어요(AI 4번). ${rv ? '' : '<b>검수하기</b>는 사실표와 한 줄씩 대조해서 근거 없는 말·팬덤 밈·과장·한 면으로 몰기를 찾아 고친 판을 만들어요(AI 1번). 누구에게나 맞는 밋밋한 말, 서로 부딪히거나 겹치는 규칙도 찾아요. '}${r.splitLore ? '조연·장소·용어는 빼 두었으니 아래 <b>로어북 만들기</b>로 이어서 만들어 주세요. ' : ''}넣은 뒤 <b>테스트</b>를 한 번 돌려서 말투·성격이 원하는 대로 나오는지 확인해 보세요.</p>
+        ${trialIntroHtml('build', !!r.trial)}
+        <p class="bt-note">${rv ? '' : '<b>검수하기</b>는 사실표와 한 줄씩 대조해서 근거 없는 말·팬덤 밈·과장·한 면으로 몰기를 찾아 고친 판을 만들어요(AI 1번). 누구에게나 맞는 밋밋한 말, 서로 부딪히거나 겹치는 규칙도 찾아요. '}${r.splitLore ? '조연·장소·용어는 빼 두었으니 아래 <b>로어북 만들기</b>로 이어서 만들어 주세요. ' : ''}넣은 뒤 <b>테스트</b>를 한 번 돌려서 말투·성격이 원하는 대로 나오는지 확인해 보세요.</p>
       </section>`;
     $id('build_copy').addEventListener('click', () => copyText(text));
     $id('build_review').addEventListener('click', runReview);
-    $id('build_trial').addEventListener('click', () => runTrial('build'));
+    bindTrialIntro(el, 'build');
     el.querySelector('[data-act="replay"]')?.addEventListener('click', () => runTrial('build', { replay: true }));
     $id('build_again').addEventListener('click', runWrite);
     el.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => { r.view = b.dataset.view; renderBuildResult(); }));
@@ -9147,10 +9158,6 @@ function bindBuildUI() {
     $id('build_ref')?.addEventListener('change', () => { getSettings().buildRef = $id('build_ref').value; saveSettings(); renderBuildRef(); });
     $id('build_filter')?.addEventListener('input', () => { const before = $id('build_ref').value; fillBuildRefOptions(); if ($id('build_ref').value !== before) renderBuildRef(); });
     for (const id of ['build_lang', 'build_len']) $id(id)?.addEventListener('change', () => { const s = getSettings(); s.buildLang = $id('build_lang').value; s.buildLen = $id('build_len').value; saveSettings(); });
-    if ($id('trial_lines')) {
-        $id('trial_lines').value = getSettings().trialLines || '';
-        $id('trial_lines').addEventListener('change', () => { getSettings().trialLines = $id('trial_lines').value.trim(); saveSettings(); });
-    }
     $id('build_mysave')?.addEventListener('click', saveMyTemplate);
     // material typed on the same page: refresh the ticks once the creator leaves the box (it is saved then)
     for (const id of ['reftext', 'authornote', 'caehbase', 'caehcaution', 'anchor']) $id(id)?.addEventListener('change', () => setTimeout(() => refreshBuildSources(), 300));
@@ -10221,16 +10228,46 @@ function trialJudgeSystem(cd) {
     ].filter(Boolean).join('\n'), 'diet');
 }
 
+/** v4.22.0: says what a trial is before it runs, with the lines the bot will be told. where: 'build' | 'restyle'. */
+function trialIntroHtml(where, again = false) {
+    const lines = trialLines();
+    return `<div class="bt-trial-intro">
+        <h5>${ico('masks-theater')} 장면 시험 <small>선택 · 안 해도 돼요</small></h5>
+        <p>카드에 넣기 전에, 이 글로 봇이 <b>실제로 어떻게 대답하는지</b> 미리 보는 기능이에요. 글은 좋아 보여도 막상 대화하면 밋밋할 수 있어서 해 보는 거예요.</p>
+        <ol><li>아래 말 ${lines.length}개를 봇에게 하나씩 걸어서 답장을 받아요.</li><li>AI가 그 답장을 읽고 밋밋하거나 캐릭터답지 않은 곳을 찾아요.</li><li>원인이 된 Description 문장을 고친 <b>고친 글</b>을 만들어요.</li></ol>
+        <details class="bt-disclosure bt-disclosure-sm"><summary><span>봇에게 걸 말 ${lines.length}개 보기 · 바꾸기</span>${ico('chevron-down')}</summary>
+          <div class="bt-stack"><textarea class="bt-input bt-trial-lines" rows="5" aria-label="장면 시험에서 봇에게 걸 말" placeholder="${escapeHtml(TRIAL_LINES.join('\n'))}">${escapeHtml(getSettings().trialLines || '')}</textarea>
+          <p class="bt-note">한 줄에 하나씩, 3개까지 적어요. 비워 두면 흐리게 보이는 말을 써요. 실제로 밋밋했던 장면에서 내가 한 말을 넣으면 가장 정확해요.</p></div>
+        </details>
+        <div class="bt-actions"><button type="button" class="bt-btn" id="bt_${where}_trial">${ico('play')}<span>${again ? '장면 시험 다시 하기' : '장면 시험 하기'}</span></button></div>
+        <p class="bt-note">AI를 ${lines.length + 1}번 써요. 지금 카드와 채팅은 바뀌지 않아요.</p>
+    </div>`;
+}
+
+function bindTrialIntro(root, where) {
+    root.querySelector('.bt-trial-lines')?.addEventListener('change', (e) => { getSettings().trialLines = e.target.value.trim(); saveSettings(); });
+    root.querySelector(`#bt_${where}_trial`)?.addEventListener('click', () => {
+        const own = root.querySelector('.bt-trial-lines');
+        if (own) { getSettings().trialLines = own.value.trim(); saveSettings(); }
+        runTrial(where);
+    });
+}
+
 /** The scenes and replies, before and after the fix. '' when no trial was made. */
 function trialHtml(t) {
     if (!t) return '';
+    const said = (l) => `<div class="bt-trial-reply bt-trial-me"><small>내가 건 말</small><p>${escapeHtml(l)}</p></div>`;
+    const state = !t.fixed ? '' : t.where === 'restyle'
+        ? (t.useFixed ? '아래에 보이는 글은 <b>고친 글</b>이에요. 읽어 보고 <b>적용</b>을 누르면 카드에 들어가요.' : '아래에 보이는 글은 <b>시험 전 글</b>이에요.')
+        : '아래에서 <b>처음 판</b>과 <b>고친 판</b>을 바꿔 보며 고를 수 있어요.';
     const reply = (label, text) => (text ? `<div class="bt-trial-reply"><small>${label}</small><p>${escapeHtml(text)}</p></div>` : '');
-    return `<div class="bt-build-flag bt-trial"><b>${ico('masks-theater')} 장면 시험 ${t.issues.length ? `· 밋밋하거나 어긋난 곳 ${t.issues.length}개` : '· 고칠 곳을 못 찾았어요'}</b>
+    return `<div class="bt-build-flag bt-trial"><b>${ico('masks-theater')} 장면 시험 결과 ${t.issues.length ? `· 아쉬운 곳 ${t.issues.length}개` : '· 고칠 곳을 못 찾았어요'}</b>
+        ${state ? `<p>${state}</p>` : ''}
         ${t.issues.length ? renderList(t.issues) : '<p>그래도 재미없게 느껴지면 직접 읽어 보고 <b>추가 요청</b>에 어디가 아쉬운지 적어 다시 써 주세요.</p>'}
-        ${t.lines.map((l, i) => `<details class="bt-disclosure bt-disclosure-sm"${i ? '' : ' open'}><summary><span>${escapeHtml(truncate(l, 60))}</span>${ico('chevron-down')}</summary>${reply(t.after ? '고치기 전' : '나온 답장', t.before[i])}${t.after ? reply('고친 뒤', t.after[i]) : ''}</details>`).join('')}
+        ${t.lines.map((l, i) => `<details class="bt-disclosure bt-disclosure-sm"${i ? '' : ' open'}><summary><span>${escapeHtml(truncate(l, 60))}</span>${ico('chevron-down')}</summary>${said(l)}${reply(t.after ? '고치기 전 봇 답장' : '봇 답장', t.before[i])}${t.after ? reply('고친 뒤 봇 답장', t.after[i]) : ''}</details>`).join('')}
         <div class="bt-actions bt-actions-end">
             ${t.where === 'restyle' && t.other ? `<button type="button" class="bt-btn bt-btn-sm" data-act="trialback">${ico('rotate-left')}<span>${t.useFixed ? '시험 전 글로' : '고친 글로'}</span></button>` : ''}
-            ${t.fixed && !t.after ? `<button type="button" class="bt-btn bt-btn-sm" data-act="replay">${ico('rotate-right')}<span>고친 판도 연기시켜 보기 (AI ${t.lines.length}번)</span></button>` : ''}
+            ${t.fixed && !t.after ? `<button type="button" class="bt-btn bt-btn-sm" data-act="replay">${ico('rotate-right')}<span>고친 글로 같은 말 다시 걸어 보기 (AI ${t.lines.length}번)</span></button>` : ''}
         </div>
     </div>`;
 }
@@ -10253,7 +10290,7 @@ async function runTrial(where, { replay = false } = {}) {
     running = true;
     stopRequested = false;
     updateRunState();
-    startBuildProgress('장면 시험하는 중', replay ? ['고친 판으로 연기하기'] : ['평범한 장면 연기하기', '답장을 읽고 고치기'], build ? 'build_trial' : 'restyle_trial', box);
+    startBuildProgress('장면 시험하는 중', replay ? ['고친 글로 답장 받기'] : ['봇에게 말을 걸고 답장 받기', '답장을 읽고 Description 고치기'], build ? 'build_trial' : 'restyle_trial', box);
     try {
         const played = await playScenes(text, char.name, lines, (i) => setBuildStep(0, `${i + 1}/${lines.length}`));
         if (!same()) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
@@ -10290,7 +10327,7 @@ async function runTrial(where, { replay = false } = {}) {
         if (build) await saveBuildDraft(r);
         endBuildProgress();
         draw();
-        setStatus(replay ? '✅ 고친 판의 답장이 나왔어요 — 전후를 비교해 보세요' : r.trial.fixed ? `✅ 장면 시험 끝 — ${r.trial.issues.length}곳을 찾아 고친 판을 만들었어요` : '✅ 장면 시험 끝 — 답장을 읽어 보세요');
+        setStatus(replay ? '✅ 고친 글로 받은 답장이 나왔어요 — 전후를 비교해 보세요' : r.trial.fixed ? `✅ 장면 시험 끝 — ${r.trial.issues.length}곳을 찾아 고친 글을 만들었어요` : '✅ 장면 시험 끝 — 답장을 읽어 보세요');
         scrollPanelTo($id(box)?.querySelector('.bt-trial') || $id(box));
     } catch (e) {
         // the result itself is still good: show it again and say what failed
@@ -10409,7 +10446,7 @@ const COLLAPSIBLES = [
     }],
     ['bt_legacy_card', 'legacy', () => (legacyMeta()?.on ? { text: '이 채팅: 예전 캐해 들어감', tone: 'warn' } : { text: '이 채팅은 지금 카드로' })],
     ['bt_ab_card', 'ab', (cd) => (arr(cd.runs).some(r => r.id === cd.abBaselineId) ? { text: '수정 전 테스트 있음', tone: 'ok' } : { text: '테스트하면 수정 전으로 저장돼요' })],
-    ['bt_cont_card', 'cont', (cd) => (arr(cd.applyLog).some(x => !x.undone && x.kind === 'field') ? { text: '비교할 수정 있음' } : { text: '적용한 수정이 생기면 써요' })],
+    ['bt_cont_card', 'cont', (cd) => (arr(cd.applyLog).some(x => isApplied(x) && x.kind === 'field') ? { text: '비교할 수정 있음' } : { text: '적용한 수정이 생기면 써요' })],
     ['bt_rescue_card', 'rescue', (cd) => {
         const n = (legacyMeta()?.on ? 1 : 0) + (chatNoteBlockRe().test(currentChatNote() || '') ? 1 : 0) + (getSettings().testRestore ? 1 : 0);
         return n ? { text: `확인할 것 ${n}개`, tone: 'warn', open: true } : { text: '이 채팅은 문제 없음', tone: 'ok' };
@@ -10418,7 +10455,7 @@ const COLLAPSIBLES = [
     ['bt_dedup_card', 'dedup', () => ({ text: '겹치는 문장 지우기' })],
     ['bt_diet_card', 'diet', () => ({ text: '매번 들어가는 토큰 줄이기' })],
     ['bt_applylog_card', 'applylog', (cd) => {
-        const act = arr(cd.applyLog).filter(x => !x.undone);
+        const act = arr(cd.applyLog).filter(isApplied);
         const un = act.filter(x => x.verify && ['unverified', 'aborted', 'review'].includes(verifyStateOf(x))).length;
         return un ? { text: `확정 안 한 수정 ${un}개`, tone: 'warn', open: true } : act.length ? { text: `적용한 수정 ${act.length}개` } : { text: '아직 없음' };
     }],
@@ -10515,6 +10552,393 @@ function resultEmptyHtml() {
 }
 
 // ---------------------------------------------------------------------------
+// 적용 기록 (v4.22.0): take one change out and leave the others alone.
+//  - undo / redo is a three-way merge: only the sentences of that change move, later edits stay
+//  - when they cannot be told apart, the later changes go too, or the text is swapped whole and kept as a backup
+//  - "여기까지 되돌리기" goes back to the state before a change
+// ---------------------------------------------------------------------------
+
+/** Sentences, line breaks and the rest; joined they give the text back exactly. */
+function mergeTokens(text) {
+    return String(text ?? '').replace(/\r\n?/g, '\n').match(/[^\n.!?。！？…]*[.!?。！？…]+["”’」』)*]*|[^\n.!?。！？…]+|\n/g) || [];
+}
+
+/** Changed stretches between two token lists: [{ s, e, to }] = tokens s..e of A became `to`. */
+function tokenHunks(A, B) {
+    let p = 0;
+    while (p < A.length && p < B.length && A[p] === B[p]) p++;
+    let q = 0;
+    while (q < A.length - p && q < B.length - p && A[A.length - 1 - q] === B[B.length - 1 - q]) q++;
+    const a = A.slice(p, A.length - q); const b = B.slice(p, B.length - q);
+    if (!a.length && !b.length) return [];
+    if (!a.length || !b.length || a.length * b.length > 4e6) return [{ s: p, e: p + a.length, to: b }];
+    const w = b.length + 1;
+    const L = new Uint16Array((a.length + 1) * w); // longest common run of tokens from (i, j) on
+    for (let i = a.length - 1; i >= 0; i--) {
+        for (let j = b.length - 1; j >= 0; j--) L[i * w + j] = a[i] === b[j] ? L[(i + 1) * w + j + 1] + 1 : Math.max(L[(i + 1) * w + j], L[i * w + j + 1]);
+    }
+    const out = [];
+    let i = 0; let j = 0; let gap = []; // gap = equal tokens since the last hunk
+    const add = (da, tok) => {
+        const last = out.at(-1);
+        // hunks with only blanks between them are one change
+        if (last && gap.every(x => !x.trim())) { last.to.push(...gap); last.e = p + i; } else out.push({ s: p + i, e: p + i, to: [] });
+        gap = [];
+        const h = out.at(-1);
+        if (da) h.e++; else h.to.push(tok);
+    };
+    while (i < a.length || j < b.length) {
+        if (i < a.length && j < b.length && a[i] === b[j]) { gap.push(a[i]); i++; j++; }
+        else if (i < a.length && (j >= b.length || L[(i + 1) * w + j] >= L[i * w + j + 1])) { add(true); i++; }
+        else { add(false, b[j]); j++; }
+    }
+    return out;
+}
+
+/** base → mine and base → theirs together. null when both changed the same place. */
+function mergeThree(base, mine, theirs) {
+    const T = mergeTokens(base);
+    const A = tokenHunks(T, mergeTokens(mine)); const B = tokenHunks(T, mergeTokens(theirs));
+    const all = [...A];
+    for (const h of B) {
+        if (A.some(x => x.s === h.s && x.e === h.e && x.to.join('') === h.to.join(''))) continue; // the same edit on both sides
+        if (A.some(x => (x.s < h.e && h.s < x.e) || (x.s === h.s && (x.s === x.e || h.s === h.e)))) return null;
+        all.push(h);
+    }
+    all.sort((x, y) => x.s - y.s || x.e - y.e);
+    let at = 0; let out = '';
+    for (const h of all) { out += T.slice(at, h.s).join('') + h.to.join(''); at = h.e; }
+    return out + T.slice(at).join('');
+}
+
+/** The text with this change taken out (or put back when redo). null = cannot be told apart from later edits. */
+function flipText(cur, item, redo = false) {
+    const from = String((redo ? item.before : item.after) ?? ''); const to = String((redo ? item.after : item.before) ?? '');
+    if (sameText(cur, to)) return String(cur);
+    if (sameText(cur, from)) return to;
+    return mergeThree(from, cur, to);
+}
+
+/** The same for lorebook keywords: only the ones this change added or removed move. */
+function flipKeys(cur, item, redo = false) {
+    const from = arr(redo ? item.before : item.after).map(String); const to = arr(redo ? item.after : item.before).map(String);
+    if (cur.join('\n') === from.join('\n')) return [...to];
+    return [...cur.filter(k => to.includes(k) || !from.includes(k)), ...to.filter(k => !from.includes(k) && !cur.includes(k))];
+}
+
+/** Two log entries that touch the same text. */
+function sameTarget(a, b) {
+    if (a.kind === 'field' || b.kind === 'field') return a.kind === b.kind && a.field === b.field;
+    if (a.world !== b.world || String(a.uid) !== String(b.uid)) return false;
+    return a.kind === b.kind || a.kind === 'lore' || b.kind === 'lore';
+}
+
+/** A change that is in the card now. A kept copy of replaced text (keepsake) is not a change to take out. */
+const isApplied = (x) => !x.undone && !x.keepsake;
+
+/** Changes applied after this one on the same text and still in the card (the log is newest first). */
+function laterChanges(log, item) {
+    const at = log.findIndex(x => x.id === item.id);
+    return log.slice(0, Math.max(0, at)).filter(x => isApplied(x) && sameTarget(x, item));
+}
+
+const canRedo = (item) => !!item.undone && !item.undoneWith
+    && (['field', 'lore-edit', 'lore-keys'].includes(item.kind) || (item.kind === 'lore' && !!(item.removed || arr(item.keys).length)));
+
+async function writeLoreEntry(item, change) {
+    const data = await loadWorld(item.world);
+    const e = data?.entries?.[item.uid];
+    if (!e) return false;
+    change(e);
+    await saveWorld(item.world, data);
+    try { ctx().reloadWorldInfoEditor?.(item.world, true); } catch { /* optional */ }
+    return true;
+}
+
+/**
+ * Takes one change out of the card / lorebook, or puts it back. Does not touch the log on disk; marks `cd` only.
+ * Returns { ok, merged, gone, conflict, backup }. whole = swap the whole text even when it was edited by hand.
+ */
+async function flipChange(cd, item, { redo = false, whole = false } = {}) {
+    const out = { ok: true, merged: false, gone: false, backup: null };
+    if (item.kind === 'lore') {
+        if (redo) {
+            if (!item.removed && !arr(item.keys).length) throw new Error('예전 버전에서 되돌린 항목이라 키워드가 남아 있지 않아요');
+            const old = item.uid;
+            const uid = await addLoreEntry(item.world, item.removed
+                ? { restore: item.removed }
+                : { comment: (item.label || '').replace(/^로어북:\s*/, ''), keys: item.keys, content: item.after || '' });
+            // it comes back under a new number: later changes to this entry must follow it
+            for (const x of arr(cd.applyLog)) {
+                if (x === item || x.undoneWith !== item.id) continue;
+                if (x.world === item.world && String(x.uid) === String(old)) x.uid = uid;
+                delete x.undone; delete x.undoneWith;
+            }
+            item.uid = uid;
+            delete item.removed;
+        } else {
+            const gone = (await loadWorld(item.world))?.entries?.[item.uid];
+            if (gone) item.removed = structuredClone(gone);
+            out.gone = !await removeLoreEntry(item.world, item.uid);
+            for (const x of laterChanges(arr(cd.applyLog), item)) { x.undone = Date.now(); x.undoneWith = item.id; }
+        }
+    } else if (item.kind === 'lore-keys') {
+        out.gone = !await writeLoreEntry(item, (e) => { e.key = flipKeys(arr(e.key).map(String), item, redo); });
+        if (out.gone && redo) throw new Error('그 로어북 항목이 지금은 없어요');
+    } else {
+        const isField = item.kind === 'field';
+        const cur = isField ? readField(item.field) : (await loadWorld(item.world))?.entries?.[item.uid]?.content;
+        if (cur === null) throw new Error(editorProblem());
+        if (cur === undefined) {
+            if (redo) throw new Error('그 로어북 항목이 지금은 없어요');
+            out.gone = true;
+        } else {
+            const target = String((redo ? item.after : item.before) ?? '');
+            let next = flipText(cur, item, redo);
+            if (next === null && !whole) return { ok: false, conflict: true };
+            if (next === null) {
+                next = target;
+                // never lose what the creator typed: the text being replaced stays in the log
+                out.backup = { kind: item.kind, ...(isField ? { field: item.field } : { world: item.world, uid: item.uid }), label: `${String(item.label || '').replace(/ \(.*\)$/, '')} (바꾸기 전 글 보관)`, before: String(cur), after: next, quietVersion: true, keepsake: true };
+            } else out.merged = !sameText(next, target) && !sameText(next, cur);
+            if (!sameText(next, cur)) {
+                if (isField) {
+                    writeField(item.field, next);
+                    if (!await flushCardSaves()) throw new Error('카드 저장이 확인되지 않았어요. 캐릭터 편집 화면을 확인한 뒤 다시 눌러 주세요');
+                } else await writeLoreEntry(item, (e) => { e.content = next; });
+            }
+        }
+    }
+    if (redo) delete item.undone; else item.undone = Date.now();
+    if (!redo && ['review', 'pending', 'aborted', 'confirmed'].includes(item.verify?.state)) item.verify.state = 'undone';
+    if (redo && item.verify) item.verify = { ...item.verify, state: 'kept-manual', at: Date.now() };
+    cd.cardEpoch = (cd.cardEpoch || 0) + 1;
+    return out;
+}
+
+const saveApplyLog = (char, cd) => saveCharData(char, cd, { hand: ['applyLog', 'cardEpoch'] });
+
+function refreshAfterFlip(cd, quiet) {
+    renderApplyLog(cd);
+    renderActiveStrip();
+    renderFixReview(cd);
+    if (!quiet) renderRescue();
+}
+
+const saidYes = (r) => r === ctx().POPUP_RESULT?.AFFIRMATIVE || r === true || r === 1;
+
+let flipBusy = false; // saving the card takes a few seconds; a second undo in between would mix up the log
+
+/** Undo / redo of one entry, asking only when it cannot be done cleanly. True when it was done. */
+async function flipApply(id, opts = {}) {
+    if (opts.quiet) return flipOne(id, opts); // part of undoMany, which holds the lock
+    if (flipBusy) { toastr.info('앞에 누른 되돌리기를 저장하고 있어요. 잠깐만 기다려 주세요'); return false; }
+    flipBusy = true;
+    try { return await flipOne(id, opts); } finally { flipBusy = false; }
+}
+
+async function flipOne(id, { redo = false, quiet = false } = {}) {
+    const say = quiet ? { success() {}, info() {}, error() {}, warning() {} } : toastr;
+    if (verifying || running) { say.warning('지금 하는 작업이 끝난 뒤에 눌러 주세요'); return false; }
+    const char = getCurrentCharacter();
+    if (!char) return false;
+    const c = ctx();
+    const word = redo ? '다시 적용' : '되돌리기';
+    const here = () => { if (getCurrentCharacter()?.avatar !== char.avatar) throw new Error('그사이 다른 캐릭터로 바뀌었어요'); };
+    try {
+        let cd = await loadCharData(char);
+        let item = arr(cd.applyLog).find(x => x.id === id);
+        if (!item || !!item.undone !== redo || (redo && !canRedo(item))) return false;
+        let r = await flipChange(cd, item, { redo });
+        let also = 0;
+        if (r.conflict) {
+            if (quiet || !c.callGenericPopup) throw new Error('뒤에 고친 내용과 섞여 있어요');
+            const later = redo ? [] : laterChanges(cd.applyLog, item);
+            if (later.length) {
+                const ok = saidYes(await c.callGenericPopup(`<h3>뒤에 한 수정도 같이 되돌릴까요?</h3><p>같은 문장을 그 뒤에 또 고쳐서 이 수정만 따로 뺄 수 없어요. 아래 수정 ${later.length}개를 먼저 되돌린 뒤 이것도 되돌려요.</p>${flipListHtml(later)}<p>되돌린 수정은 적용 기록에서 다시 적용할 수 있어요.</p>`, c.POPUP_TYPE.CONFIRM, '', { okButton: '같이 되돌리기', cancelButton: '그만두기', allowVerticalScrolling: true }));
+                here();
+                if (!ok) return false;
+                for (const x of later) {
+                    const y = await flipChange(cd, x, {});
+                    if (y.conflict) break; // edited by hand in between: asked about below
+                    also++;
+                    await saveApplyLog(char, cd);
+                }
+                r = await flipChange(cd, item, { redo });
+            }
+            if (r.conflict) {
+                const ok = saidYes(await c.callGenericPopup(`<h3>글을 통째로 바꿀까요?</h3><p>같은 문장을 직접 고친 것 같아서 이 수정만 따로 ${redo ? '넣을' : '뺄'} 수 없어요. 계속하면 이 칸이 <b>${redo ? '수정한 뒤' : '수정하기 전'} 글</b>로 바뀌어요.</p><p>지금 글은 적용 기록에 <b>“바꾸기 전 글 보관”</b>으로 남겨 둬요. 그걸 되돌리면 지금 글로 돌아와요.</p>`, c.POPUP_TYPE.CONFIRM, '', { okButton: '통째로 바꾸기', cancelButton: '그만두기' }));
+                here();
+                if (!ok) { refreshAfterFlip(cd, quiet); return false; }
+                r = await flipChange(cd, item, { redo, whole: true });
+                // the text went back past the later changes: they are no longer in the card
+                if (!redo) for (const x of laterChanges(cd.applyLog, item)) x.undone = Date.now();
+            }
+        }
+        await saveApplyLog(char, cd);
+        if (r.backup) { await logApply(char, r.backup); cd = await loadCharData(char); item = arr(cd.applyLog).find(x => x.id === id); }
+        refreshAfterFlip(cd, quiet);
+        const name = item?.label || '수정';
+        if (r.gone) say.info('그 로어북 항목은 이미 없어요. 기록에만 되돌림으로 표시했어요');
+        else if (item?.keepsake && !redo) say.success('보관해 둔 글로 돌아왔어요');
+        else say.success(`${name}: ${redo ? '다시 적용했어요' : '되돌렸어요'}${also ? ` (뒤에 한 수정 ${also}개도 같이)` : ''}${r.merged ? '. 그 뒤에 고친 다른 내용은 그대로 뒀어요' : ''}`);
+        return true;
+    } catch (e) {
+        if (quiet) throw e;
+        console.error(LOG, e);
+        const cd = await loadCharData(char);
+        if (getCurrentCharacter()?.avatar === char.avatar) refreshAfterFlip(cd, true);
+        btError(`${word} 실패: ${e.message}`);
+        return false;
+    }
+}
+
+/** True when the change was taken out. quiet (되돌리기 여러 개): no messages, throws instead of asking. */
+const undoApply = (id, opts = {}) => flipApply(id, { ...opts, redo: false });
+
+function flipListHtml(items) {
+    return `<ul class="bt-apply-list">${items.slice(0, 12).map(x => `<li>${escapeHtml(x.label || '')} <small>${escapeHtml(shortTime(x.time))}</small></li>`).join('')}${items.length > 12 ? `<li>그 밖에 ${items.length - 12}개</li>` : ''}</ul>`;
+}
+
+/** Undoes several changes, newest first. Stops at the first one that cannot be taken out. */
+async function undoMany(items) {
+    if (flipBusy) return { done: 0, failed: items[0], error: '앞에 누른 되돌리기를 저장하고 있어요' };
+    flipBusy = true;
+    let done = 0;
+    try {
+        for (const x of items) {
+            try { if (await undoApply(x.id, { quiet: true })) done++; } catch (e) { return { done, failed: x, error: e.message }; }
+        }
+    } finally { flipBusy = false; }
+    return { done, failed: null };
+}
+
+/** Back to the state before this change: it and everything applied after it. */
+async function undoUpTo(id) {
+    if (verifying || running) { toastr.warning('지금 하는 작업이 끝난 뒤에 눌러 주세요'); return; }
+    const char = getCurrentCharacter();
+    if (!char) return;
+    const c = ctx();
+    const log = arr((await loadCharData(char)).applyLog);
+    const at = log.findIndex(x => x.id === id);
+    const items = log.slice(0, at + 1).filter(isApplied);
+    if (at < 0 || !items.length) return;
+    if (items.some(x => x.kind === 'field') && !editorBelongsTo(char)) { toastr.warning(editorProblem()); return; }
+    if (c.callGenericPopup) {
+        const ok = saidYes(await c.callGenericPopup(`<h3>이 수정을 하기 전으로 돌아갈까요?</h3><p>이 수정과 그 뒤에 한 수정, 모두 ${items.length}개를 최신 것부터 되돌려요. 직접 고친 다른 문장은 그대로 둬요.</p>${flipListHtml(items)}`, c.POPUP_TYPE.CONFIRM, '', { okButton: `${items.length}개 되돌리기`, cancelButton: '그만두기', allowVerticalScrolling: true }));
+        if (!ok || getCurrentCharacter()?.avatar !== char.avatar) return;
+    }
+    const r = await undoMany(items);
+    await recordCardVersion(char, await loadCharData(char), { label: '되돌림' }).catch(e => console.warn(LOG, 'version record failed', e));
+    if (r.failed) toastr.warning(`${r.done}개를 되돌리고 “${r.failed.label || ''}”에서 멈췄어요: ${r.error}. 이 수정의 되돌리기를 직접 눌러 주세요.`, '봇 테스터', { timeOut: 9000 });
+    else toastr.success(`수정 ${r.done}개를 되돌렸어요`);
+    runDoctorLocal(true);
+    renderRescue();
+}
+
+// --- the list ---
+
+let applyLogView = { show: 'all', more: false, avatar: '' };
+const APPLY_LOG_PAGE = 10;
+
+const shortTime = (t) => new Date(t).toLocaleString(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+/** What a change did, sentence by sentence (built when it is opened). */
+function applyDiffHtml(item) {
+    const lines = (list, cls) => list.length ? list.slice(0, 30).map(x => `<p class="${cls}">${escapeHtml(x)}</p>`).join('') + (list.length > 30 ? `<p class="bt-note">그 밖에 ${list.length - 30}문장</p>` : '') : '<p class="bt-note">없음</p>';
+    if (item.kind === 'lore-keys') {
+        const a = arr(item.before).map(String); const b = arr(item.after).map(String);
+        return `<h5>뺀 키워드</h5>${lines(a.filter(k => !b.includes(k)), 'del')}<h5>넣은 키워드</h5>${lines(b.filter(k => !a.includes(k)), 'add')}`;
+    }
+    const isNew = item.kind === 'lore';
+    const { del, add } = changedSentences(isNew ? '' : item.before, item.after);
+    return `${isNew ? '' : `<h5>없어진 문장</h5>${lines(del, 'del')}`}<h5>${isNew ? '새 항목 내용' : '새로 들어간 문장'}</h5>${lines(add, 'add')}
+        ${isNew ? '' : `<button type="button" class="bt-btn bt-btn-sm bt-log-copy">${ico('copy')}<span>수정 전 글 전체 복사</span></button>`}`;
+}
+
+function applyLogItemHtml(item, log) {
+    const v = item.verify;
+    const st = verifyStateOf(item);
+    const tagCls = { review: 'warn', confirmed: 'ok', kept: 'ok', 'kept-manual': 'ok', reverted: 'warn', worse: 'bad', pending: 'busy', aborted: 'warn', unverified: '' };
+    const state = item.undone ? '되돌림' : item.keepsake ? '보관' : v && !['undone', 'reverted', 'worse'].includes(st) ? VERIFY_LABEL[st] || '적용 중' : '적용 중';
+    const sum = verifySummaryText(v);
+    const canVerify = !item.undone && v && !verifying && ['unverified', 'aborted'].includes(st) && ['field', 'lore'].includes(item.kind);
+    const oldText = canVerify && st === 'aborted' && item.kind === 'field' && sameText(readField(item.field), item.before) && !sameText(item.before, item.after);
+    const later = item.undone ? [] : laterChanges(log, item);
+    const newer = !isApplied(item) ? 0 : log.slice(0, log.indexOf(item)).filter(isApplied).length;
+    const btn = (cls, icon, label, main = false) => `<button type="button" class="bt-btn bt-btn-sm ${main ? 'bt-btn-primary' : ''} ${cls}" data-id="${item.id}">${ico(icon)}<span>${label}</span></button>`;
+    const note = oldText ? '비교가 중간에 끊겨서 지금 카드에는 수정 전 내용이 들어 있어요. 이어서 비교하거나 확정하면 수정 후 내용으로 돌아와요.'
+        : item.undoneWith ? '이 로어북 항목을 되돌리면서 같이 빠졌어요. 항목을 다시 적용하면 같이 돌아와요.'
+            : later.length ? `뒤에 같은 곳을 ${later.length}번 더 고쳤어요. 이것만 되돌려도 뒤 수정은 남겨요.` : '';
+    return `
+        <article class="bt-log-item ${item.undone ? 'undone' : ''}" data-id="${item.id}">
+            <div class="bt-log-head"><b>${escapeHtml(item.label || '')}</b><span class="bt-log-state ${item.undone ? '' : tagCls[st] || ''}">${escapeHtml(state)}</span></div>
+            <small class="bt-log-meta">${escapeHtml(shortTime(item.time))}${item.mode === 'merge' ? ' · 제자리에 고쳐 넣음' : ''}${sum ? ` · ${escapeHtml(sum)}` : ''}</small>
+            ${note ? `<small class="bt-log-meta ${oldText ? 'bt-log-warn' : ''}">${note}</small>` : ''}
+            <details class="bt-disclosure bt-disclosure-sm bt-log-diff"><summary><span>바뀐 내용 보기</span>${ico('chevron-down')}</summary><div class="bt-log-diffbody"></div></details>
+            <div class="bt-log-btns">
+            ${canVerify ? btn('bt-verify', 'flask', st === 'aborted' && (arr(v.a).length || arr(v.b).length) ? '이어서 비교' : '수정 전·후 비교') + btn('bt-fixkeep', 'check', '그대로 확정') : ''}
+            ${v?.result ? btn('bt-fixview', 'scale-balanced', st === 'review' ? '보고 확정하기' : '비교 보기', st === 'review') : ''}
+            ${canRedo(item) ? btn('bt-reapply', 'rotate-right', '다시 적용') : ''}
+            ${item.undone ? '' : btn('bt-undo', 'rotate-left', item.keepsake ? '이 글로 돌아가기' : newer ? '이것만 되돌리기' : '되돌리기')}
+            ${newer ? btn('bt-undoto', 'clock-rotate-left', '이 수정 전으로 전부') : ''}
+            </div>
+        </article>`;
+}
+
+function renderApplyLog(data) {
+    syncLoreApplied(data);
+    const el = $id('apply_log');
+    if (!el) return;
+    const log = arr(data?.applyLog);
+    const avatar = getCurrentCharacter()?.avatar || '';
+    if (applyLogView.avatar !== avatar) applyLogView = { show: 'all', more: false, avatar };
+    if (!log.length) { el.innerHTML = '<p class="bt-note">아직 적용한 내용이 없어요. 결과 화면의 <i class="fa-solid fa-file-import"></i> 버튼으로 제안을 카드에 바로 넣을 수 있어요.</p>'; return; }
+    const on = log.filter(isApplied).length; const off = log.filter(x => x.undone).length;
+    const view = applyLogView;
+    const list = log.filter(x => view.show === 'all' || (view.show === 'on' ? isApplied(x) : !!x.undone));
+    const shown = view.more ? list : list.slice(0, APPLY_LOG_PAGE);
+    const opened = new Set([...el.querySelectorAll('.bt-log-diff[open]')].map(d => d.closest('.bt-log-item').dataset.id));
+    el.innerHTML = `
+        <div class="bt-log-filter" role="group" aria-label="기록 골라 보기">${[['all', '전체', log.length], ['on', '카드에 있음', on], ['off', '되돌림', off]].map(([k, label, n]) => `<button type="button" class="bt-btn bt-btn-sm ${view.show === k ? 'bt-btn-primary' : ''}" data-show="${k}" aria-pressed="${view.show === k}"><span>${label} ${n}</span></button>`).join('')}</div>
+        ${shown.map(x => applyLogItemHtml(x, log)).join('') || '<p class="bt-note">여기에 해당하는 기록이 없어요.</p>'}
+        ${list.length > shown.length ? `<button type="button" class="bt-btn bt-btn-wide" data-more>${ico('chevron-down')}<span>${list.length - shown.length}개 더 보기</span></button>` : ''}`;
+    const each = (sel, fn) => el.querySelectorAll(sel).forEach(b => b.addEventListener('click', () => fn(Number(b.dataset.id))));
+    each('.bt-undo', undoApply);
+    each('.bt-undoto', undoUpTo);
+    each('.bt-fixkeep', (id) => decideFix(id, true));
+    each('.bt-fixview', openFixReview);
+    each('.bt-verify', (id) => verifyApply(id));
+    each('.bt-reapply', (id) => flipApply(id, { redo: true }));
+    el.querySelectorAll('[data-show]').forEach(b => b.addEventListener('click', () => { applyLogView.show = b.dataset.show; applyLogView.more = false; renderApplyLog(data); }));
+    el.querySelector('[data-more]')?.addEventListener('click', () => { applyLogView.more = true; renderApplyLog(data); });
+    el.querySelectorAll('.bt-log-diff').forEach(d => {
+        const id = d.closest('.bt-log-item').dataset.id;
+        d.addEventListener('toggle', () => {
+            const box = d.querySelector('.bt-log-diffbody');
+            if (!d.open || box.childElementCount) return;
+            const item = log.find(x => String(x.id) === id);
+            box.innerHTML = applyDiffHtml(item);
+            box.querySelector('.bt-log-copy')?.addEventListener('click', () => copyText(String(item.before ?? '')));
+        });
+        if (opened.has(id)) d.open = true;
+    });
+}
+
+/** Keeps the log from growing without end: undone entries leave first, then the oldest. */
+function trimApplyLog(log, max = 80, chars = 900000) {
+    const size = (x) => JSON.stringify(x).length;
+    const out = [...log];
+    let total = out.reduce((t, x) => t + size(x), 0);
+    while (out.length > 1 && (out.length > max || total > chars)) {
+        let at = out.findLastIndex((x, i) => i > 0 && x.undone);
+        if (at < 0) at = out.length - 1;
+        total -= size(out[at]);
+        out.splice(at, 1);
+    }
+    return out;
+}
+// ---------------------------------------------------------------------------
 // v3.3 safer applying
 //  1) a suggestion is worked INTO the field (replacing what it contradicts) instead of appended
 //  2) the dialog shows how much the field grows, what was replaced and what was dropped
@@ -10526,7 +10950,7 @@ let verifying = null; // { itemId, step } while a verification runs
 
 const VERIFY_LABEL = {
     pending: '비교하는 중', review: '확정 기다림', confirmed: '확정함', undone: '수정 전으로 되돌림', kept: '효과 있음 · 유지', reverted: '효과 없음 · 되돌림', worse: '나빠짐 · 되돌림',
-    'kept-manual': '직접 유지', accepted: '검증 없이 확정', unverified: '검증 안 함', aborted: '비교 중단',
+    'kept-manual': '직접 유지', accepted: '비교 없이 확정', unverified: '비교 안 함', aborted: '비교 중단',
 };
 
 function cardHashNow(char) {
@@ -10606,7 +11030,7 @@ async function setVerifyState(char, itemId, patch) {
     const item = arr(cd.applyLog).find(x => x.id === itemId);
     if (!item) return null;
     item.verify = { ...(item.verify || {}), ...patch, at: Date.now() };
-    await saveCharData(char, cd);
+    await saveApplyLog(char, cd);
     renderApplyLog(cd);
     renderFixReview(cd);
     renderActiveStrip();
@@ -10847,34 +11271,6 @@ async function openApplyDialog({ field, text, reason = '', target = null }) {
     }
 }
 
-/** Puts an undone change back after the creator looked at the replies themselves. */
-async function reapplyItem(char, itemId) {
-    const cd = await loadCharData(char);
-    const item = arr(cd.applyLog).find(x => x.id === itemId);
-    if (!item || !item.undone) return;
-    try {
-        if (item.kind === 'field') { writeField(item.field, item.after ?? ''); await flushCardSaves(); }
-        else if (item.kind === 'lore') {
-            // v4.17.0: put back exactly what 되돌리기 removed (keywords, 상시, other options)
-            if (!item.removed && !arr(item.keys).length) throw new Error('예전 버전에서 되돌린 항목이라 키워드가 남아 있지 않아요');
-            item.uid = await addLoreEntry(item.world, item.removed
-                ? { restore: item.removed }
-                : { comment: (item.label || '').replace(/^로어북:\s*/, ''), keys: item.keys, content: item.after || '' });
-            delete item.removed;
-        }
-        else throw new Error('이 종류는 다시 적용할 수 없어요');
-        delete item.undone;
-        item.verify = { ...(item.verify || {}), state: 'kept-manual', at: Date.now() };
-        cd.cardEpoch = (cd.cardEpoch || 0) + 1;
-        await saveCharData(char, cd);
-        renderApplyLog(cd);
-        renderActiveStrip();
-        toastr.success('다시 적용했어요');
-    } catch (e) {
-        btError(`다시 적용 실패: ${e.message}`);
-    }
-}
-
 // --- always-visible strip: everything Bot Tester is doing behind the chat ---
 
 async function renderActiveStrip() {
@@ -10910,102 +11306,9 @@ async function renderActiveStrip() {
     }));
 }
 
-/** True when the change was taken out. quiet (되돌리기 여러 개): no messages, throws instead of asking. */
-async function undoApply(id, { quiet = false } = {}) {
-    const say = quiet ? { success() {}, info() {}, error() {}, warning() {} } : toastr;
-    if (verifying) { say.warning('비교 테스트가 끝난 뒤에 눌러 주세요'); return false; }
-    const char = getCurrentCharacter();
-    if (!char) return false;
-    const cd = await loadCharData(char);
-    const item = arr(cd.applyLog).find(x => x.id === id);
-    if (!item) return false;
-    const c = ctx();
-    try {
-        if (item.kind === 'lore-edit') {
-            const data = await loadWorld(item.world);
-            const e = data?.entries?.[item.uid];
-            if (!e) { say.info('그 로어북 항목은 이미 없어요'); }
-            else { e.content = item.before ?? ''; await saveWorld(item.world, data); try { c.reloadWorldInfoEditor?.(item.world, true); } catch { /* optional */ } say.success('로어북 항목을 요약 전으로 되돌렸어요'); }
-        } else if (item.kind === 'lore-keys') {
-            const data = await loadWorld(item.world);
-            const e = data?.entries?.[item.uid];
-            if (!e) { say.info('그 로어북 항목은 이미 없어요'); }
-            else { e.key = [...arr(item.before)]; await saveWorld(item.world, data); try { c.reloadWorldInfoEditor?.(item.world, true); } catch { /* optional */ } say.success('로어북 키워드를 되돌렸어요'); }
-        } else if (item.kind === 'lore') {
-            const gone = (await loadWorld(item.world))?.entries?.[item.uid];
-            if (gone) item.removed = structuredClone(gone);
-            const ok = await removeLoreEntry(item.world, item.uid);
-            say[ok ? 'success' : 'info'](ok ? '추가했던 로어북 항목을 지웠어요' : '그 로어북 항목은 이미 없어요');
-        } else {
-            const cur = readField(item.field);
-            const edited = cur !== null && !sameText(cur, item.after) && !sameText(cur, item.before);
-            if (edited && quiet) throw new Error('적용한 뒤에 또 바뀐 칸이에요');
-            if (edited && c.callGenericPopup) {
-                const r = await c.callGenericPopup('적용한 뒤에 이 칸이 또 바뀌었어요. 그래도 적용 전 내용으로 되돌릴까요?', c.POPUP_TYPE.CONFIRM);
-                if (r !== c.POPUP_RESULT.AFFIRMATIVE && r !== true && r !== 1) return false;
-            }
-            writeField(item.field, item.before ?? '');
-            if (!await flushCardSaves() && quiet) throw new Error('카드 저장이 확인되지 않았어요');
-            say.success(`${item.label}을(를) 적용 전으로 되돌렸어요`);
-        }
-        item.undone = Date.now();
-        if (['review', 'pending', 'aborted', 'confirmed'].includes(item.verify?.state)) item.verify.state = 'undone';
-        cd.cardEpoch = (cd.cardEpoch || 0) + 1;
-        await saveCharData(char, cd);
-        renderApplyLog(cd);
-        renderActiveStrip();
-        renderFixReview(cd);
-        if (!quiet) renderRescue();
-        return true;
-    } catch (e) {
-        if (quiet) throw e;
-        btError(`되돌리기 실패: ${e.message}`);
-        return false;
-    }
-}
-
 function applyBtn(cls, idx) {
     return `<button type="button" class="bt-iconbtn bt-applybtn ${cls}" data-idx="${idx}" title="카드에 적용">${ico('file-import')}</button>`;
 }
-
-function renderApplyLog(data) {
-    syncLoreApplied(data);
-    const el = $id('apply_log');
-    if (!el) return;
-    const log = data?.applyLog || [];
-    if (!log.length) { el.innerHTML = '<p class="bt-note">아직 적용한 내용이 없어요. 결과 화면의 <i class="fa-solid fa-file-import"></i> 버튼으로 제안을 카드에 바로 넣을 수 있어요.</p>'; return; }
-    const tagCls = { review: 'warn', confirmed: 'ok', undone: '', kept: 'ok', 'kept-manual': 'ok', reverted: 'warn', worse: 'bad', pending: 'busy', aborted: 'warn', unverified: 'warn', accepted: '' };
-    el.innerHTML = log.map(item => {
-        const v = item.verify;
-        const st = verifyStateOf(item);
-        const tag = v ? `<span class="bt-tag bt-verify-tag ${tagCls[st] || ''}">${escapeHtml(VERIFY_LABEL[st] || st)}</span>` : '';
-        const sum = verifySummaryText(v);
-        const canVerify = !item.undone && v && !verifying && ['unverified', 'aborted'].includes(st) && ['field', 'lore'].includes(item.kind);
-        const oldText = canVerify && st === 'aborted' && item.kind === 'field' && sameText(readField(item.field), item.before) && !sameText(item.before, item.after);
-        const canReapply = item.undone && v && ['reverted', 'worse', 'undone'].includes(st) && ['field', 'lore'].includes(item.kind);
-        return `
-        <div class="bt-log-item ${item.undone ? 'undone' : ''}">
-            <div class="bt-log-main">
-                <b>${escapeHtml(item.label || '')} ${tag}</b>
-                <small>${escapeHtml(new Date(item.time).toLocaleString())}${item.undone ? ' · 되돌림' : ''}${item.mode === 'merge' ? ' · 제자리에 고쳐 넣음' : ''}${sum ? ` · ${escapeHtml(sum)}` : ''}</small>
-                ${oldText ? '<small class="bt-log-warn">비교가 중간에 끊겨서 지금 카드에는 수정 전 내용이 들어 있어요. 이어서 비교하거나 확정하면 수정 후 내용으로 돌아와요.</small>' : ''}
-            </div>
-            <div class="bt-log-btns">
-            ${canVerify ? `<button type="button" class="bt-btn bt-btn-sm bt-verify" data-id="${item.id}">${ico('flask')}<span>${st === 'aborted' && (arr(v.a).length || arr(v.b).length) ? '이어서 비교' : '수정 전·후 비교'}</span></button>
-            <button type="button" class="bt-btn bt-btn-sm bt-fixkeep" data-id="${item.id}">${ico('check')}<span>그대로 확정</span></button>` : ''}
-            ${v?.result ? `<button type="button" class="bt-btn bt-btn-sm ${st === 'review' ? 'bt-btn-primary' : ''} bt-fixview" data-id="${item.id}">${ico('scale-balanced')}<span>${st === 'review' ? '보고 확정하기' : '비교 보기'}</span></button>` : ''}
-            ${canReapply ? `<button type="button" class="bt-btn bt-btn-sm bt-reapply" data-id="${item.id}">${ico('rotate-right')}<span>다시 적용</span></button>` : ''}
-            ${item.undone ? '' : `<button type="button" class="bt-btn bt-btn-sm bt-undo" data-id="${item.id}">${ico('rotate-left')}<span>되돌리기</span></button>`}
-            </div>
-        </div>`;
-    }).join('');
-    el.querySelectorAll('.bt-undo').forEach(b => b.addEventListener('click', () => undoApply(Number(b.dataset.id))));
-    el.querySelectorAll('.bt-fixkeep').forEach(b => b.addEventListener('click', () => decideFix(Number(b.dataset.id), true)));
-    el.querySelectorAll('.bt-fixview').forEach(b => b.addEventListener('click', () => openFixReview(Number(b.dataset.id))));
-    el.querySelectorAll('.bt-verify').forEach(b => b.addEventListener('click', () => verifyApply(Number(b.dataset.id))));
-    el.querySelectorAll('.bt-reapply').forEach(b => b.addEventListener('click', () => reapplyItem(getCurrentCharacter(), Number(b.dataset.id))));
-}
-
 // ---------------------------------------------------------------------------
 // 수정 검증 (v4.20.0): the same messages on the card before / after a change, side by side.
 // Bot Tester only recommends. The creator presses 확정 / 되돌리기 / 한 번 더 테스트.
@@ -12035,7 +12338,7 @@ async function applyReplace(item, newText, { tag = '요약', note = '', noun = '
             writeField(item.field, text);
             const itemId = await logApply(char, { kind: 'field', field: item.field, label: `${item.label} (${tag})`, before, after: text, epochBefore, beforeHash, verify: { state: verify ? 'pending' : 'unverified', ...(['요약', '핵심', '중복 정리'].includes(tag) ? { goal: 'same' } : {}) } });
             const saved = await flushCardSaves();
-            toastr.success(`${item.label}을(를) ${nounText}(으)로 바꿨어요 (원본 백업됨)`);
+            if (saved) toastr.success(`${item.label}을(를) ${nounText}(으)로 바꿨어요 (원본 백업됨)`);
             if (verify && saved) verifyApply(itemId); // runs in the background; the strip shows progress
             else if (verify) { await setVerifyState(char, itemId, { state: 'unverified' }); toastr.warning('저장이 확인되지 않아서 비교는 건너뛰었어요'); }
             return true;
@@ -12571,7 +12874,8 @@ function characterMaterial(cd) {
 function restyleCardHtml() {
     return `
       <section class="bt-card" id="bt_restyle_card">
-        ${cardHead('Restyle', '기준 스타일로 고치기', '재미 분석에서 저장한 기준 스타일대로 이 봇의 카드를 고쳐 써요. 원작 설정·말투·호칭은 이 캐릭터 그대로 두고, 재미를 만드는 형식만 가져와요.')}
+        ${cardHead('Restyle', '기준 스타일로 고치기', '재밌던 봇의 <b>재미를 만드는 방법</b>을 이 봇에 옮겨요. 원작 설정·말투·호칭은 이 캐릭터 그대로예요.')}
+        <ol class="bt-howto"><li>고칠 칸과 고치는 정도를 고르고 <b>기준 스타일로 고치기</b>를 눌러요. 칸마다 AI를 1번 써요.</li><li>아래에 고친 글이 나와요. 이때는 카드가 아직 안 바뀌어요.</li><li>읽어 보고 마음에 들면 <b>적용</b>을 눌러요. 원래 글은 적용 기록에 남아요.</li></ol>
         <div id="bt_restyle_src" class="bt-restyle-src"></div>
         <div class="bt-restyle-fields" id="bt_restyle_fields">
           ${RESTYLE_FIELDS.map(([k, label]) => `<label class="bt-fixcheck bt-restyle-pick"><input type="checkbox" value="${k}" ${k === 'description' || k === 'first_mes' ? 'checked' : ''}><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span><span>${label}</span></label>`).join('')}
@@ -12670,18 +12974,19 @@ function renderRestyleResults() {
         return `<section class="bt-card">
             <div class="bt-diet-head"><h4>${ico('wand-magic-sparkles')} ${escapeHtml(r.label)}</h4><span class="bt-diet-tok">${r.before.toLocaleString()} → <b>${r.after.toLocaleString()}</b> 토큰 <span class="bt-delta ${d <= 0 ? 'up' : 'down'}">${d > 0 ? '+' : ''}${d}</span></span></div>
             ${r.map?.length ? `<div class="bt-restyle-changes"><span>재미 장치를 이 캐릭터로 옮긴 것</span>${renderList(r.map)}</div>` : ''}
-            ${k === 'description' ? trialHtml(r.trial) : ''}
             ${r.changes?.length ? `<div class="bt-restyle-changes"><span>바뀐 점</span>${renderList(r.changes)}</div>` : ''}
             <details class="bt-disclosure bt-disclosure-sm"><summary><span>원래 내용 보기</span>${ico('chevron-down')}</summary><pre class="bt-paste">${escapeHtml(r.original)}</pre></details>
+            ${k === 'description' ? trialHtml(r.trial) : ''}
+            <h5 class="bt-restyle-outhead">${r.trial?.useFixed ? '장면 시험으로 한 번 더 고친 글' : '고친 글'}</h5>
             <pre class="bt-paste bt-diet-out">${escapeHtml(r.rewritten)}</pre>
             <div class="bt-actions bt-actions-end">
-                ${k === 'description' ? `<button type="button" class="bt-btn bt-btn-sm bt-restyle-trial">${ico('masks-theater')}<span>장면 시험</span></button>` : ''}
                 <button type="button" class="bt-btn bt-btn-sm bt-restyle-copy" data-key="${k}">${ico('copy')}<span>복사</span></button>
                 <button type="button" class="bt-btn bt-btn-sm bt-btn-primary bt-restyle-apply" data-key="${k}">${ico('file-import')}<span>적용</span></button>
             </div>
+            ${k === 'description' ? trialIntroHtml('restyle', !!r.trial) : ''}
         </section>`;
     }).join('') + '<p class="bt-note">적용한 뒤 <b>수정 전·후 비교</b>로 실제 롤플이 더 재밌어졌는지 확인해 보세요.</p>';
-    el.querySelector('.bt-restyle-trial')?.addEventListener('click', () => runTrial('restyle'));
+    bindTrialIntro(el, 'restyle');
     el.querySelector('[data-act="replay"]')?.addEventListener('click', () => runTrial('restyle', { replay: true }));
     el.querySelector('[data-act="trialback"]')?.addEventListener('click', () => { const r = restyleResults.description; [r.rewritten, r.trial.other] = [r.trial.other, r.rewritten]; [r.after, r.trial.otherTok] = [r.trial.otherTok, r.after]; r.trial.useFixed = !r.trial.useFixed; renderRestyleResults(); });
     el.querySelectorAll('.bt-restyle-copy').forEach(b => b.addEventListener('click', () => copyText(restyleResults[b.dataset.key]?.rewritten || '')));
@@ -12785,6 +13090,45 @@ function deviceLines(list, en = false) {
         .map(x => (en && String(x.en || '').trim()) ? String(x.en).trim().replace(/\s*\n\s*/g, ' ') : [`${x.name || '장치'} — ${[x.trigger, x.beat, x.effect].map(y => String(y || '').trim()).filter(Boolean).join(' → ')}`, x.card ? `카드: ${x.card}` : '', x.transfer ? `옮기기: ${x.transfer}` : ''].filter(Boolean).join(' | ').replace(/\s*\n\s*/g, ' '));
 }
 
+/** Adds the replies the reader found lively (and a few flat ones) to the ones picked for the analysis, in chat order. */
+function funEvidence(picked, read, chat, max = 16) {
+    const by = new Map(arr(read?.rows).map(x => [x.n, x]));
+    const out = new Map(arr(picked).map(x => [x.idx, x]));
+    const rows = [...by.values()];
+    for (const x of [...rows.filter(r => r.level === 'great'), ...rows.filter(r => r.level === 'lively'), ...rows.filter(r => r.level === 'flat').slice(-4)]) {
+        if (out.size >= max) break;
+        const m = chat[x.n];
+        if (out.has(x.n) || !m) continue;
+        const prev = chat.slice(0, x.n).reverse().find(y => !y.is_system);
+        out.set(x.n, { idx: x.n, kind: '', note: '', user: prev?.is_user ? String(prev.mes || '') : '', mes: String(m.mes) });
+    }
+    return [...out.values()].sort((a, b) => a.idx - b.idx).map(x => ({ ...x, read: by.get(x.idx) || null }));
+}
+
+/** Fun of the replies that were read: their mean, held down by 노잼 marks. null = no reply was read. */
+function funOfReplies(read) {
+    const rows = arr(read?.rows);
+    if (!rows.length) return null;
+    const mean = rows.reduce((t, x) => t + FUN_LEVEL[x.level].v, 0) / rows.length;
+    return Math.round(Math.min(mean, 100 - FUN_DULL_DROP * rows.filter(x => x.mine).length / rows.length));
+}
+
+/** v4.22.0: keeps only what can be found again. card = every card text, replies = Map(number → reply) that was sent. */
+function checkFunAnalysis(result, card, replies) {
+    const pool = new Map([['card', card], ...replies]);
+    const real = (q, from) => { const t = String(q || '').trim(); return !!t && quoteInReplies(t, from) !== null; };
+    const ids = (x) => [...new Set([...arr(x?.msgs), ...(x?.msg === null || x?.msg === undefined ? [] : [x.msg])].map(n => Number(String(n).replace(/^#/, ''))))].filter(n => replies.has(n)).sort((a, b) => a - b);
+    const out = { ...result };
+    out.engines = arr(result.engines).filter(x => x && typeof x === 'object').map(x => {
+        if (x.strength === 'missing' || real(x.evidence, pool)) return x;
+        return { ...x, evidence: '', unproven: true, strength: x.strength === 'strong' ? 'ok' : x.strength };
+    });
+    out.protect = arr(result.protect).filter(x => x?.what).map(x => (x.quote && !real(x.quote, new Map([['card', card]])) ? { ...x, quote: '' } : x));
+    out.devices = arr(result.devices).filter(x => x && typeof x === 'object').map(x => ({ ...x, msgs: ids(x) }));
+    out.dull = arr(result.dull).filter(x => x && typeof x === 'object' && String(x.what || '').trim()).map(x => ({ ...x, msgs: ids(x) })).filter(x => !replies.size || x.msgs.length).slice(0, 5);
+    return out;
+}
+
 const ENGINE_STRENGTH = { strong: '강함', ok: '있음', weak: '약함', missing: '없음' };
 
 async function runFunAnalysis() {
@@ -12793,6 +13137,7 @@ async function runFunAnalysis() {
     if (!char) { btError('1:1 캐릭터 채팅을 열어주세요'); return; }
     const s = getSettings();
     running = true;
+    stopRequested = false;
     updateRunState();
     try {
         const stats = await analyzeTokens(char);
@@ -12802,7 +13147,17 @@ async function runFunAnalysis() {
         const cdDir = await loadCharData(char);
         const shapes = await measureCardShape(char).catch(() => ({})); // counting only; never blocks the analysis
         const chatId = ctx().getCurrentChatId?.() ?? '';
-        const replies = funReplies(ctx().chat, chatMarks(cdDir, chatId));
+        const chat = arr(ctx().chat).length ? ctx().chat : [];
+        const picked = funReplies(chat, chatMarks(cdDir, chatId));
+        // v4.22.0: first read the replies one by one, then ask what makes them fun or dull
+        let read = null;
+        if (picked.length) {
+            const chatLog = collectEvalChatLog(60);
+            const valid = logMsgIds(chatLog);
+            try { read = await readFun({ char, charData: cdDir, chatLog, replies: botReplyTexts(valid), marks: marksForEval(cdDir, chatId, valid), profileId: s.evalProfile }); }
+            catch (e) { if (e.message === '중단됨') throw e; console.warn(LOG, 'reading the replies failed, analysing without it', e); }
+        }
+        const replies = funEvidence(picked, read, chat);
         const system = [
             'You are a veteran roleplay-bot designer. The creator says this bot is genuinely FUN to roleplay with. Analyze WHY, at the level of format and technique, so the fun can be protected and reused.',
             caehGuide(cdDir),
@@ -12810,20 +13165,23 @@ async function runFunAnalysis() {
             FUN_PRINCIPLES,
             pasteLangRule(cdDir),
             'Find the concrete fun engines in THIS card (quote them), rate each, list what must never be cut, and suggest a few additions that would make it even more fun without flattening anything.',
-            replies.length ? 'READ THE CHAT FIRST. The fun shows in the replies; the card is only what caused it. Replies marked GOOD are what the creator enjoyed: they decide what counts as fun here, not your own taste. Replies marked BORING or OUT OF CHARACTER are counter-examples: say what the good ones do that these do not.' : 'There is no chat to read, so judge from the card alone.',
-            'devices: 4-8 fun devices at the level of PLAY, not layout. "trigger" = the kind of moment, "beat" = what the character does there that a stock character would not (contrast it with the predictable reaction), "effect" = what it makes the player feel or want to do next, "card" = what in the card text produces it, "transfer" = the question to ask when looking for the same role in a DIFFERENT character (e.g. "이 캐릭터가 들키기 싫을 때 손이 먼저 하는 일은?"). "uses compact sections" is layout, not a device. "msg" = the [#N] reply that shows it, or null. All of these are Korean, for the screen. "en" = the same device as ONE English line for the saved style: name — trigger → beat → effect | Transfer: question.',
+            replies.length ? 'READ THE CHAT FIRST. The fun shows in the replies; the card is only what caused it. Replies marked GOOD are what the creator enjoyed: they decide what counts as fun here, not your own taste. {reader: …} is a strict reading of that reply (flat, plain, lively, great); explain what the lively and great ones have that the flat and plain ones lack. Replies marked BORING or OUT OF CHARACTER are counter-examples: say what the good ones do that these do not.' : 'There is no chat to read, so judge from the card alone.',
+            'devices: 4-8 fun devices at the level of PLAY, not layout. "trigger" = the kind of moment, "beat" = what the character does there that a stock character would not (contrast it with the predictable reaction), "effect" = what it makes the player feel or want to do next, "card" = what in the card text produces it, "transfer" = the question to ask when looking for the same role in a DIFFERENT character (e.g. "이 캐릭터가 들키기 싫을 때 손이 먼저 하는 일은?"). "uses compact sections" is layout, not a device. "msgs" = the numbers of EVERY listed reply that really shows it ([] if none; then it is only a promise of the card). All of these are Korean, for the screen. "en" = the same device as ONE English line for the saved style: name — trigger → beat → effect | Transfer: question.',
+            replies.length ? 'dull: 2-5 things that make these replies less fun, most damaging first: a reaction that keeps coming back, a scene that stalls, tension solved too early, feelings explained instead of shown, {{user}} left with nothing to do, a card promise that never appears in play. "what" = the pattern, "msgs" = the replies that show it, "cause" = the card line or gap that produces it, "fix" = what to do instead in this character\'s own way. All Korean. Do not invent: [] if the replies are really fine.' : '',
+            replies.length ? 'improve must first answer the "dull" list, then add new fun.' : '',
             replies.length ? 'samples: the numbers of the 2-3 replies that best show this style (never a BORING or OUT OF CHARACTER one).' : '',
             'style_summary: write the creator\'s "fun formula" as 6-10 short, reusable rules (in English) that could guide edits to OTHER bots by the same creator.',
             'style_fields: for each field that has text, 2-5 short English rules about how THAT field is built (layout and order, list vs prose, length of each part, how lines and actions are written, how it ends), plus "skeleton": that field\'s layout with every piece of content replaced by an English placeholder in brackets (e.g. [appearance, 2 lines], [a line that shows the verbal habit], [something {{user}} can react to]), at most 600 characters, keeping headings, markers, macros and line structure. A field with no text gets {"rules": [], "skeleton": ""}. Field keys: description, personality, scenario, first_mes (the first greeting), mes_example (example dialogues), char_note (Character\'s Note).',
             'CONTENT-FREE: style_summary, style_fields and devices must describe FORMAT and TECHNIQUE only, so they can guide a DIFFERENT character. Never write this character\'s name, personality traits (e.g. tsundere, cold, shy), relationships, catchphrases, lines, setting, world terms or plot; write "the character"/{{char}} and {{user}} instead. Bad: "Acts opposite to what they say because they are a tsundere". Good: "Show the gap between words and actions through action beats".',
-            'LANGUAGE: style_summary, style_fields and each device\'s "en" are the saved style: write them in natural English, but keep any proper noun you cannot avoid (a title, a brand, a section heading of the card) exactly as written, never translated or romanized. Everything else human-readable in natural Korean; quotes of the card stay exactly as written; paste follows PASTE TEXT LANGUAGE.',
+            'LANGUAGE: style_summary, style_fields and each device\'s "en" are the saved style: write them in natural English, but keep any proper noun you cannot avoid (a title, a brand, a section heading of the card) exactly as written, never translated or romanized. Everything else human-readable in natural Korean; quotes of the card stay exactly as written ("evidence" and "quote" are COPIED from the card or a reply; a quote that cannot be found is thrown away); paste follows PASTE TEXT LANGUAGE.',
             NO_SHIP_RULE,
             'Limits: engines ≤ 10, protect ≤ 12, improve ≤ 5. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
             '{"fun": <0-100>, "summary": "<3-4 sentences: why this bot is fun>",',
             ' "engines": [{"name": "<연출 지시|모드 전환 비트|단계별 에스컬레이션|언어별 말투 설계|대체 행동이 붙은 금지문|관계·호칭 시스템|반복 개그|시그니처 대사|서브텍스트·갭|장면 훅(첫 메시지)|희소성|기타>", "strength": "strong"|"ok"|"weak"|"missing", "evidence": "<카드 인용>", "why": "<왜 재밌게 만드는지>"}],',
             ' "protect": [{"what": "<element to protect>", "where": "<field / lorebook entry>", "quote": "<short quote>"}],',
             ` "improve": [{"idea": "", "why": "", "where": "description|first_mes|mes_example|lorebook|personality|scenario", "paste": "<ready-to-paste text (PASTE TEXT LANGUAGE rule)>", ${FUN_IMPACT_DOC}}],`,
-            ' "devices": [{"name": "<short Korean name>", "trigger": "", "beat": "", "effect": "", "card": "", "transfer": "", "en": "<one English line>", "msg": null}], "samples": [<N>],',
+            ' "devices": [{"name": "<short Korean name>", "trigger": "", "beat": "", "effect": "", "card": "", "transfer": "", "en": "<one English line>", "msgs": [<N>]}], "samples": [<N>],',
+            ' "dull": [{"what": "", "msgs": [<N>], "cause": "", "fix": ""}],',
             ' "style_summary": "<fun formula in English, 6-10 lines, content-free>",',
             ' "style_fields": {"description": {"rules": ["<English rule>"], "skeleton": "<layout with [English placeholders]>"}, "personality": {…}, "scenario": {…}, "first_mes": {…}, "mes_example": {…}, "char_note": {…}}}',
         ].join('\n');
@@ -12832,16 +13190,22 @@ async function runFunAnalysis() {
             `[Greetings: ${greetings.length}]\n${greetings.slice(0, 4).map((g, i) => `--- ${i + 1}\n${truncate(g, 1400)}`).join('\n')}`,
             lore ? `[Lorebook]\n${lore}` : '',
             Object.keys(shapes).length ? `[Measured shape of each field (counted locally)]\n${Object.entries(shapes).map(([k, m]) => `- ${k}: ${shapeText(m, true)}`).join('\n')}` : '',
-            replies.length ? `[Replies from the open chat]\n${replies.map(x => `${x.user ? `[USER] ${truncate(x.user, 300)}\n` : ''}[#${x.idx}]${x.kind ? ` {${MARK_KIND[x.kind].en}${x.note ? ` — creator: ${x.note}` : ''}}` : ''} ${truncate(x.mes, 1100)}`).join('\n\n')}` : '',
+            replies.length ? `[Replies from the open chat]\n${replies.map(x => `${x.user ? `[USER] ${truncate(x.user, 300)}\n` : ''}[#${x.idx}]${x.kind ? ` {${MARK_KIND[x.kind].en}${x.note ? ` — creator: ${x.note}` : ''}}` : ''}${x.read ? ` {reader: ${x.read.level}${x.read.why ? ` — ${x.read.why}` : ''}}` : ''} ${truncate(x.mes, 1100)}`).join('\n\n')}` : '',
+            read && (read.weak || read.strong) ? `[Reader's verdict on the whole chat]\n${[read.weak && `- dull: ${read.weak}`, read.strong && `- best: ${read.strong}`].filter(Boolean).join('\n')}` : '',
             'Now output the JSON analysis.',
         ].filter(Boolean).join('\n\n');
-        const result = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '🎭 이 봇이 왜 재밌는지 분석 중…' });
+        const raw = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '🎭 이 봇이 왜 재밌는지 분석 중…' });
+        const cardText = [...stats.rows.map(r => r.text), ...greetings, ...stats.lore.map(e => e.content)].join('\n');
+        const result = checkFunAnalysis(raw, cardText, new Map(replies.map(x => [x.idx, x.mes])));
+        // the score comes from the replies; without them the AI's guess from the card is only a guess
+        const played = funOfReplies(read);
+        result.fun = played ?? Math.min(FUN_UNSURE_CAP, Number(raw.fun) || 0);
         // the example text is copied from the chat itself, never from the AI's answer
         const okIds = new Map(replies.filter(x => !['bad', 'dull'].includes(x.kind)).map(x => [x.idx, x]));
         let ids = [...new Set(arr(result.samples).map(n => Number(String(n).replace(/^#/, ''))))].filter(n => okIds.has(n));
-        if (!ids.length) ids = [...okIds.values()].filter(x => x.kind === 'good').slice(-3).map(x => x.idx);
+        if (!ids.length) ids = [...okIds.values()].filter(x => x.kind === 'good' || x.read?.level === 'great').slice(-3).map(x => x.idx);
         result.sample_texts = ids.slice(0, 3).map(n => truncate(okIds.get(n).mes, 700));
-        result.read = { replies: replies.length, good: replies.filter(x => x.kind === 'good').length };
+        result.read = { replies: read ? read.rows.length : replies.length, good: replies.filter(x => x.kind === 'good').length, rows: arr(read?.rows), chatId };
         const cd = await loadCharData(char);
         cd.funProfile = { time: Date.now(), result, protect: arr(result.protect).filter(p => p && p.what) };
         await saveCharData(char, cd);
@@ -12854,6 +13218,7 @@ async function runFunAnalysis() {
     } catch (e) {
         console.error(LOG, e);
         if (e.raw) { $id('doc_fun').innerHTML = `<section class="bt-card bt-card-warn">${cardHead('Format error', '결과를 표로 만들지 못했어요', '한 번 더 눌러보세요.')}<pre class="bt-paste">${escapeHtml(e.raw)}</pre></section>`; }
+        else if (e.message === '중단됨') setStatus('⏹ 재미 분석을 중단했어요');
         else { setStatus(`❌ 재미 분석 실패: ${e.message}`); btError(`재미 분석 실패: ${e.message}`); }
     } finally {
         running = false;
@@ -12929,6 +13294,7 @@ function renderFunAnalysis(data) {
     const engines = [...arr(r.engines)].sort((a, b) => (order[a.strength] ?? 4) - (order[b.strength] ?? 4)).map(e => `
         <article class="bt-engine bt-engine-${escapeHtml(e.strength || 'ok')}">
             <div class="bt-issue-head"><span class="bt-tag bt-eng-${escapeHtml(e.strength || 'ok')}">${ENGINE_STRENGTH[e.strength] || e.strength || ''}</span><span class="bt-issue-cat">${escapeHtml(e.name || '')}</span></div>
+            ${e.unproven ? '<p class="bt-note">카드에서 근거 문장을 찾지 못했어요. AI가 짐작한 걸 수 있어요.</p>' : ''}
             ${e.evidence ? `<blockquote class="bt-quote">${escapeHtml(e.evidence)}</blockquote>` : ''}
             ${e.why ? `<div class="bt-prose bt-muted">${prose(e.why)}</div>` : ''}
         </article>`).join('');
@@ -12941,6 +13307,22 @@ function renderFunAnalysis(data) {
             ${x.why ? `<div class="bt-prose bt-muted">${prose(x.why)}</div>` : ''}
             ${x.paste ? `<pre class="bt-paste">${escapeHtml(x.paste)}</pre>` : ''}
         </article>`).join('');
+    const rows = arr(r.read?.rows);
+    const levels = Object.entries(FUN_LEVEL).map(([k, v]) => [v.label, rows.filter(x => x.level === k).length]).filter(x => x[1]).map(([l, n]) => `${l} ${n}`).join(' · ');
+    const goto = (list) => arr(list).map(n => `<button type="button" class="bt-linkbtn bt-gotomsg" data-mes="${Number(n)}" data-chat="${escapeHtml(r.read?.chatId || '')}" title="채팅에서 이 메시지로 이동">#${Number(n)}</button>`).join(' ');
+    // analyses before v4.22.0 have no reply numbers
+    const devices = r.read?.rows ? arr(r.devices).slice(0, 8).map(x => `
+        <article class="bt-engine ${x.msgs?.length ? 'bt-engine-strong' : 'bt-engine-weak'}">
+            <div class="bt-issue-head"><span class="bt-issue-cat">${escapeHtml(x.name || '장치')}</span></div>
+            <dl class="bt-dev">${[['언제', x.trigger], ['무엇을', x.beat], ['왜 재밌나', x.effect], ['카드에서', x.card]].filter(y => String(y[1] || '').trim()).map(([k, y]) => `<dt>${k}</dt><dd>${escapeHtml(y)}</dd>`).join('')}</dl>
+            <p class="bt-note">${x.msgs?.length ? `실제로 나온 답장: ${goto(x.msgs)}` : rows.length ? '카드에는 있는데 읽은 답장에서는 안 나왔어요.' : '카드만 보고 찾았어요.'}</p>
+        </article>`).join('') : renderList(deviceLines(r.devices));
+    const dull = arr(r.dull).map(x => `
+        <article class="bt-engine bt-engine-weak">
+            <div class="bt-fixwhat">${escapeHtml(x.what)}</div>
+            <dl class="bt-dev">${[['원인', x.cause], ['고치는 법', x.fix]].filter(y => String(y[1] || '').trim()).map(([k, y]) => `<dt>${k}</dt><dd>${escapeHtml(y)}</dd>`).join('')}</dl>
+            ${x.msgs?.length ? `<p class="bt-note">이런 답장: ${goto(x.msgs)}</p>` : ''}
+        </article>`).join('');
     el.innerHTML = `
         <section class="bt-card bt-hero">
             ${ringHtml(fun)}
@@ -12948,10 +13330,13 @@ function renderFunAnalysis(data) {
                 <span class="bt-eyebrow">재미 분석</span>
                 <h3>재미 분석</h3>
                 <div class="bt-hero-sub"><span>${escapeHtml(new Date(fp.time).toLocaleString())}</span></div>
+                ${levels ? `<div class="bt-hero-sub"><span>${levels}</span></div>` : ''}
             </div>
         </section>
         ${r.summary ? `<section class="bt-card bt-summary">${ico('masks-theater')}<div class="bt-prose">${prose(r.summary)}</div></section>` : ''}
-        ${arr(r.devices).length ? `<section class="bt-card">${cardHead('Devices', '실제로 재미를 만드는 순간', r.read?.replies ? `이 채팅의 답장 ${r.read.replies}개를 읽고 찾았어요${r.read.good ? ` (좋음 표시 ${r.read.good}개)` : '. 재밌던 답장에 <b>좋음</b>을 표시하고 다시 분석하면 더 정확해져요'}.` : '채팅이 없어서 카드만 보고 찾았어요. 재밌던 채팅을 열고 다시 분석하면 더 정확해요.')}${renderList(deviceLines(r.devices))}</section>` : ''}
+        ${arr(r.devices).length ? `<section class="bt-card">${cardHead('Devices', '실제로 재미를 만드는 순간', r.read?.replies ? `이 채팅의 답장 ${r.read.replies}개를 읽고 찾았어요${r.read.good ? ` (좋음 표시 ${r.read.good}개)` : '. 재밌던 답장에 <b>좋음</b>을 표시하고 다시 분석하면 더 정확해져요'}.` : '채팅이 없어서 카드만 보고 찾았어요. 재밌던 채팅을 열고 다시 분석하면 더 정확해요.')}<div class="bt-stack">${devices}</div></section>` : ''}
+        ${dull ? `<section class="bt-card">${cardHead('Dull', '재미를 깎는 것', '읽은 답장에서 지루했던 이유예요. 아래 <b>더 재밌게 만들기</b>가 이걸 먼저 고쳐요.')}<div class="bt-stack">${dull}</div></section>` : ''}
+        ${rows.length ? `<details class="bt-card bt-fold-card bt-funread"><summary>${ico('list-check')}<span>답장마다 어떻게 읽었나</span><small>답장 ${rows.length}개</small>${ico('chevron-down')}</summary><p class="bt-note">무난한 답장은 50점이에요. 읽은 게 내 느낌과 다르면 그 답장에 <b>좋음</b>이나 <b>노잼</b>을 표시하고 다시 분석해 주세요.</p>${funRowsHtml(rows, r.read.chatId)}</details>` : ''}
         ${engines ? `<section class="bt-card">${cardHead('Fun engines', '재미를 만드는 장치', '이 카드에서 롤플을 재밌게 만드는 형식이에요.')}<div class="bt-stack">${engines}</div></section>` : ''}
         ${protect ? `<section class="bt-card bt-card-accent">${cardHead('Protected', '지켜야 할 부분', '이 항목들은 이제 수정 제안·토큰 다이어트에서 지우거나 줄이지 않아요.')}<ul class="bt-list bt-protect">${protect}</ul></section>` : ''}
         ${improve ? `<section class="bt-card">${cardHead('Level up', '더 재밌게 만들기')}<div class="bt-stack">${improve}</div></section>` : ''}
@@ -12962,6 +13347,7 @@ function renderFunAnalysis(data) {
                 ${refSaved ? `<button type="button" id="bt_fun_clearref" class="bt-btn">${ico('xmark')}<span>기준 스타일 지우기</span></button>` : ''}
             </div>
         </section>` : ''}`;
+    el.querySelectorAll('.bt-gotomsg').forEach(b => b.addEventListener('click', (e) => { e.preventDefault(); gotoChatMessage(Number(b.dataset.mes), b.dataset.chat); }));
     el.querySelectorAll('.bt-funcopy').forEach(b => b.addEventListener('click', () => copyText(r.improve?.[Number(b.dataset.idx)]?.paste || '')));
     el.querySelectorAll('.bt-funapply').forEach(b => b.addEventListener('click', () => {
         const x = r.improve?.[Number(b.dataset.idx)];
@@ -13186,7 +13572,7 @@ function continuityCardHtml() {
 }
 
 function contCandidates(data) {
-    return arr(data?.applyLog).filter(x => !x.undone && ['field', 'lore', 'lore-edit'].includes(x.kind)).slice(0, 10);
+    return arr(data?.applyLog).filter(x => isApplied(x) && ['field', 'lore', 'lore-edit'].includes(x.kind)).slice(0, 10);
 }
 
 function renderContPick(data) {
@@ -13390,10 +13776,12 @@ function renderContResult(res) {
         </section>`;
     $id('cont_again')?.addEventListener('click', runContinuity);
     $id('cont_undo')?.addEventListener('click', async () => {
-        for (const p of res.picked) await undoApply(p.id);
+        const r = await undoMany(arr(res.picked));
         const ch = getCurrentCharacter();
         if (ch) renderContPick(await loadCharData(ch));
-        toastr.success('비교한 수정을 되돌렸어요');
+        if (r.failed) toastr.warning(`“${r.failed.label || ''}”에서 멈췄어요: ${r.error}. 적용 기록에서 직접 되돌려 주세요.`);
+        else if (r.done) toastr.success('비교한 수정을 되돌렸어요');
+        renderRescue();
     });
 }
 
@@ -15640,7 +16028,7 @@ async function renderRescue() {
 
     // --- card changes ---
     const versions = arr(cd.cardVersions).filter(v => versionSafeFor(v, char));
-    const active = arr(cd.applyLog).filter(x => !x.undone);
+    const active = arr(cd.applyLog).filter(isApplied);
     let cardHtml = '';
     if (!now) {
         cardHtml = '<p class="bt-note">카드를 아직 불러오지 못했어요. 캐릭터 편집 화면을 한 번 열어 주세요.</p>';
@@ -15739,20 +16127,17 @@ async function undoAllApplies() {
     if (!char) return;
     const c = ctx();
     let cd = await loadCharData(char);
-    const active = arr(cd.applyLog).filter(x => !x.undone);
+    const active = arr(cd.applyLog).filter(isApplied);
     if (!active.length) return;
     if (active.some(x => x.kind === 'field') && !editorBelongsTo(char)) { toastr.warning(editorProblem()); return; }
     if (c.callGenericPopup) {
         const r = await c.callGenericPopup(`봇 테스터로 적용한 수정 ${active.length}개를 최신 것부터 전부 되돌릴까요?`, c.POPUP_TYPE.CONFIRM);
         if (r !== c.POPUP_RESULT.AFFIRMATIVE && r !== true && r !== 1) return;
     }
-    let ok = 0; let fail = 0;
-    for (const item of active) { // applyLog is newest first
-        try { await undoApply(item.id, { quiet: true }); ok++; } catch { fail++; }
-    }
+    const { done: ok, failed, error } = await undoMany(active); // applyLog is newest first
     cd = await loadCharData(char);
     await recordCardVersion(char, cd, { label: '되돌림' });
-    toastr[fail ? 'warning' : 'success'](`${ok}개 되돌렸어요${fail ? `, ${fail}개는 실패했어요` : ''}`);
+    toastr[failed ? 'warning' : 'success'](`${ok}개 되돌렸어요${failed ? `. “${failed.label || ''}”에서 멈췄어요: ${error}. 적용 기록에서 그 수정을 직접 되돌려 주세요` : ''}`);
     runDoctorLocal(true);
     renderRescue();
 }

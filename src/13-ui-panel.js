@@ -578,7 +578,7 @@ function bindPanel() {
         const page = [...document.querySelectorAll('#bt_panel .bt-page')].find(p => p.style.display !== 'none');
         const jumpBtns = page ? [...page.querySelectorAll('.bt-jump-btn')] : [];
         if (!body || !jumpBtns.length) return;
-        const line = body.getBoundingClientRect().top + 64;
+        const line = body.getBoundingClientRect().top + page.querySelector('.bt-jump').offsetHeight + 24;
         let cur = jumpBtns[0];
         for (const b of jumpBtns) {
             const el = document.getElementById(b.dataset.to);

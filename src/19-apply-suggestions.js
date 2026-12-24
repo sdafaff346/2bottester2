@@ -149,8 +149,8 @@ async function logApply(char, item) {
     const cd = await loadCharData(char);
     const id = Date.now() * 1000 + Math.floor(Math.random() * 1000);
     cd.cardEpoch = (cd.cardEpoch || 0) + 1; // every change starts a new "card state" for A/B baselines
-    cd.applyLog = [{ id, time: Date.now(), ...item }, ...arr(cd.applyLog)].slice(0, 30);
-    await saveCharData(char, cd);
+    cd.applyLog = trimApplyLog([{ id, time: Date.now(), ...item }, ...arr(cd.applyLog)]);
+    await saveApplyLog(char, cd);
     renderActiveStrip();
     renderApplyLog(cd);
     renderContPick(cd);

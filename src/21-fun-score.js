@@ -213,6 +213,12 @@ function bindMyFun(entry) {
     $id('myfun_clear')?.addEventListener('click', () => saveMyFun(entry, null));
 }
 
+/** One line per reply: number, level, the quote that earned it, why. */
+function funRowsHtml(rows, chatId) {
+    const goto = (n) => `<button type="button" class="bt-linkbtn bt-gotomsg" data-mes="${n}" data-chat="${escapeHtml(chatId || '')}" title="채팅에서 이 메시지로 이동">#${n}</button>`;
+    return arr(rows).map(x => `<div class="bt-funrow ${x.level}"><div class="bt-funrow-head">${goto(x.n)}<b>${FUN_LEVEL[x.level].label}</b>${x.mine ? '<small>내 노잼 표시</small>' : ''}</div>${x.quote ? `<blockquote class="bt-quote">${escapeHtml(x.quote)}</blockquote>` : ''}${x.why && !x.unproven ? `<p>${escapeHtml(x.why)}</p>` : x.unproven ? '<p>재밌다는 근거 대사를 답장에서 찾지 못해서 무난함으로 뒀어요.</p>' : ''}</div>`).join('');
+}
+
 /** How the fun score was made, and each reply's level. */
 function funReadHtml(entry) {
     const r = entry.result;
@@ -224,10 +230,9 @@ function funReadHtml(entry) {
         f.cap === 'unsure' && f.read !== null ? `재미 기준 ${f.total}개 중 ${f.judged}개만 확인해서 ${FUN_UNSURE_CAP}점까지만 줬어요. 대화를 더 길게 해 보세요.` : '',
         f.read === null ? (entry.mode === 'card' ? '카드만 봐서는 재미를 알 수 없어요. 그래서 총점에 넣지 않았어요.' : `답장마다 보는 데 실패해서 ${FUN_UNSURE_CAP}점까지만 줬어요. 다시 평가해 보세요.`) : '',
     ].filter(Boolean);
-    const goto = (n) => `<button type="button" class="bt-linkbtn bt-gotomsg" data-mes="${n}" data-chat="${escapeHtml(entry.chatId || '')}" title="채팅에서 이 메시지로 이동">#${n}</button>`;
     return `<details class="bt-card bt-fold-card bt-funread"><summary>${ico('masks-theater')}<span>재미 점수 근거</span><small>${rows.length ? `답장 ${rows.length}개` : ''}</small>${ico('chevron-down')}</summary>
         ${f.read !== null ? `<p class="bt-note">답장 평균 ${f.read}점${f.check !== null && f.check < 100 ? `에서 재미 기준 감점 ${Math.round((100 - f.check) * FUN_FAULT_SHARE)}점을 뺐어요` : '이에요'}. 무난한 답장은 50점이에요.${r.my_fun ? ' 지금 재미 점수는 내가 매긴 점수예요.' : ''}</p>` : ''}
         ${why.map(x => `<p class="bt-note bt-cmp-warn">${ico('circle-info')} ${escapeHtml(x)}</p>`).join('')}
-        ${rows.map(x => `<div class="bt-funrow ${x.level}"><div class="bt-funrow-head">${goto(x.n)}<b>${FUN_LEVEL[x.level].label}</b>${x.mine ? '<small>내 노잼 표시</small>' : ''}</div>${x.quote ? `<blockquote class="bt-quote">${escapeHtml(x.quote)}</blockquote>` : ''}${x.why && !x.unproven ? `<p>${escapeHtml(x.why)}</p>` : x.unproven ? '<p>재밌다는 근거 대사를 답장에서 찾지 못해서 무난함으로 뒀어요.</p>' : ''}</div>`).join('')}
+        ${funRowsHtml(rows, entry.chatId)}
     </details>`;
 }

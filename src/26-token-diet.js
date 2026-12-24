@@ -503,7 +503,7 @@ async function applyReplace(item, newText, { tag = '요약', note = '', noun = '
             writeField(item.field, text);
             const itemId = await logApply(char, { kind: 'field', field: item.field, label: `${item.label} (${tag})`, before, after: text, epochBefore, beforeHash, verify: { state: verify ? 'pending' : 'unverified', ...(['요약', '핵심', '중복 정리'].includes(tag) ? { goal: 'same' } : {}) } });
             const saved = await flushCardSaves();
-            toastr.success(`${item.label}을(를) ${nounText}(으)로 바꿨어요 (원본 백업됨)`);
+            if (saved) toastr.success(`${item.label}을(를) ${nounText}(으)로 바꿨어요 (원본 백업됨)`);
             if (verify && saved) verifyApply(itemId); // runs in the background; the strip shows progress
             else if (verify) { await setVerifyState(char, itemId, { state: 'unverified' }); toastr.warning('저장이 확인되지 않아서 비교는 건너뛰었어요'); }
             return true;

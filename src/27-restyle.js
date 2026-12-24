@@ -222,7 +222,8 @@ function characterMaterial(cd) {
 function restyleCardHtml() {
     return `
       <section class="bt-card" id="bt_restyle_card">
-        ${cardHead('Restyle', '기준 스타일로 고치기', '재미 분석에서 저장한 기준 스타일대로 이 봇의 카드를 고쳐 써요. 원작 설정·말투·호칭은 이 캐릭터 그대로 두고, 재미를 만드는 형식만 가져와요.')}
+        ${cardHead('Restyle', '기준 스타일로 고치기', '재밌던 봇의 <b>재미를 만드는 방법</b>을 이 봇에 옮겨요. 원작 설정·말투·호칭은 이 캐릭터 그대로예요.')}
+        <ol class="bt-howto"><li>고칠 칸과 고치는 정도를 고르고 <b>기준 스타일로 고치기</b>를 눌러요. 칸마다 AI를 1번 써요.</li><li>아래에 고친 글이 나와요. 이때는 카드가 아직 안 바뀌어요.</li><li>읽어 보고 마음에 들면 <b>적용</b>을 눌러요. 원래 글은 적용 기록에 남아요.</li></ol>
         <div id="bt_restyle_src" class="bt-restyle-src"></div>
         <div class="bt-restyle-fields" id="bt_restyle_fields">
           ${RESTYLE_FIELDS.map(([k, label]) => `<label class="bt-fixcheck bt-restyle-pick"><input type="checkbox" value="${k}" ${k === 'description' || k === 'first_mes' ? 'checked' : ''}><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span><span>${label}</span></label>`).join('')}
@@ -321,18 +322,19 @@ function renderRestyleResults() {
         return `<section class="bt-card">
             <div class="bt-diet-head"><h4>${ico('wand-magic-sparkles')} ${escapeHtml(r.label)}</h4><span class="bt-diet-tok">${r.before.toLocaleString()} → <b>${r.after.toLocaleString()}</b> 토큰 <span class="bt-delta ${d <= 0 ? 'up' : 'down'}">${d > 0 ? '+' : ''}${d}</span></span></div>
             ${r.map?.length ? `<div class="bt-restyle-changes"><span>재미 장치를 이 캐릭터로 옮긴 것</span>${renderList(r.map)}</div>` : ''}
-            ${k === 'description' ? trialHtml(r.trial) : ''}
             ${r.changes?.length ? `<div class="bt-restyle-changes"><span>바뀐 점</span>${renderList(r.changes)}</div>` : ''}
             <details class="bt-disclosure bt-disclosure-sm"><summary><span>원래 내용 보기</span>${ico('chevron-down')}</summary><pre class="bt-paste">${escapeHtml(r.original)}</pre></details>
+            ${k === 'description' ? trialHtml(r.trial) : ''}
+            <h5 class="bt-restyle-outhead">${r.trial?.useFixed ? '장면 시험으로 한 번 더 고친 글' : '고친 글'}</h5>
             <pre class="bt-paste bt-diet-out">${escapeHtml(r.rewritten)}</pre>
             <div class="bt-actions bt-actions-end">
-                ${k === 'description' ? `<button type="button" class="bt-btn bt-btn-sm bt-restyle-trial">${ico('masks-theater')}<span>장면 시험</span></button>` : ''}
                 <button type="button" class="bt-btn bt-btn-sm bt-restyle-copy" data-key="${k}">${ico('copy')}<span>복사</span></button>
                 <button type="button" class="bt-btn bt-btn-sm bt-btn-primary bt-restyle-apply" data-key="${k}">${ico('file-import')}<span>적용</span></button>
             </div>
+            ${k === 'description' ? trialIntroHtml('restyle', !!r.trial) : ''}
         </section>`;
     }).join('') + '<p class="bt-note">적용한 뒤 <b>수정 전·후 비교</b>로 실제 롤플이 더 재밌어졌는지 확인해 보세요.</p>';
-    el.querySelector('.bt-restyle-trial')?.addEventListener('click', () => runTrial('restyle'));
+    bindTrialIntro(el, 'restyle');
     el.querySelector('[data-act="replay"]')?.addEventListener('click', () => runTrial('restyle', { replay: true }));
     el.querySelector('[data-act="trialback"]')?.addEventListener('click', () => { const r = restyleResults.description; [r.rewritten, r.trial.other] = [r.trial.other, r.rewritten]; [r.after, r.trial.otherTok] = [r.trial.otherTok, r.after]; r.trial.useFixed = !r.trial.useFixed; renderRestyleResults(); });
     el.querySelectorAll('.bt-restyle-copy').forEach(b => b.addEventListener('click', () => copyText(restyleResults[b.dataset.key]?.rewritten || '')));

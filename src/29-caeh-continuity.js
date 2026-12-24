@@ -199,7 +199,7 @@ function continuityCardHtml() {
 }
 
 function contCandidates(data) {
-    return arr(data?.applyLog).filter(x => !x.undone && ['field', 'lore', 'lore-edit'].includes(x.kind)).slice(0, 10);
+    return arr(data?.applyLog).filter(x => isApplied(x) && ['field', 'lore', 'lore-edit'].includes(x.kind)).slice(0, 10);
 }
 
 function renderContPick(data) {
@@ -403,10 +403,12 @@ function renderContResult(res) {
         </section>`;
     $id('cont_again')?.addEventListener('click', runContinuity);
     $id('cont_undo')?.addEventListener('click', async () => {
-        for (const p of res.picked) await undoApply(p.id);
+        const r = await undoMany(arr(res.picked));
         const ch = getCurrentCharacter();
         if (ch) renderContPick(await loadCharData(ch));
-        toastr.success('비교한 수정을 되돌렸어요');
+        if (r.failed) toastr.warning(`“${r.failed.label || ''}”에서 멈췄어요: ${r.error}. 적용 기록에서 직접 되돌려 주세요.`);
+        else if (r.done) toastr.success('비교한 수정을 되돌렸어요');
+        renderRescue();
     });
 }
 

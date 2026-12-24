@@ -14,6 +14,12 @@ function setMinimized(min) {
     clampPanel();
 }
 
+/** Height of the jump bar that stays on top of the page this element is on; it must not cover the element. */
+function jumpBarHeight(el) {
+    const bar = el?.closest('.bt-page')?.querySelector('.bt-jump');
+    return bar?.offsetParent && !bar.contains(el) && getComputedStyle(bar).position === 'sticky' ? bar.offsetHeight : 0;
+}
+
 /**
  * Scroll inside the panel only. (Element.scrollIntoView also scrolls SillyTavern's
  * page on some browsers — especially mobile Safari — which pushed the panel header
@@ -23,7 +29,7 @@ function scrollPanelTo(el) {
     const body = $id('body');
     if (!body || !el) return;
     openFoldedAncestors(el);
-    const top = el.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 6;
+    const top = el.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 6 - jumpBarHeight(el);
     body.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
     resetPageScroll();
 }

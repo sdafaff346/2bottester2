@@ -101,7 +101,7 @@ const COLLAPSIBLES = [
     }],
     ['bt_legacy_card', 'legacy', () => (legacyMeta()?.on ? { text: '이 채팅: 예전 캐해 들어감', tone: 'warn' } : { text: '이 채팅은 지금 카드로' })],
     ['bt_ab_card', 'ab', (cd) => (arr(cd.runs).some(r => r.id === cd.abBaselineId) ? { text: '수정 전 테스트 있음', tone: 'ok' } : { text: '테스트하면 수정 전으로 저장돼요' })],
-    ['bt_cont_card', 'cont', (cd) => (arr(cd.applyLog).some(x => !x.undone && x.kind === 'field') ? { text: '비교할 수정 있음' } : { text: '적용한 수정이 생기면 써요' })],
+    ['bt_cont_card', 'cont', (cd) => (arr(cd.applyLog).some(x => isApplied(x) && x.kind === 'field') ? { text: '비교할 수정 있음' } : { text: '적용한 수정이 생기면 써요' })],
     ['bt_rescue_card', 'rescue', (cd) => {
         const n = (legacyMeta()?.on ? 1 : 0) + (chatNoteBlockRe().test(currentChatNote() || '') ? 1 : 0) + (getSettings().testRestore ? 1 : 0);
         return n ? { text: `확인할 것 ${n}개`, tone: 'warn', open: true } : { text: '이 채팅은 문제 없음', tone: 'ok' };
@@ -110,7 +110,7 @@ const COLLAPSIBLES = [
     ['bt_dedup_card', 'dedup', () => ({ text: '겹치는 문장 지우기' })],
     ['bt_diet_card', 'diet', () => ({ text: '매번 들어가는 토큰 줄이기' })],
     ['bt_applylog_card', 'applylog', (cd) => {
-        const act = arr(cd.applyLog).filter(x => !x.undone);
+        const act = arr(cd.applyLog).filter(isApplied);
         const un = act.filter(x => x.verify && ['unverified', 'aborted', 'review'].includes(verifyStateOf(x))).length;
         return un ? { text: `확정 안 한 수정 ${un}개`, tone: 'warn', open: true } : act.length ? { text: `적용한 수정 ${act.length}개` } : { text: '아직 없음' };
     }],

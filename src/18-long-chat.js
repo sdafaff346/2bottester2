@@ -252,7 +252,7 @@ ${rescueCardHtml()}
         <div class="bt-vset-btns">
           <button type="button" class="bt-vset-btn" id="bt_docbtn_fun">
             <span class="bt-doc-ico">${ico('masks-theater')}</span>
-            <span class="bt-vset-text"><b>재미 분석</b><small>이 봇이 왜 재밌는지 형식을 분석하고, 지켜야 할 부분을 저장해요. 먼저 해두면 다른 제안이 재미를 해치지 않아요.</small></span>${ico('chevron-right')}
+            <span class="bt-vset-text"><b>재미 분석</b><small>열린 채팅의 답장을 하나씩 읽고, 재밌는 순간과 지루한 이유를 근거 답장과 함께 찾아요. 지켜야 할 부분도 저장해요. (AI 2번)</small></span>${ico('chevron-right')}
           </button>
           <button type="button" class="bt-vset-btn" id="bt_docbtn_greet">
             <span class="bt-doc-ico">${ico('door-open')}</span>
@@ -290,7 +290,7 @@ ${longChatCardHtml()}
 ${dedupCardHtml()}
 ${dietCardHtml()}
       <section class="bt-card" id="bt_applylog_card">
-        ${cardHead('History', '적용 기록', '봇 테스터로 카드에 넣은 내용이에요. 되돌리면 적용 전 내용으로 돌아가요.')}
+        ${cardHead('History', '적용 기록', '봇 테스터로 카드와 로어북에 넣은 내용이에요. 하나만 골라 되돌려도 다른 수정은 남고, 되돌린 것도 다시 적용할 수 있어요.')}
         <div id="bt_apply_log" class="bt-stack"></div>
       </section>
     </div>`;

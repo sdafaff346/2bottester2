@@ -10,7 +10,7 @@ let verifying = null; // { itemId, step } while a verification runs
 
 const VERIFY_LABEL = {
     pending: '비교하는 중', review: '확정 기다림', confirmed: '확정함', undone: '수정 전으로 되돌림', kept: '효과 있음 · 유지', reverted: '효과 없음 · 되돌림', worse: '나빠짐 · 되돌림',
-    'kept-manual': '직접 유지', accepted: '검증 없이 확정', unverified: '검증 안 함', aborted: '비교 중단',
+    'kept-manual': '직접 유지', accepted: '비교 없이 확정', unverified: '비교 안 함', aborted: '비교 중단',
 };
 
 function cardHashNow(char) {
@@ -90,7 +90,7 @@ async function setVerifyState(char, itemId, patch) {
     const item = arr(cd.applyLog).find(x => x.id === itemId);
     if (!item) return null;
     item.verify = { ...(item.verify || {}), ...patch, at: Date.now() };
-    await saveCharData(char, cd);
+    await saveApplyLog(char, cd);
     renderApplyLog(cd);
     renderFixReview(cd);
     renderActiveStrip();
@@ -331,34 +331,6 @@ async function openApplyDialog({ field, text, reason = '', target = null }) {
     }
 }
 
-/** Puts an undone change back after the creator looked at the replies themselves. */
-async function reapplyItem(char, itemId) {
-    const cd = await loadCharData(char);
-    const item = arr(cd.applyLog).find(x => x.id === itemId);
-    if (!item || !item.undone) return;
-    try {
-        if (item.kind === 'field') { writeField(item.field, item.after ?? ''); await flushCardSaves(); }
-        else if (item.kind === 'lore') {
-            // v4.17.0: put back exactly what 되돌리기 removed (keywords, 상시, other options)
-            if (!item.removed && !arr(item.keys).length) throw new Error('예전 버전에서 되돌린 항목이라 키워드가 남아 있지 않아요');
-            item.uid = await addLoreEntry(item.world, item.removed
-                ? { restore: item.removed }
-                : { comment: (item.label || '').replace(/^로어북:\s*/, ''), keys: item.keys, content: item.after || '' });
-            delete item.removed;
-        }
-        else throw new Error('이 종류는 다시 적용할 수 없어요');
-        delete item.undone;
-        item.verify = { ...(item.verify || {}), state: 'kept-manual', at: Date.now() };
-        cd.cardEpoch = (cd.cardEpoch || 0) + 1;
-        await saveCharData(char, cd);
-        renderApplyLog(cd);
-        renderActiveStrip();
-        toastr.success('다시 적용했어요');
-    } catch (e) {
-        btError(`다시 적용 실패: ${e.message}`);
-    }
-}
-
 // --- always-visible strip: everything Bot Tester is doing behind the chat ---
 
 async function renderActiveStrip() {
@@ -394,99 +366,6 @@ async function renderActiveStrip() {
     }));
 }
 
-/** True when the change was taken out. quiet (되돌리기 여러 개): no messages, throws instead of asking. */
-async function undoApply(id, { quiet = false } = {}) {
-    const say = quiet ? { success() {}, info() {}, error() {}, warning() {} } : toastr;
-    if (verifying) { say.warning('비교 테스트가 끝난 뒤에 눌러 주세요'); return false; }
-    const char = getCurrentCharacter();
-    if (!char) return false;
-    const cd = await loadCharData(char);
-    const item = arr(cd.applyLog).find(x => x.id === id);
-    if (!item) return false;
-    const c = ctx();
-    try {
-        if (item.kind === 'lore-edit') {
-            const data = await loadWorld(item.world);
-            const e = data?.entries?.[item.uid];
-            if (!e) { say.info('그 로어북 항목은 이미 없어요'); }
-            else { e.content = item.before ?? ''; await saveWorld(item.world, data); try { c.reloadWorldInfoEditor?.(item.world, true); } catch { /* optional */ } say.success('로어북 항목을 요약 전으로 되돌렸어요'); }
-        } else if (item.kind === 'lore-keys') {
-            const data = await loadWorld(item.world);
-            const e = data?.entries?.[item.uid];
-            if (!e) { say.info('그 로어북 항목은 이미 없어요'); }
-            else { e.key = [...arr(item.before)]; await saveWorld(item.world, data); try { c.reloadWorldInfoEditor?.(item.world, true); } catch { /* optional */ } say.success('로어북 키워드를 되돌렸어요'); }
-        } else if (item.kind === 'lore') {
-            const gone = (await loadWorld(item.world))?.entries?.[item.uid];
-            if (gone) item.removed = structuredClone(gone);
-            const ok = await removeLoreEntry(item.world, item.uid);
-            say[ok ? 'success' : 'info'](ok ? '추가했던 로어북 항목을 지웠어요' : '그 로어북 항목은 이미 없어요');
-        } else {
-            const cur = readField(item.field);
-            const edited = cur !== null && !sameText(cur, item.after) && !sameText(cur, item.before);
-            if (edited && quiet) throw new Error('적용한 뒤에 또 바뀐 칸이에요');
-            if (edited && c.callGenericPopup) {
-                const r = await c.callGenericPopup('적용한 뒤에 이 칸이 또 바뀌었어요. 그래도 적용 전 내용으로 되돌릴까요?', c.POPUP_TYPE.CONFIRM);
-                if (r !== c.POPUP_RESULT.AFFIRMATIVE && r !== true && r !== 1) return false;
-            }
-            writeField(item.field, item.before ?? '');
-            if (!await flushCardSaves() && quiet) throw new Error('카드 저장이 확인되지 않았어요');
-            say.success(`${item.label}을(를) 적용 전으로 되돌렸어요`);
-        }
-        item.undone = Date.now();
-        if (['review', 'pending', 'aborted', 'confirmed'].includes(item.verify?.state)) item.verify.state = 'undone';
-        cd.cardEpoch = (cd.cardEpoch || 0) + 1;
-        await saveCharData(char, cd);
-        renderApplyLog(cd);
-        renderActiveStrip();
-        renderFixReview(cd);
-        if (!quiet) renderRescue();
-        return true;
-    } catch (e) {
-        if (quiet) throw e;
-        btError(`되돌리기 실패: ${e.message}`);
-        return false;
-    }
-}
-
 function applyBtn(cls, idx) {
     return `<button type="button" class="bt-iconbtn bt-applybtn ${cls}" data-idx="${idx}" title="카드에 적용">${ico('file-import')}</button>`;
 }
-
-function renderApplyLog(data) {
-    syncLoreApplied(data);
-    const el = $id('apply_log');
-    if (!el) return;
-    const log = data?.applyLog || [];
-    if (!log.length) { el.innerHTML = '<p class="bt-note">아직 적용한 내용이 없어요. 결과 화면의 <i class="fa-solid fa-file-import"></i> 버튼으로 제안을 카드에 바로 넣을 수 있어요.</p>'; return; }
-    const tagCls = { review: 'warn', confirmed: 'ok', undone: '', kept: 'ok', 'kept-manual': 'ok', reverted: 'warn', worse: 'bad', pending: 'busy', aborted: 'warn', unverified: 'warn', accepted: '' };
-    el.innerHTML = log.map(item => {
-        const v = item.verify;
-        const st = verifyStateOf(item);
-        const tag = v ? `<span class="bt-tag bt-verify-tag ${tagCls[st] || ''}">${escapeHtml(VERIFY_LABEL[st] || st)}</span>` : '';
-        const sum = verifySummaryText(v);
-        const canVerify = !item.undone && v && !verifying && ['unverified', 'aborted'].includes(st) && ['field', 'lore'].includes(item.kind);
-        const oldText = canVerify && st === 'aborted' && item.kind === 'field' && sameText(readField(item.field), item.before) && !sameText(item.before, item.after);
-        const canReapply = item.undone && v && ['reverted', 'worse', 'undone'].includes(st) && ['field', 'lore'].includes(item.kind);
-        return `
-        <div class="bt-log-item ${item.undone ? 'undone' : ''}">
-            <div class="bt-log-main">
-                <b>${escapeHtml(item.label || '')} ${tag}</b>
-                <small>${escapeHtml(new Date(item.time).toLocaleString())}${item.undone ? ' · 되돌림' : ''}${item.mode === 'merge' ? ' · 제자리에 고쳐 넣음' : ''}${sum ? ` · ${escapeHtml(sum)}` : ''}</small>
-                ${oldText ? '<small class="bt-log-warn">비교가 중간에 끊겨서 지금 카드에는 수정 전 내용이 들어 있어요. 이어서 비교하거나 확정하면 수정 후 내용으로 돌아와요.</small>' : ''}
-            </div>
-            <div class="bt-log-btns">
-            ${canVerify ? `<button type="button" class="bt-btn bt-btn-sm bt-verify" data-id="${item.id}">${ico('flask')}<span>${st === 'aborted' && (arr(v.a).length || arr(v.b).length) ? '이어서 비교' : '수정 전·후 비교'}</span></button>
-            <button type="button" class="bt-btn bt-btn-sm bt-fixkeep" data-id="${item.id}">${ico('check')}<span>그대로 확정</span></button>` : ''}
-            ${v?.result ? `<button type="button" class="bt-btn bt-btn-sm ${st === 'review' ? 'bt-btn-primary' : ''} bt-fixview" data-id="${item.id}">${ico('scale-balanced')}<span>${st === 'review' ? '보고 확정하기' : '비교 보기'}</span></button>` : ''}
-            ${canReapply ? `<button type="button" class="bt-btn bt-btn-sm bt-reapply" data-id="${item.id}">${ico('rotate-right')}<span>다시 적용</span></button>` : ''}
-            ${item.undone ? '' : `<button type="button" class="bt-btn bt-btn-sm bt-undo" data-id="${item.id}">${ico('rotate-left')}<span>되돌리기</span></button>`}
-            </div>
-        </div>`;
-    }).join('');
-    el.querySelectorAll('.bt-undo').forEach(b => b.addEventListener('click', () => undoApply(Number(b.dataset.id))));
-    el.querySelectorAll('.bt-fixkeep').forEach(b => b.addEventListener('click', () => decideFix(Number(b.dataset.id), true)));
-    el.querySelectorAll('.bt-fixview').forEach(b => b.addEventListener('click', () => openFixReview(Number(b.dataset.id))));
-    el.querySelectorAll('.bt-verify').forEach(b => b.addEventListener('click', () => verifyApply(Number(b.dataset.id))));
-    el.querySelectorAll('.bt-reapply').forEach(b => b.addEventListener('click', () => reapplyItem(getCurrentCharacter(), Number(b.dataset.id))));
-}
-

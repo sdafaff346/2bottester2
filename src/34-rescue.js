@@ -68,7 +68,7 @@ async function renderRescue() {
 
     // --- card changes ---
     const versions = arr(cd.cardVersions).filter(v => versionSafeFor(v, char));
-    const active = arr(cd.applyLog).filter(x => !x.undone);
+    const active = arr(cd.applyLog).filter(isApplied);
     let cardHtml = '';
     if (!now) {
         cardHtml = '<p class="bt-note">카드를 아직 불러오지 못했어요. 캐릭터 편집 화면을 한 번 열어 주세요.</p>';
@@ -167,20 +167,17 @@ async function undoAllApplies() {
     if (!char) return;
     const c = ctx();
     let cd = await loadCharData(char);
-    const active = arr(cd.applyLog).filter(x => !x.undone);
+    const active = arr(cd.applyLog).filter(isApplied);
     if (!active.length) return;
     if (active.some(x => x.kind === 'field') && !editorBelongsTo(char)) { toastr.warning(editorProblem()); return; }
     if (c.callGenericPopup) {
         const r = await c.callGenericPopup(`봇 테스터로 적용한 수정 ${active.length}개를 최신 것부터 전부 되돌릴까요?`, c.POPUP_TYPE.CONFIRM);
         if (r !== c.POPUP_RESULT.AFFIRMATIVE && r !== true && r !== 1) return;
     }
-    let ok = 0; let fail = 0;
-    for (const item of active) { // applyLog is newest first
-        try { await undoApply(item.id, { quiet: true }); ok++; } catch { fail++; }
-    }
+    const { done: ok, failed, error } = await undoMany(active); // applyLog is newest first
     cd = await loadCharData(char);
     await recordCardVersion(char, cd, { label: '되돌림' });
-    toastr[fail ? 'warning' : 'success'](`${ok}개 되돌렸어요${fail ? `, ${fail}개는 실패했어요` : ''}`);
+    toastr[failed ? 'warning' : 'success'](`${ok}개 되돌렸어요${failed ? `. “${failed.label || ''}”에서 멈췄어요: ${error}. 적용 기록에서 그 수정을 직접 되돌려 주세요` : ''}`);
     runDoctorLocal(true);
     renderRescue();
 }
