@@ -262,8 +262,8 @@ function renderLoreFit() {
             ${x.why ? `<p class="bt-note">${escapeHtml(x.why)}</p>` : ''}
             ${x.verdict === 'off' ? '<p class="bt-note">체크하고 적용하면 이 항목을 <b>꺼요</b>. 지우지는 않아요.</p>' : `
             <div class="bt-fit-notes">${fitNotes(x)}</div>
-            <label class="bt-dir-f"><span>키워드 <small>한 줄에 하나. /…/ 는 정규식</small></span><textarea class="bt-input bt-blore-keys" rows="${Math.min(8, Math.max(2, x.keys.length))}" data-act="keys" spellcheck="false"${x.applied ? ' readonly' : ''}>${escapeHtml(x.keys.join('\n'))}</textarea></label>
-            ${x.verdict === 'fix' ? `<label class="bt-dir-f"><span>고친 내용</span><textarea class="bt-input" rows="6" data-act="text"${x.applied ? ' readonly' : ''}>${escapeHtml(x.text)}</textarea></label>` : ''}`}
+            <label class="bt-dir-f"><span>키워드 <small>한 줄에 하나. /…/ 는 정규식</small></span><textarea class="bt-input bt-read bt-editing bt-blore-keys" rows="${Math.min(8, Math.max(2, x.keys.length))}" data-act="keys" spellcheck="false"${x.applied ? ' readonly' : ''}>${escapeHtml(x.keys.join('\n'))}</textarea></label>
+            ${x.verdict === 'fix' ? `<label class="bt-dir-f"><span>고친 내용</span><textarea class="bt-input bt-read bt-editing" rows="3" data-act="text"${x.applied ? ' readonly' : ''}>${escapeHtml(x.text)}</textarea></label>` : ''}`}
             <details class="bt-disclosure bt-disclosure-sm"><summary><span>원래 항목 보기</span>${ico('chevron-down')}</summary><p class="bt-note">키워드: ${escapeHtml(x.beforeKeys.join(', ') || '없음')}</p><pre class="bt-paste">${escapeHtml(x.before)}</pre></details>
           </article>`;
     };
@@ -282,6 +282,7 @@ function renderLoreFit() {
       </section>`;
     $id('blore_fitmore')?.addEventListener('click', () => runLoreFit({ more: true }));
     $id('blore_fitapply')?.addEventListener('click', applyLoreFit);
+    growText(el);
 }
 
 function bindLoreFit() {

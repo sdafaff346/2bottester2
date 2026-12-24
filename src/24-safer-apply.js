@@ -357,7 +357,7 @@ async function renderActiveStrip(data = null) {
     if (s.testRestore && !running) chips.push(['sliders', '테스트 전용 프롬이 켜진 채 남음', 'bad', 'rescue']);
     if (s.legacyAuto) chips.push(['wand-magic-sparkles', '자동 예전 캐해 켜짐', '', 'legacy']);
     el.style.display = chips.length ? '' : 'none';
-    el.innerHTML = chips.map(([icon, text, cls, go]) => `<button type="button" class="bt-active-chip ${cls}" data-go="${go}" title="눌러서 보기">${ico(icon)}<span>${escapeHtml(text)}</span></button>`).join('');
+    el.innerHTML = chips.map(([icon, text, cls, go]) => `<button type="button" class="bt-active-chip ${cls}" data-go="${go}" title="눌러서 보기">${ico(icon)}<span>${escapeHtml(text)}</span>${ico('chevron-right')}</button>`).join('');
     el.querySelectorAll('.bt-active-chip').forEach(b => b.addEventListener('click', () => {
         const go = b.dataset.go;
         if (go.startsWith('fix:')) { openFixReview(Number(go.slice(4))); return; }

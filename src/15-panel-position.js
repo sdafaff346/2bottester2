@@ -16,8 +16,8 @@ function setMinimized(min) {
 
 /** Height of the jump bar that stays on top of the page this element is on; it must not cover the element. */
 function jumpBarHeight(el) {
-    const bar = el?.closest('.bt-page')?.querySelector('.bt-jump');
-    return bar?.offsetParent && !bar.contains(el) && getComputedStyle(bar).position === 'sticky' ? bar.offsetHeight : 0;
+    return [...(el?.closest('.bt-page')?.querySelectorAll('.bt-jump, .bt-steps') || [])]
+        .reduce((n, bar) => n + (bar.offsetParent && !bar.contains(el) && getComputedStyle(bar).position === 'sticky' ? bar.offsetHeight : 0), 0);
 }
 
 /**
@@ -288,6 +288,7 @@ async function refreshPanelForChar() {
     $id('authornote').value = data.authorNote || '';
     $id('timepoint').value = data.timePoint || '';
     $id('timepast').value = data.timePast || '';
+    $id('time_box').open = !!(data.timePoint || data.timePast);
     $id('caehbase').value = data.caehBase || '';
     $id('caehcaution').value = data.caehCaution || '';
     $id('anchor').value = data.anchorText || '';
@@ -421,6 +422,11 @@ function suggestionHtml(sg, i, copyCls, applyCls = '') {
     </article>`;
 }
 
+/** One score as a big number over its bar. */
+function scoreLineHtml(label, score, delta = '', sub = '') {
+    return `<div class="bt-score"><span>${label} ${delta}</span><b style="color:${scoreColor(score)}">${score}<small>점</small></b><div class="bt-bar"><i style="width:${score}%;background:${scoreColor(score)}"></i></div>${sub ? `<small>${sub}</small>` : ''}</div>`;
+}
+
 function renderResult(entry, prevEntry, cmpNote = '') {
     const r = entry.result || {};
     const judged = Array.isArray(r.criteria) ? r.criteria.filter(x => x.verdict !== 'na').length : 0;
@@ -461,7 +467,17 @@ function renderResult(entry, prevEntry, cmpNote = '') {
     const critParts = crit ? criteriaResultHtml(entry, prevEntry) : null;
 
     $id('result').innerHTML = `
-        ${hasFun ? `<section class="bt-card bt-hero bt-hero-dual">
+        ${crit ? `<section class="bt-card bt-report">
+            <p class="bt-report-when">${entry.mode === 'card' ? '카드만 평가' : '대화 평가'}, ${escapeHtml(when)}</p>
+            <h3>${escapeHtml(verdict || '평가 결과')}</h3>
+            <div class="bt-report-scores">
+                ${scoreLineHtml('총점', overall, cmp('overall'))}
+                ${hasFun ? scoreLineHtml(r.my_fun ? '내 재미 점수' : '재미', fun, cmp('fun'), r.my_fun ? `AI는 ${pctText(r.ai?.fun)}` : r.fun_info?.unsure ? '아직 확실하지 않아요' : '') : ''}
+            </div>
+            ${critParts.strip}
+            ${r.fun_read?.weak && !(r.my_fun && fun >= FUN_GOOD) ? `<p class="bt-report-line">${ico('thumbs-down')}<span>${escapeHtml(r.fun_read.weak)}</span></p>` : ''}${r.fun_read?.strong && !(r.my_fun && fun < FUN_LOW) ? `<p class="bt-report-line">${ico('thumbs-up')}<span>${escapeHtml(r.fun_read.strong)}</span></p>` : ''}
+            ${r.summary ? `<div class="bt-prose bt-report-sum">${prose(r.summary)}</div>` : ''}
+        </section>` : hasFun ? `<section class="bt-card bt-hero bt-hero-dual">
             <div class="bt-hero-pair">
                 <div class="bt-hero-cell">${ringHtml(overall, 'md')}<span class="bt-hero-caption">${capA} ${cmp('overall')}</span></div>
                 <div class="bt-hero-cell">${ringHtml(fun, 'md')}<span class="bt-hero-caption">${r.my_fun ? '내 재미 점수' : capB} ${cmp('fun')}</span>${r.my_fun ? `<small class="bt-note">AI는 ${pctText(r.ai?.fun)}</small>` : r.fun_info?.unsure ? '<small class="bt-note">아직 모름</small>' : ''}</div>
@@ -479,23 +495,23 @@ function renderResult(entry, prevEntry, cmpNote = '') {
                 <div class="bt-hero-sub">${cmp('overall')}<span>${escapeHtml(when)}</span></div>
             </div>
         </section>`}
-        ${verdict ? `<section class="bt-card bt-verdict"><p><b>${escapeHtml(verdict)}</b></p>${r.fun_read?.weak && !(r.my_fun && fun >= FUN_GOOD) ? `<p>${ico('thumbs-down')} ${escapeHtml(r.fun_read.weak)}</p>` : ''}${r.fun_read?.strong && !(r.my_fun && fun < FUN_LOW) ? `<p>${ico('thumbs-up')} ${escapeHtml(r.fun_read.strong)}</p>` : ''}</section>` : ''}
-        ${myFunHtml(entry)}
-        ${strictScoreNotes(entry)}${crit ? funReadHtml(entry) : ''}${critParts ? critParts.head : ''}
-        ${cmpHtml}${judgeNote}${wobbleHtml}
-        ${r.summary ? `<section class="bt-card bt-summary">${ico('quote-left')}<div class="bt-prose">${prose(r.summary)}</div></section>` : ''}
+        ${strictScoreNotes(entry, true)}${critParts ? critParts.head : ''}
+        ${crit ? '' : `${cmpHtml}${judgeNote}`}
+        ${r.summary && !crit ? `<section class="bt-card bt-summary">${ico('quote-left')}<div class="bt-prose">${prose(r.summary)}</div></section>` : ''}
         ${entry.nsfwUsed ? `<section class="bt-card bt-nsfw-eval-info">
             <div class="bt-nsfw-eval-head">${ico('sparkles')}<span>NSFW 프로필 반영</span></div>
             ${entry.nsfwConfidence ? `<div class="bt-nsfw-conf bt-conf-row-${escapeHtml(entry.nsfwConfidence)}">${ico('gauge-high')}<span class="bt-nsfw-conf-label">신뢰도</span>${confTag(entry.nsfwConfidence)}${entry.nsfwConfidenceNote ? `<small>${escapeHtml(entry.nsfwConfidenceNote)}</small>` : ''}</div>` : ''}
             ${entry.nsfwRequest ? `<div class="bt-nsfw-eval-req">${ico('quote-left')}<div><span class="bt-sub-label">NSFW 요청사항</span><p>${escapeHtml(truncate(entry.nsfwRequest, 300))}</p></div></div>` : ''}
         </section>` : ''}
-        ${critParts ? critParts.tail : ''}
+        ${critParts ? critParts.tail : ''}${crit ? funReadHtml(entry) : ''}
         ${cats ? `<section class="bt-card">${cardHead('', crit ? '묶음별 점수' : '항목별 점수')}<div class="bt-meters">${cats}</div></section>` : ''}
         ${r.per_character?.length ? `<section class="bt-card">${cardHead('', '캐릭터별')}<div class="bt-meters">${r.per_character.map(c => meterHtml(escapeHtml(c.name || ''), c.score ?? null, { sub: c.comment })).join('')}</div></section>` : ''}
         ${r.strengths?.length ? `<section class="bt-card">${cardHead('', '잘 된 점')}${renderList(r.strengths, 'bt-list-check')}</section>` : ''}
         ${issues && !crit ? `<section class="bt-card">${cardHead('', '수정이 필요한 점')}<div class="bt-stack">${issues}</div></section>` : ''}
         ${sugg ? `<section class="bt-card">${cardHead('', '카드 수정 제안', '복사해서 캐릭터 카드에 붙여넣으세요.')}<div class="bt-stack">${sugg}</div></section>` : ''}
         ${r.missing_info?.length ? `<section class="bt-card">${cardHead('', '카드에 빠진 원작 정보')}${renderList(r.missing_info)}</section>` : ''}
+        ${myFunHtml(entry)}
+        ${crit ? `<details class="bt-card bt-fold-card bt-scorenotes"><summary>${ico('calculator')}<span>점수를 어떻게 냈나</span>${ico('chevron-down')}</summary>${strictScoreNotes(entry, false)}${cmpHtml}${judgeNote}${wobbleHtml}</details>` : ''}
         <div class="bt-actions bt-actions-end"><button type="button" id="bt_copyall" class="bt-btn">${ico('clipboard')}<span>결과 전체 복사</span></button></div>`;
 
     const el = $id('result');

@@ -77,7 +77,10 @@ async function englishDirection(char, cd) {
     renderDirection();
 }
 
+const pickedDirTitle = (cd) => arr(cd?.caehDir?.list)[cd?.caehDir?.pick ?? -1]?.title || '';
+
 let dirView = null; // { avatar, dir: { list, pick, time } }
+let dirEdit = -1; // the reading open for editing
 
 async function fillDirection(char) {
     if (dirView?.avatar !== char?.avatar) {
@@ -112,31 +115,48 @@ function renderDirection() {
     const none = !(d.pick >= 0);
     const v = buildFactsView?.avatar === dirView.avatar ? buildFactsView : null;
     const stale = !!(d.key && v && d.key !== hashText(factsForWriter(v.facts.rows)));
-    el.innerHTML = `
-      <section class="bt-card bt-dirs">
-        <div class="bt-diet-head"><h4>${ico('masks-theater')} 캐해 방향</h4><span class="bt-diet-tok">${none ? '안 고름' : '<b>고름</b>'}</span></div>
-        <p class="bt-note">같은 사실을 세 가지로 읽은 거예요. 마음에 드는 걸 고르면 Description 쓰기·고치기가 그 방향으로 가요. 글은 직접 고쳐도 되고, 안 골라도 돼요. AI에는 <b>영어</b>로 바꾼 글이 들어가요(이름·고유명사 제외).</p>
-        ${stale ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} 이 방향을 만든 뒤 사실표가 바뀌었어요. 어긋난 내용이 없는지 보고, 있으면 고치거나 <b>다른 방향 3개</b>를 눌러 주세요.</p>` : ''}
-        <div class="bt-stack" role="radiogroup" aria-label="캐해 방향">
-          ${d.list.map((x, i) => `<article class="bt-dir${d.pick === i ? ' on' : ''}">
-            <label class="bt-dir-pick"><input type="radio" name="bt_dir" value="${i}"${d.pick === i ? ' checked' : ''}><b>${escapeHtml(x.title)}</b></label>
-            ${DIR_FIELDS.map(([k, label]) => `<label class="bt-dir-f"><span>${label}</span><textarea class="bt-input" rows="${k === 'scenes' ? 4 : 2}" data-i="${i}" data-k="${k}">${escapeHtml(x[k])}</textarea></label>`).join('')}
-            <div class="bt-dir-en">${dirEnglishHtml(x)}</div>
-            ${x.basis ? `<details class="bt-disclosure bt-disclosure-sm"><summary><span>근거로 쓴 사실</span>${ico('chevron-down')}</summary>${renderList(x.basis.split('\n'))}</details>` : ''}
-          </article>`).join('')}
-          <label class="bt-dir-pick"><input type="radio" name="bt_dir" value="-1"${none ? ' checked' : ''}><span>방향 없이 쓰기</span></label>
-        </div>
-        <div class="bt-actions bt-actions-end"><button type="button" class="bt-btn bt-btn-sm" id="bt_dir_again">${ico('rotate-right')}<span>다른 방향 3개</span></button></div>
-      </section>`;
-    el.querySelectorAll('input[name="bt_dir"]').forEach(r => r.addEventListener('change', () => { d.pick = Number(r.value); renderDirection(); saveDirection(); }));
+    const label = Object.fromEntries(DIR_FIELDS.map(([k, l]) => [k, l]));
+    const read = (x) => `<h5>${label.tension}</h5><p>${escapeHtml(x.tension)}</p><h5>${label.scenes}</h5>${sceneListHtml(x.scenes)}<h5>${label.balance}</h5><p>${escapeHtml(x.balance)}</p>`;
+    const extra = (x) => `<div class="bt-dir-en">${dirEnglishHtml(x)}</div>${x.basis ? `<details class="bt-disclosure bt-disclosure-sm"><summary><span>근거로 쓴 사실</span>${ico('chevron-down')}</summary>${renderList(x.basis.split('\n'))}</details>` : ''}`;
+    const card = (x, i) => {
+        const on = d.pick === i;
+        const edit = dirEdit === i;
+        return `<article class="bt-reading${on ? ' on' : ''}" data-i="${i}">
+            <label class="bt-reading-head"><input type="radio" name="bt_dir" value="${i}"${on ? ' checked' : ''}><span><b>${escapeHtml(x.title)}</b>${edit ? '' : `<span class="bt-reading-core">${escapeHtml(x.core)}</span>`}</span></label>
+            ${edit ? `<div class="bt-reading-edit">${DIR_FIELDS.map(([k, l]) => `<label class="bt-dir-f"><span>${l}${k === 'scenes' ? ' <small>한 줄에 하나씩</small>' : ''}</span><textarea class="bt-input bt-read bt-editing" rows="2" data-i="${i}" data-k="${k}">${escapeHtml(x[k])}</textarea></label>`).join('')}</div>`
+                : on || none ? `<div class="bt-reading-body">${read(x)}</div>` : `<details class="bt-disclosure bt-disclosure-sm"><summary><span>자세히 보기</span>${ico('chevron-down')}</summary><div class="bt-reading-body">${read(x)}</div></details>`}
+            ${on || edit ? `<div class="bt-actions"><button type="button" class="bt-btn bt-btn-sm" data-edit="${i}">${ico(edit ? 'check' : 'pen')}<span>${edit ? '다 고쳤어요' : '글 고치기'}</span></button></div>${extra(x)}` : ''}
+          </article>`;
+    };
+    el.innerHTML = stepCard('build_dir', { title: '캐해 방향', meta: none ? '안 고름' : '고름', sum: none ? '' : escapeHtml(d.list[d.pick].title), cls: 'bt-dirs', body: `
+        <p class="bt-lead">같은 사실을 세 가지로 읽었어요. 고른 캐해가 Description의 중심이 돼요.</p>
+        ${stale ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} 이 방향을 만든 뒤 사실표가 바뀌었어요. 어긋난 내용이 있으면 고치거나 <b>다른 방향 3개</b>를 눌러 주세요.</p>` : ''}
+        <div class="bt-readings" role="radiogroup" aria-label="캐해 방향">${d.list.map(card).join('')}</div>
+        <div class="bt-reading-foot"><label class="bt-dir-pick"><input type="radio" name="bt_dir" value="-1"${none ? ' checked' : ''}><span>방향 없이 쓰기</span></label>
+          <button type="button" class="bt-btn bt-btn-sm" id="bt_dir_again">${ico('rotate-right')}<span>다른 방향 3개</span></button></div>
+        <div class="bt-dock">${none ? '' : `<span class="bt-dock-what">${escapeHtml(d.list[d.pick].title)}</span>`}<button type="button" class="bt-btn ${none ? '' : 'bt-btn-primary '}bt-btn-wide" id="bt_dir_write">${ico('pen-nib')}<span>${none ? '방향 없이 Description 쓰기' : '이 캐해로 Description 쓰기'}</span></button></div>` });
+    bindStepCard(el, 'build_dir');
+    growText(el);
+    const redraw = (i) => keepPlace(() => el.querySelector(`.bt-reading[data-i="${i}"]`), renderDirection);
+    el.querySelectorAll('input[name="bt_dir"]').forEach(r => r.addEventListener('change', () => {
+        d.pick = Number(r.value);
+        dirEdit = -1;
+        redraw(d.pick);
+        el.querySelector(`input[name="bt_dir"][value="${d.pick}"]`)?.focus({ preventScroll: true });
+        saveDirection();
+        renderBuildResult(); // says when the text shown was written for another reading
+    }));
+    el.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', () => { const i = Number(b.dataset.edit); dirEdit = dirEdit === i ? -1 : i; redraw(i); }));
     el.querySelectorAll('textarea[data-k]').forEach(t => t.addEventListener('change', () => {
         const x = d.list[Number(t.dataset.i)];
         x[t.dataset.k] = t.value.trim();
-        const box = t.closest('.bt-dir').querySelector('.bt-dir-en');
+        const box = t.closest('.bt-reading').querySelector('.bt-dir-en');
         if (box) box.innerHTML = dirEnglishHtml(x);
         saveDirection();
     }));
     $id('dir_again').addEventListener('click', () => runDirections());
+    $id('dir_write').addEventListener('click', runWrite);
+    renderBuildProgress(); // button locks and the step bar
 }
 
 async function runDirections() {
@@ -178,8 +198,11 @@ async function runDirections() {
         dirView = { avatar: char.avatar, dir: { list, pick: -1, time: Date.now(), key: hashText(facts) } };
         await saveDirection();
         endBuildProgress();
+        setBuildFold('build_facts', true);
+        buildFold.build_dir = false;
+        dirEdit = -1;
         renderDirection();
-        setStatus(`✅ 캐해 방향 ${list.length}개를 찾았어요 — 하나 고르고 “이대로 Description 쓰기”를 눌러요`);
+        setStatus(`✅ 캐해 방향 ${list.length}개를 찾았어요 — 하나 고르고 “이 캐해로 Description 쓰기”를 눌러요`);
         scrollPanelTo($id('build_dir'));
     } catch (e) {
         buildFail(e, '캐해 방향 찾기 실패', runDirections, 'build_dir', renderDirection);

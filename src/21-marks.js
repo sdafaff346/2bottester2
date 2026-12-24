@@ -551,7 +551,7 @@ function criteriaResultHtml(entry, prevEntry) {
           <div class="bt-crit-fix-head"><span class="bt-crit-rank">${i + 1}</span><b>${escapeHtml(x.text)}</b>${verdictTag(x.verdict)}</div>
           ${markNote(x)}
           ${x.fix_note ? `<p class="bt-crit-cause"><span>고치기</span>${escapeHtml(x.fix_note)}</p>` : ''}
-          ${x.fix_paste ? `<div class="bt-actions bt-fix-actions"><button type="button" class="bt-btn bt-btn-sm bt-btn-primary bt-critapply" data-idx="${escapeHtml(x.id)}">${ico('file-import')}<span>카드에 넣기</span></button></div>` : ''}
+          ${x.fix_paste ? `<div class="bt-actions bt-fix-actions"><button type="button" class="bt-btn bt-btn-sm ${i ? '' : 'bt-btn-primary'} bt-critapply" data-idx="${escapeHtml(x.id)}">${ico('file-import')}<span>카드에 넣기</span></button></div>` : ''}
           <details class="bt-fix-more"><summary>${ico('chevron-down')}<span>문장 보기</span></summary>
           ${x.applies ? `<p class="bt-crit-cause"><span>상황</span>${escapeHtml(x.applies)}</p>` : ''}
           ${x.evidence ? `<blockquote class="bt-quote">${escapeHtml(x.evidence)}</blockquote>` : ''}${goto(x)}
@@ -583,6 +583,10 @@ function criteriaResultHtml(entry, prevEntry) {
           </details>`).join('')}
         </div>`).join('');
     const count = (v) => rows.filter(x => x.verdict === v).length;
+    // like a test paper: one cell per criterion, worst last
+    const kinds = ['pass', 'partial', 'fail', 'na'].filter(count);
+    const strip = `<div class="bt-strip"><div class="bt-strip-cells" aria-hidden="true">${kinds.map(v => `<i class="${v}"></i>`.repeat(count(v))).join('')}</div>
+        <ul>${kinds.map(v => `<li class="${v}">${CRIT_VERDICT[v].label} <b>${count(v)}</b></li>`).join('')}</ul></div>`;
     const spoilers = arr(r.spoilers);
     const head = `
         ${spoilers.length ? `<section class="bt-card bt-spoilers">${cardHead('Spoiler watch', `원작 시점 이후 일을 말한 답장 ${spoilers.length}개`, '정해 둔 원작 시점보다 뒤에 일어나는 일을 봇이 알고 말했어요. 원작 탭의 시점 칸과 카드 내용을 확인해 주세요.')}
@@ -590,12 +594,6 @@ function criteriaResultHtml(entry, prevEntry) {
             ${x.event ? `<p class="bt-crit-cause"><span>나중 일</span>${escapeHtml(x.event)}</p>` : ''}
             <blockquote class="bt-quote">${escapeHtml(x.quote)}</blockquote>${goto(x)}</article>`).join('')}</div></section>`
             : (r.spoilers ? `<p class="bt-note bt-spoiler-none">${ico('clock')} 정한 원작 시점 이후의 일을 말한 답장은 없었어요.</p>` : '')}
-        <section class="bt-card bt-crit-tally">
-          <div><b class="ok">${count('pass')}</b><span>통과</span></div>
-          <div><b class="warn">${count('partial')}</b><span>부분</span></div>
-          <div><b class="bad">${count('fail')}</b><span>실패</span></div>
-          ${count('na') ? `<div><b>${count('na')}</b><span>확인 못 함</span></div>` : ''}
-        </section>
         ${r.top_fixes?.length ? `<section class="bt-card bt-card-accent" id="bt_fixfirst">${cardHead('Fix first', '먼저 고칠 것', '고치면 가장 크게 좋아지는 순서예요. 하나씩 넣고 다시 테스트해 보세요.')}
           <div class="bt-stack">${r.top_fixes.map((id, i) => byId[id] ? fixCard(byId[id], i) : '').join('')}</div></section>`
             : `<section class="bt-card bt-summary">${ico('circle-check')}<div class="bt-prose"><p>${count('partial') ? '카드에서 고칠 문제는 없어요. “부분”은 근거가 모자란 기준이에요. 대화를 더 길게 해서 다시 평가해 보세요.' : '실패하거나 부분 통과한 기준이 없어요.'}</p></div></section>`}`;
@@ -606,7 +604,7 @@ function criteriaResultHtml(entry, prevEntry) {
         </section>` : ''}
         <details class="bt-card bt-fold-card bt-crit-list"><summary>${ico('list-check')}<span>기준별 근거</span><small>${rows.length}개</small>${ico('chevron-down')}</summary>
           <p class="bt-note">줄을 누르면 근거 대사와 원인을 볼 수 있어요.</p>${list}</details>`;
-    return { head, tail };
+    return { strip, head, tail };
 }
 
 function bindCriteriaResult(el, r) {

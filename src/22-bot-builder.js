@@ -57,35 +57,44 @@ function describeFormat(text) {
 function buildCardHtml() {
     const must = Object.entries(BUILD_MUST).map(([k, m]) => `<label class="bt-fixcheck"><input type="checkbox" value="${k}"><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span><span>${m.label}</span></label>`).join('');
     return `
+      ${buildStepsHtml()}
       <section class="bt-card" id="bt_build_card">
-        ${cardHead('Build', 'Description 만들기', '모아 둔 자료나 AI가 아는 원작 지식으로 Description을 써 줘요. 먼저 <b>사실표</b>로 정리해서 직접 확인하고, <b>캐해 방향</b>을 골라 쓰면 더 재밌게 나와요. 틀은 형식만 따라 하고, 내용은 체크한 사실에서만 가져와요.')}
-        ${field('작품·판본', '<input id="bt_build_work" class="bt-input" type="text" maxlength="120" placeholder="예) 작품 이름 (원작 만화 / 애니 / 영화판)">', 'AI가 다른 작품이나 다른 판본과 헷갈리지 않게 적어요')}
+        ${cardHead('Build', 'Description 만들기', '사실표로 정리하고, 캐해를 고르고, 그대로 써요.')}
+        ${field('작품·판본', '<input id="bt_build_work" class="bt-input" type="text" maxlength="120" placeholder="예) 작품 이름 (원작 만화 / 애니 / 영화판)">')}
         ${field('틀', `<input id="bt_build_filter" class="bt-input bt-build-filter" type="search" placeholder="내 봇 이름으로 찾기">
             <select id="bt_build_ref" class="bt-input"></select>`, '형식만 따라 해요')}
         <div id="bt_build_refinfo" class="bt-build-refinfo"></div>
-        <details class="bt-disclosure bt-disclosure-sm" id="bt_build_mywrap"><summary><span>내 틀 저장하기</span>${ico('chevron-down')}</summary>
-          <div class="bt-stack">
-            <input id="bt_build_myname" class="bt-input" type="text" maxlength="40" placeholder="틀 이름 (예: 내 규칙형)">
-            <textarea id="bt_build_mytext" class="bt-input" rows="5" placeholder="마음에 드는 Description을 통째로 붙여넣어요. 형식(제목·순서·표기법·문장 길이)만 따라 하고 내용은 쓰지 않아요."></textarea>
-            <div class="bt-actions bt-actions-end"><button type="button" id="bt_build_mysave" class="bt-btn bt-btn-sm">${ico('floppy-disk')}<span>틀 저장</span></button></div>
-            <p class="bt-note">이 브라우저의 설정에만 저장돼요. 카드나 저장소로는 안 가요.</p>
+        <details class="bt-disclosure" id="bt_build_more"><summary><span>세부 설정</span><small id="bt_build_moresum"></small>${ico('chevron-down')}</summary>
+          <div class="bt-field"><span class="bt-field-label">넣을 자료</span>
+            <div class="bt-build-sources" id="bt_build_sources">${BUILD_SOURCES.map(([k, l]) => `<label class="bt-fixcheck"><input type="checkbox" value="${k}"><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span><span>${l} <small class="bt-build-src-n" data-k="${k}"></small></span></label>`).join('')}</div>
           </div>
+          <div class="bt-field"><span class="bt-field-label">꼭 넣을 구역</span>
+            <div class="bt-build-sources" id="bt_build_must">${must}<label class="bt-fixcheck"><input type="checkbox" id="bt_build_lore"><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span><span>로어북으로 나누기 <small>조연·장소·용어는 Description에서 빼요</small></span></label><label class="bt-fixcheck" id="bt_build_nsfwwrap"><input type="checkbox" id="bt_build_nsfw"><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span><span>NSFW 구역 <small id="bt_build_nsfwnote"></small></span></label></div>
+          </div>
+          ${field('길이', `<select id="bt_build_len" class="bt-input">${Object.entries(BUILD_LENS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>`, '기본 틀이면 보통')}
+          ${field('추가 요청', '<textarea id="bt_build_req" class="bt-input" rows="2" placeholder="예) 말투 부분을 자세히 / 현대 AU 기준으로 / 외모는 짧게"></textarea>', '선택')}
+          <details class="bt-disclosure bt-disclosure-sm" id="bt_build_mywrap"><summary><span>내 틀 저장하기</span>${ico('chevron-down')}</summary>
+            <div class="bt-stack">
+              <input id="bt_build_myname" class="bt-input" type="text" maxlength="40" placeholder="틀 이름 (예: 내 규칙형)">
+              <textarea id="bt_build_mytext" class="bt-input" rows="5" placeholder="마음에 드는 Description을 통째로 붙여넣어요. 형식(제목·순서·표기법·문장 길이)만 따라 하고 내용은 쓰지 않아요."></textarea>
+              <div class="bt-actions bt-actions-end"><button type="button" id="bt_build_mysave" class="bt-btn bt-btn-sm">${ico('floppy-disk')}<span>틀 저장</span></button></div>
+              <p class="bt-note">이 브라우저의 설정에만 저장돼요. 카드나 저장소로는 안 가요.</p>
+            </div>
+          </details>
         </details>
-        <div class="bt-field"><span class="bt-field-label">넣을 자료</span>
-          <div class="bt-build-sources" id="bt_build_sources">${BUILD_SOURCES.map(([k, l]) => `<label class="bt-fixcheck"><input type="checkbox" value="${k}"><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span><span>${l} <small class="bt-build-src-n" data-k="${k}"></small></span></label>`).join('')}</div>
-        </div>
-        <div class="bt-field"><span class="bt-field-label">꼭 넣을 구역</span>
-          <div class="bt-build-sources" id="bt_build_must">${must}<label class="bt-fixcheck"><input type="checkbox" id="bt_build_lore"><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span><span>로어북으로 나누기 <small>조연·장소·용어는 Description에서 빼요</small></span></label><label class="bt-fixcheck" id="bt_build_nsfwwrap"><input type="checkbox" id="bt_build_nsfw"><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span><span>NSFW 구역 <small id="bt_build_nsfwnote"></small></span></label></div>
-        </div>
-        ${field('길이', `<select id="bt_build_len" class="bt-input">${Object.entries(BUILD_LENS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>`, '기본 틀이면 보통')}
-        <p class="bt-note">글은 항상 <b>영어</b>로 써요. 이름·고유명사와 따옴표 속 대사만 원래 말로 남겨요.</p>
-        ${field('추가 요청', '<textarea id="bt_build_req" class="bt-input" rows="2" placeholder="예) 말투 부분을 자세히 / 현대 AU 기준으로 / 외모는 짧게"></textarea>', '선택')}
+        <details class="bt-disclosure"><summary><span>어떻게 만들어지나요?</span>${ico('chevron-down')}</summary>
+          <ol class="bt-howto">
+            <li><b>사실표</b>가 나와요. 틀린 줄을 고치고 넣을 줄만 체크해요.</li>
+            <li><b>캐해</b>나 <b>어울리는 답장</b>을 골라요. 안 골라도 되지만, 고르면 더 원하는 대로 나와요.</li>
+            <li><b>Description</b>을 써요. 내용은 체크한 사실에서만 가져오고, 글은 영어예요. 이름·고유명사와 따옴표 속 대사만 원래 말로 남아요.</li>
+            <li>원하면 장면 시험이나 검수를 하고, <b>로어북</b>까지 이어서 만들어요.</li>
+          </ol>
+          <p class="bt-note">캐해부터는 단계마다 AI를 1번쯤 불러요(장면 시험은 4번 이상). 첫 메시지·예시 대화·고급 정의는 만들지 않아요. 카드에 넣기 전 Description은 백업돼서 <b>도구 → 적용 기록</b>에서 되돌릴 수 있어요.</p>
+        </details>
         <div class="bt-actions">
           <button type="button" id="bt_build_run" class="bt-btn bt-btn-primary bt-btn-wide">${ico('list-check')}<span>Description 만들기 시작</span></button>
         </div>
-        <p class="bt-note" id="bt_build_calls"></p>
-        <p class="bt-note">누르면 먼저 사실표가 나와요. 확인하고 <b>이대로 Description 쓰기</b>를 누르면 글이 나와요.</p>
-        <p class="bt-note">① 사실표 확인 → ② 원하면 캐해 방향이나 어울리는 답장 고르기 → ③ Description 쓰기 → ④ 원하면 장면 시험(봇이 어떻게 대답하는지 미리 보기)·검수하기 → ⑤ 로어북 만들기. ②부터는 단계마다 AI를 1번 불러요(장면 시험만 4번 이상). 로어북은 Description이 이미 있으면 바로 만들 수 있어요. 자료가 그대로면 저장된 사실표를 바로 열어요. 첫 메시지·예시 대화·고급 정의는 만들지 않아요. 넣을 때 원래 Description은 백업돼서 <b>도구 → 적용 기록</b>에서 되돌릴 수 있어요.</p>
+        <p class="bt-note bt-under" id="bt_build_calls"></p>
       </section>
       <div id="bt_build_facts" class="bt-result"></div>
       <div id="bt_build_dir" class="bt-result"></div>
@@ -145,6 +154,7 @@ function fillBuildRefOptions() {
         ${bots.length ? `<optgroup label="내 봇의 Description">${bots.map(x => `<option value="${escapeHtml(x.avatar)}">${escapeHtml(x.name)}</option>`).join('')}</optgroup>` : ''}`;
     const values = [...sel.options].map(o => o.value);
     const want = keep === '' ? 'tpl:profile' : keep;
+    if ($id('build_filter')) $id('build_filter').hidden = !q && bots.length < 8; // a short list needs no search
     if (q && bots.length && !values.includes(want)) sel.value = bots[0].avatar;
     else sel.value = values.includes(want) ? want : 'tpl:profile';
 }
@@ -210,6 +220,7 @@ async function fillBuildUI() {
     if ($id('build_work')) $id('build_work').value = char ? (await loadCharData(char)).workTitle || '' : '';
     renderBuildRef();
     if ($id('build_lore')) $id('build_lore').checked = s.buildLore !== false;
+    renderBuildMore();
     if (getCurrentCharacter()?.avatar !== char?.avatar) return; // switched again meanwhile: the newer call fills the page
     if (buildResult?.avatar !== char?.avatar) {
         const draft = char ? (await loadCharData(char)).buildDraft : null; // v4.18.0: an unused draft survives a switch or refresh
@@ -264,8 +275,17 @@ async function refreshBuildSources({ reset = false } = {}) {
         if (small) small.textContent = !n ? '· 없음' : cb.value === 'voice' ? (n > 1 ? `· ${n}명` : '') : `· ${n.toLocaleString()}자`;
     });
     renderBuildCalls(cd, char);
+    renderBuildMore();
     const note = $id('build_nsfwnote');
     if (note) note.textContent = buildNsfwProfiles(cd).length ? '· NSFW 프로필 사용' : '· 프로필 없이 자료로';
+}
+
+/** One line that says what the folded settings hold. */
+function renderBuildMore() {
+    const el = $id('build_moresum');
+    if (!el) return;
+    const n = (id) => [...document.querySelectorAll(`#bt_${id} input:checked`)].filter(x => x.closest('label').style.display !== 'none').length;
+    el.textContent = `자료 ${n('build_sources')} · 구역 ${n('build_must')} · ${BUILD_LENS[$id('build_len').value]?.replace(/\s*\(.*\)/, '') || ''}${$id('build_req').value.trim() ? ' · 요청 있음' : ''}`;
 }
 
 /** Next to the start button: how many AI calls the fact sheet takes. Parts read before cost nothing. */
@@ -303,7 +323,7 @@ function endBuildProgress() {
     renderBuildProgress();
 }
 
-const BUILD_BTN_LABEL = { build_run: 'Description 만들기 시작', build_write: '이대로 Description 쓰기', build_review: '검수하기', build_dirmake: '캐해 방향 3개 보기', build_pickmake: '어울리는 답장 고르기', build_trial: '장면 시험 하기', restyle_trial: '장면 시험 하기', blore_run: '로어북 만들기', blore_fitrun: '기존 로어북 맞추기', blore_verify: 'AI 지식 다시 확인' };
+const BUILD_BTN_LABEL = { build_run: 'Description 만들기 시작', build_write: '이대로 Description 쓰기', build_review: '검수하기', build_dirmake: '캐해 방향 3개 보기', build_pickmake: '어울리는 답장 고르기', dir_write: '이 캐해로 Description 쓰기', pick_write: '고른 답장으로 Description 쓰기', build_again: '다시 쓰기', build_trial: '장면 시험 하기', restyle_trial: '장면 시험 하기', blore_run: '로어북 만들기', blore_fitrun: '기존 로어북 맞추기', blore_verify: 'AI 지식 다시 확인' };
 
 function renderBuildProgress() {
     const p = buildProgress;
@@ -317,6 +337,7 @@ function renderBuildProgress() {
         // a trial already shown can be run again
         if (sp && id.endsWith('_trial') && (id === 'build_trial' ? buildResult?.trial : restyleResults.description?.trial) && !(p && p.btn === id)) sp.textContent = '장면 시험 다시 하기';
     }
+    renderBuildSteps();
     const el = p && $id(p.where);
     if (!el) return;
     const sec = Math.round((Date.now() - p.start) / 1000);
@@ -414,8 +435,8 @@ function renderBuildFacts() {
         return `${head}<div class="bt-fact${r.on ? '' : ' off'} src-${escapeHtml(r.src)}" data-id="${r.id}">
             <label class="bt-fixcheck" title="Description에 넣기"><input type="checkbox" data-act="on" aria-label="이 줄 넣기"${r.on ? ' checked' : ''}><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span></label>
             <div class="bt-fact-main">
-              <div class="bt-fact-tags"><span class="bt-fact-src">${src.label}</span>${r.known ? '<span class="bt-fact-known" title="AI가 이미 아는 기본 정보예요. Description에는 한 줄로 줄여요.">AI가 앎</span>' : ''}</div>
-              <textarea class="bt-input bt-fact-text" rows="${r.scene ? 4 : 2}" data-act="text" aria-label="사실 내용">${escapeHtml(r.text)}</textarea>
+              <textarea class="bt-input bt-read bt-fact-text" rows="1" data-act="text" aria-label="사실 내용" placeholder="여기에 적어요">${escapeHtml(r.text)}</textarea>
+              <div class="bt-fact-tags"><span class="bt-fact-src">${src.label}</span>${r.known ? '<span class="bt-fact-known">AI가 앎</span>' : ''}</div>
             </div>
             <button type="button" class="bt-iconbtn bt-fact-del" data-act="del" aria-label="이 줄 지우기" title="이 줄 지우기">${ico('xmark')}</button>
         </div>`;
@@ -424,23 +445,33 @@ function renderBuildFacts() {
     const body = rows.filter(r => !spare.includes(r)).map(rowHtml).join('');
     sec = SCENE_SEC;
     const spareHtml = spare.length ? `<details class="bt-disclosure bt-disclosure-sm"><summary><span>안 넣은 원작 장면 ${spare.length}개 보기</span>${ico('chevron-down')}</summary><div class="bt-fact-more">${spare.map(rowHtml).join('')}</div></details>` : '';
-    el.innerHTML = `
-      <section class="bt-card bt-build-facts">
-        <div class="bt-diet-head"><h4>${ico('list-check')} 사실표</h4><span class="bt-diet-tok">넣을 줄 <b>${st.on}</b> / ${st.all}</span></div>
+    const body2 = `
         ${v.stale ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} 자료가 바뀌었어요. 이 사실표로 써도 되고, <b>다시 정리하기</b>를 누르면 새 자료로 만들어요.</p>` : ''}
-        <p class="bt-note">틀린 줄은 고치거나 지우고, 넣을 줄만 체크해요. 고친 내용은 바로 저장돼요. AI에는 <b>영어</b>로 바꿔서 보내요(처음과 고쳤을 때만 AI 1번 더).${st.fan ? ` <b>팬덤 해석 ${st.fan}줄</b>은 기본으로 빠져 있어요(지금 ${st.fanOn}줄 넣음). 넣으면 Description에도 팬덤 해석이라고 밝혀요.` : ''}${st.known ? ` <b>AI가 앎</b> ${st.known}줄은 Description에서 한 줄로 줄여요.` : ''}${rows.some(r => r.scene) ? ` <b>${SCENE_SEC}</b>은 상황 → 반응 → 실제 대사예요. 이 캐릭터를 잘 보여 주는 것만 남겨 주세요. 말투와 행동을 여기서 배워요.` : ''}</p>
+        <p class="bt-lead">넣을 줄만 체크해요. 글을 누르면 바로 고칠 수 있어요.</p>
+        <details class="bt-disclosure bt-disclosure-sm bt-fact-help"><summary><span>표시 설명</span>${ico('chevron-down')}</summary>
+          <ul class="bt-list">
+            ${st.fan ? `<li><b>팬덤 해석</b> ${st.fan}줄은 기본으로 빠져 있어요(지금 ${st.fanOn}줄 넣음). 넣으면 Description에도 팬덤 해석이라고 밝혀요.</li>` : ''}
+            ${st.known ? `<li><b>AI가 앎</b> ${st.known}줄은 Description에서 한 줄로 줄여요.</li>` : ''}
+            ${rows.some(r => r.scene) ? `<li><b>${SCENE_SEC}</b>은 상황 → 반응 → 실제 대사예요. 말투와 행동을 여기서 배우니, 이 캐릭터를 잘 보여 주는 것만 남겨 주세요.</li>` : ''}
+            <li><b>추측</b>과 <b>AI 지식</b>은 원작과 맞는지 한 번 더 봐 주세요.</li>
+            <li>AI에는 <b>영어</b>로 바꿔서 보내요(처음과 고쳤을 때만 AI 1번 더).</li>
+          </ul></details>
         ${familiarNote(v.facts)}
-        <div class="bt-fact-legend">${Object.values(FACT_SRC).map(x => `<span class="bt-fact-src">${x.label}</span>`).join('')}<span class="bt-fact-known">AI가 앎</span></div>
         <div class="bt-fact-list">${body || emptyState('list-check', '사실이 하나도 없어요. 줄을 추가하거나 다시 정리해 주세요.')}${spareHtml}</div>
-        <div class="bt-actions"><button type="button" class="bt-btn bt-btn-sm" id="bt_fact_add">${ico('plus')}<span>줄 추가 (내 설정)</span></button></div>
-        ${arr(v.facts.gaps).length ? `<div class="bt-build-flag"><b>${ico('circle-info')} 자료에 없던 것</b>${renderList(v.facts.gaps)}</div>` : ''}
-        <div class="bt-actions bt-actions-end">
+        <div class="bt-actions">
+          <button type="button" class="bt-btn bt-btn-sm" id="bt_fact_add">${ico('plus')}<span>줄 추가</span></button>
           <button type="button" class="bt-btn bt-btn-sm" id="bt_fact_redo">${ico('rotate-right')}<span>다시 정리하기</span></button>
-          <button type="button" class="bt-btn bt-btn-sm" id="bt_build_dirmake">${ico('masks-theater')}<span>캐해 방향 3개 보기</span></button>
-          <button type="button" class="bt-btn bt-btn-sm" id="bt_build_pickmake">${ico('comments')}<span>어울리는 답장 고르기</span></button>
-          <button type="button" class="bt-btn bt-btn-sm bt-btn-primary" id="bt_build_write">${ico('pen-nib')}<span>이대로 Description 쓰기</span></button>
         </div>
-      </section>`;
+        ${arr(v.facts.gaps).length ? `<div class="bt-build-flag"><b>${ico('circle-info')} 자료에 없던 것</b>${renderList(v.facts.gaps)}</div>` : ''}
+        <h5 class="bt-choice-head">쓰기 전에 골라 보세요 <small>안 골라도 돼요</small></h5>
+        <div class="bt-choices">
+          <button type="button" class="bt-choice" id="bt_build_dirmake">${ico('masks-theater')}<span>캐해 방향 3개 보기</span><small>이 캐릭터를 어떻게 읽을지 골라요. AI 1번</small></button>
+          <button type="button" class="bt-choice" id="bt_build_pickmake">${ico('comments')}<span>어울리는 답장 고르기</span><small>이 캐릭터다운 답장을 골라요. AI 1번</small></button>
+        </div>
+        <div class="bt-dock"><button type="button" class="bt-btn bt-btn-primary bt-btn-wide" id="bt_build_write">${ico('pen-nib')}<span>이대로 Description 쓰기</span></button></div>`;
+    el.innerHTML = stepCard('build_facts', { title: '사실표', meta: `넣을 줄 <b>${st.on}</b> / ${st.all}`, body: body2, cls: 'bt-build-facts' });
+    bindStepCard(el, 'build_facts');
+    growText(el);
     $id('fact_add').addEventListener('click', () => {
         const id = Math.max(0, ...rows.map(r => r.id)) + 1;
         v.facts.rows = [...rows, { id, sec: '내 설정', src: 'mine', known: false, text: '', on: true }];
@@ -468,7 +499,7 @@ function bindFactList() {
         if (!r) return;
         r.on = ev.target.checked;
         ev.target.closest('.bt-fact').classList.toggle('off', !r.on);
-        const n = el.querySelector('.bt-diet-tok b');
+        const n = el.querySelector('.bt-step-meta b');
         if (n) n.textContent = factStats(buildFactsView.facts.rows).on;
         saveFactsSoon();
     });
@@ -518,6 +549,7 @@ async function runFacts({ force = false } = {}) {
     const old = m.cd.buildFacts?.v === FACTS_VERSION ? m.cd.buildFacts : null;
     if (old && old.key === key && !force) {
         buildFactsView = { avatar: char.avatar, facts: old, stale: false };
+        buildFold.build_facts = false;
         renderBuildFacts();
         scrollPanelTo($id('build_facts'));
         toastr.info('저장된 사실표를 열었어요. 확인하고 “이대로 Description 쓰기”를 눌러요.');
@@ -558,8 +590,10 @@ async function runFacts({ force = false } = {}) {
         await saveCharData(char, cd2, { hand: ['buildFacts'] });
         buildFactsView = { avatar: char.avatar, facts, stale: false };
         endBuildProgress();
+        buildFold.build_facts = false;
         renderBuildResult();
         renderBuildFacts();
+        renderBuildCalls(cd2, char); // its height changes: before the scroll below
         setStatus(`✅ 사실표 ${rows.length - scenes.length}줄${scenes.length ? `, 원작 장면 ${scenes.length}개` : ''}를 만들었어요 — 확인하고 “이대로 Description 쓰기”를 눌러요`);
         scrollPanelTo($id('build_facts'));
     } catch (e) {
@@ -682,13 +716,15 @@ async function runWrite() {
         buildResult = {
             avatar: char.avatar, text, grounds, trial: null, refName, refTok, lostNsfw, checkOpts,
             format: tagLines(raw, 'format'), guessed: tagLines(raw, 'guessed'), missing: tagLines(raw, 'missing'),
-            engine: tagLines(raw, 'engine'), splitLore: lore,
+            engine: tagLines(raw, 'engine'), splitLore: lore, dir: pickedDirTitle(cd),
             before: m.cur.trim() ? await countTokens(m.cur).catch(() => 0) : 0, after,
             checks: buildChecks(text, { ...checkOpts, userName: ctx().name1, tok: after }),
             review: null, view: 'orig',
         };
         await saveBuildDraft(buildResult);
         endBuildProgress();
+        setBuildFold('build_facts', true);
+        setBuildFold('build_dir', true);
         renderBuildResult();
         setStatus('✅ Description을 만들었어요 — 확인 후 넣어 주세요');
         toastr.success('Description을 만들었어요. 확인한 뒤 넣어 주세요.');
@@ -774,30 +810,34 @@ function renderBuildResult() {
     const tok = useFixed ? rv.tok : r.after;
     const checks = arr(useFixed ? rv.checks : r.checks);
     const bad = checks.filter(c => !c.ok).length;
+    const nowDir = dirView?.avatar === r.avatar ? arr(dirView.dir.list)[dirView.dir.pick]?.title || '' : '';
+    const otherDir = r.dir !== undefined && r.dir !== nowDir;
     el.innerHTML = `
       <section class="bt-card bt-build-out">
-        <div class="bt-diet-head"><h4>${ico('pen-nib')} 새 Description</h4><span class="bt-diet-tok">${r.before ? `${r.before.toLocaleString()} → ` : ''}<b>${(tok || 0).toLocaleString()}</b> 토큰${r.refTok ? ` <small>(틀 ${r.refTok.toLocaleString()})</small>` : ''}</span></div>
-        <p class="bt-note"><b>${escapeHtml(r.refName)}</b> 형식으로 썼어요.</p>
-        ${rv ? `<div class="bt-build-review${rv.issues.length ? ' warn' : ''}">
-            <b>${ico(rv.issues.length ? 'magnifying-glass-chart' : 'circle-check')} ${rv.from === 'trial' ? '장면 시험' : '검수'} ${rv.issues.length ? `· 고친 곳 ${rv.issues.length}개` : '· 고칠 곳 없음'}</b>
-            ${rv.issues.length && rv.from !== 'trial' ? renderList(rv.issues) : ''}
-            ${rv.fixed ? `<div class="bt-build-seg" role="group" aria-label="볼 판 고르기"><button type="button" class="bt-btn bt-btn-sm${useFixed ? '' : ' bt-btn-primary'}" data-view="orig" aria-pressed="${!useFixed}">처음 판</button><button type="button" class="bt-btn bt-btn-sm${useFixed ? ' bt-btn-primary' : ''}" data-view="fixed" aria-pressed="${useFixed}">고친 판</button></div>` : ''}
-          </div>` : ''}
-        ${trialHtml(r.trial)}
-        ${checks.length ? `<div class="bt-build-checks${bad ? ' warn' : ''}"><b>${ico(bad ? 'circle-exclamation' : 'circle-check')} 자동 점검 ${bad ? `· 확인할 것 ${bad}개` : '· 모두 통과'}</b><ul>${checks.map(c => `<li class="${c.ok ? 'ok' : 'no'}">${ico(c.ok ? 'check' : 'triangle-exclamation')}<span>${escapeHtml(c.label)}${c.note ? ` <small>${escapeHtml(c.note)}</small>` : ''}</span></li>`).join('')}</ul></div>` : ''}
-        ${arr(r.engine).length ? `<div class="bt-restyle-changes"><span>이 캐릭터를 움직이는 것</span>${renderList(r.engine)}</div>` : ''}
-        ${r.format.length ? `<div class="bt-restyle-changes"><span>따라 한 형식</span>${renderList(r.format)}</div>` : ''}
-        ${r.guessed.length ? `<div class="bt-build-flag warn"><b>${ico('circle-exclamation')} 추측·팬덤 해석으로 쓴 것</b>${renderList(r.guessed)}<small>원작과 맞는지 꼭 확인해 주세요.</small></div>` : ''}
-        ${r.missing.length ? `<div class="bt-build-flag"><b>${ico('circle-info')} 사실표에 없어서 비워 둔 것</b>${renderList(r.missing)}</div>` : ''}
-        <pre class="bt-paste bt-diet-out">${escapeHtml(text)}</pre>
-        <div class="bt-actions bt-actions-end">
+        <div class="bt-out-head"><h4>새 Description</h4><span class="bt-step-meta">${r.before ? `${r.before.toLocaleString()} → ` : ''}<b>${(tok || 0).toLocaleString()}</b> 토큰</span></div>
+        <dl class="bt-made">${r.dir !== undefined ? `<dt>캐해</dt><dd>${r.dir ? escapeHtml(r.dir) : '고르지 않음'}</dd>` : ''}<dt>틀</dt><dd>${escapeHtml(r.refName)}${r.refTok ? ` <small>${r.refTok.toLocaleString()} 토큰</small>` : ''}</dd></dl>
+        ${otherDir ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} 지금 고른 캐해는 <b>${escapeHtml(nowDir || '없음')}</b>이에요. 그걸로 바꾸려면 <b>다시 쓰기</b>를 눌러 주세요.</p>` : ''}
+        ${rv?.fixed ? `<div class="bt-seg bt-out-seg" role="group" aria-label="볼 글 고르기"><button type="button" class="bt-seg-item${useFixed ? '' : ' active'}" data-view="orig" aria-pressed="${!useFixed}">처음 쓴 글</button><button type="button" class="bt-seg-item${useFixed ? ' active' : ''}" data-view="fixed" aria-pressed="${useFixed}">고친 글</button></div>` : ''}
+        <pre class="bt-paste bt-diet-out bt-out-text" tabindex="0">${escapeHtml(text)}</pre>
+        <div class="bt-actions bt-out-tools">
           <button type="button" class="bt-btn bt-btn-sm" id="bt_build_copy">${ico('copy')}<span>복사</span></button>
-          <button type="button" class="bt-btn bt-btn-sm" id="bt_build_review">${ico('magnifying-glass-chart')}<span>${rv ? '다시 검수' : '검수하기'}</span></button>
           <button type="button" class="bt-btn bt-btn-sm" id="bt_build_again">${ico('rotate-right')}<span>다시 쓰기</span></button>
-          <button type="button" class="bt-btn bt-btn-sm bt-btn-primary" id="bt_build_apply">${ico('file-import')}<span>${rv?.fixed ? (useFixed ? '고친 판 넣기' : '처음 판 넣기') : 'Description에 넣기'}</span></button>
+          <button type="button" class="bt-btn bt-btn-sm" id="bt_build_review">${ico('magnifying-glass-chart')}<span>${rv ? '다시 검수' : '검수하기'}</span></button>
         </div>
-        ${trialIntroHtml('build', !!r.trial)}
-        <p class="bt-note">${rv ? '' : '<b>검수하기</b>는 사실표와 한 줄씩 대조해서 근거 없는 말·팬덤 밈·과장·한 면으로 몰기를 찾아 고친 판을 만들어요(AI 1번). 누구에게나 맞는 밋밋한 말, 서로 부딪히거나 겹치는 규칙도 찾아요. '}${r.splitLore ? '조연·장소·용어는 빼 두었으니 아래 <b>로어북 만들기</b>로 이어서 만들어 주세요. ' : ''}원래 쓰던 로어북이 있으면 아래 <b>기존 로어북 맞추기</b>로 이 Description에 맞춰 주세요. 넣은 뒤 <b>테스트</b>를 한 번 돌려서 말투·성격이 원하는 대로 나오는지 확인해 보세요.</p>
+        ${r.guessed.length ? `<div class="bt-build-flag warn"><b>${ico('circle-exclamation')} 추측·팬덤 해석으로 쓴 것</b>${renderList(r.guessed)}<small>원작과 맞는지 꼭 확인해 주세요.</small></div>` : ''}
+        ${rv ? `<div class="bt-build-review${rv.issues.length ? ' warn' : ''}"><b>${ico(rv.issues.length ? 'magnifying-glass-chart' : 'circle-check')} ${rv.from === 'trial' ? '장면 시험' : '검수'} ${rv.issues.length ? `· 고친 곳 ${rv.issues.length}개` : '· 고칠 곳 없음'}</b>${rv.issues.length && rv.from !== 'trial' ? renderList(rv.issues) : ''}</div>` : ''}
+        ${trialHtml(r.trial)}
+        ${checks.length ? `<details class="bt-disclosure bt-out-checks"><summary>${ico(bad ? 'circle-exclamation' : 'circle-check')}<span>자동 점검</span><small>${bad ? `확인할 것 ${bad}개` : '모두 통과'}</small>${ico('chevron-down')}</summary><div class="bt-build-checks"><ul>${[...checks].sort((a, b) => a.ok - b.ok).map(c => `<li class="${c.ok ? 'ok' : 'no'}">${ico(c.ok ? 'check' : 'triangle-exclamation')}<span>${escapeHtml(c.label)}${c.note ? ` <small>${escapeHtml(c.note)}</small>` : ''}</span></li>`).join('')}</ul></div></details>` : ''}
+        ${arr(r.engine).length || r.format.length || r.missing.length ? `<details class="bt-disclosure"><summary><span>어떻게 썼는지 보기</span>${ico('chevron-down')}</summary><div class="bt-out-notes">${[['이 캐릭터를 움직이는 것', arr(r.engine)], ['따라 한 형식', r.format], ['사실표에 없어서 비워 둔 것', r.missing]].filter(x => x[1].length).map(([t, l]) => `<h5>${t}</h5>${renderList(l)}`).join('')}</div></details>` : ''}
+        <details class="bt-disclosure bt-out-trial"><summary><span>장면 시험</span><small>넣기 전에 대화해 보기</small>${ico('chevron-down')}</summary>${trialIntroHtml('build', !!r.trial)}</details>
+        <details class="bt-disclosure"><summary><span>넣은 다음에는?</span>${ico('chevron-down')}</summary>
+          <ul class="bt-list">
+            <li><b>테스트</b>를 한 번 돌려서 말투와 성격이 원하는 대로 나오는지 봐요.</li>
+            ${r.splitLore ? '<li>조연·장소·용어는 빼 두었어요. 아래 <b>로어북 만들기</b>로 이어서 만들어요.</li>' : ''}
+            <li>쓰던 로어북이 있으면 <b>기존 로어북 맞추기</b>로 이 Description에 맞춰요.</li>
+            ${rv ? '' : '<li><b>검수하기</b>는 사실표와 한 줄씩 대조해서 근거 없는 말, 과장, 밋밋한 말을 찾아 고친 글을 만들어요(AI 1번).</li>'}
+          </ul></details>
+        <div class="bt-dock"><button type="button" class="bt-btn bt-btn-primary bt-btn-wide" id="bt_build_apply">${ico('file-import')}<span>${rv?.fixed ? (useFixed ? '고친 글 넣기' : '처음 쓴 글 넣기') : 'Description에 넣기'}</span></button></div>
       </section>`;
     $id('build_copy').addEventListener('click', () => copyText(text));
     $id('build_review').addEventListener('click', runReview);
@@ -827,6 +867,8 @@ function renderBuildResult() {
 
 function bindBuildUI() {
     $id('build_run')?.addEventListener('click', () => runFacts());
+    $id('build_more')?.addEventListener('change', renderBuildMore);
+    $id('build_steps')?.addEventListener('click', (e) => { const b = e.target.closest('[data-step]'); if (b) goBuildStep(b.dataset.step); });
     $id('build_ref')?.addEventListener('change', () => { getSettings().buildRef = $id('build_ref').value; saveSettings(); renderBuildRef(); });
     $id('build_filter')?.addEventListener('input', () => { const before = $id('build_ref').value; fillBuildRefOptions(); if ($id('build_ref').value !== before) renderBuildRef(); });
     $id('build_len')?.addEventListener('change', () => { const s = getSettings(); s.buildLen = $id('build_len').value; saveSettings(); });

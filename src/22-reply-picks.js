@@ -5,6 +5,7 @@
 // ---------------------------------------------------------------------------
 
 const PICK_OPTIONS = ['a', 'b', 'c'];
+let pickEdit = ''; // "line-option" open for editing
 let pickView = null; // { avatar, data: { list: [{ line, options, pick }], note, time } }
 
 function parseReplyPicks(raw, lines) {
@@ -49,31 +50,43 @@ function renderReplyPicks() {
     const d = pickView?.avatar === getCurrentCharacter()?.avatar ? pickView?.data : null;
     if (!d) { el.innerHTML = ''; return; }
     const count = () => d.list.filter(x => x.pick >= 0).length;
+    const option = (o, i, n, on) => {
+        const edit = pickEdit === `${i}-${n}`;
+        return `<div class="bt-reading bt-reply${on ? ' on' : ''}">
+              <label class="bt-reading-head"><input type="radio" name="bt_pick_${i}" data-i="${i}" value="${n}"${on ? ' checked' : ''} aria-label="답장 ${n + 1}">${edit ? `<b>답장 ${n + 1}</b>` : `<span class="bt-reply-text">${speechHtml(o)}</span>`}</label>
+              ${edit ? `<textarea class="bt-input bt-read bt-editing" rows="3" data-i="${i}" data-n="${n}" aria-label="답장 ${n + 1} 글">${escapeHtml(o)}</textarea>` : ''}
+              <button type="button" class="bt-iconbtn bt-reply-edit" data-edit="${i}-${n}" aria-label="${edit ? '다 고쳤어요' : '이 답장 고치기'}" title="${edit ? '다 고쳤어요' : '이 답장 고치기'}">${ico(edit ? 'check' : 'pen')}</button></div>`;
+    };
     el.innerHTML = `
-      <section class="bt-card bt-dirs">
-        <div class="bt-diet-head"><h4>${ico('comments')} 어울리는 답장 고르기</h4><span class="bt-diet-tok">고름 <b>${count()}</b> / ${d.list.length}</span></div>
-        <p class="bt-note">같은 말에 이 캐릭터라면 어떻게 답할지 골라 주세요. 고른 답장의 태도와 말투가 Description에 들어가요. 글은 직접 고쳐도 돼요.</p>
-        <div class="bt-stack">
-          ${d.list.map((x, i) => `<div class="bt-pick" role="radiogroup" aria-label="${escapeHtml(x.line)}">
-            <p class="bt-pick-line">${ico('user')} <span>${escapeHtml(x.line)}</span></p>
-            ${x.options.map((o, n) => `<div class="bt-dir${x.pick === n ? ' on' : ''}">
-              <label class="bt-dir-pick"><input type="radio" name="bt_pick_${i}" data-i="${i}" value="${n}"${x.pick === n ? ' checked' : ''}><b>답장 ${n + 1}</b></label>
-              <textarea class="bt-input" rows="4" data-i="${i}" data-n="${n}" aria-label="답장 ${n + 1} 글">${escapeHtml(o)}</textarea></div>`).join('')}
+      <section class="bt-card bt-picks">
+        <div class="bt-out-head"><h4>어울리는 답장 고르기</h4><span class="bt-step-meta">고름 <b>${count()}</b> / ${d.list.length}</span></div>
+        <p class="bt-lead">이 캐릭터라면 어떻게 답할까요? 고른 답장의 태도와 말투가 Description에 들어가요.</p>
+        ${d.list.map((x, i) => `<div class="bt-pick" role="radiogroup" aria-label="${escapeHtml(x.line)}">
+            <p class="bt-pick-line">${escapeHtml(x.line)}</p>
+            <div class="bt-readings">${x.options.map((o, n) => option(o, i, n, x.pick === n)).join('')}</div>
             <label class="bt-dir-pick"><input type="radio" name="bt_pick_${i}" data-i="${i}" value="-1"${x.pick >= 0 ? '' : ' checked'}><span>셋 다 아니에요</span></label>
           </div>`).join('')}
-        </div>
         ${field('이 캐릭터라면 이래야 해요', `<textarea id="bt_pick_note" class="bt-input" rows="2" placeholder="예) 걱정해도 절대 티를 안 내고 딴소리를 해요">${escapeHtml(d.note || '')}</textarea>`, '선택')}
         <div class="bt-actions bt-actions-end"><button type="button" class="bt-btn bt-btn-sm" id="bt_pick_again">${ico('rotate-right')}<span>다른 답장 보기</span></button></div>
+        <div class="bt-dock"><button type="button" class="bt-btn bt-btn-primary bt-btn-wide" id="bt_pick_write">${ico('pen-nib')}<span>고른 답장으로 Description 쓰기</span></button></div>
       </section>`;
+    growText(el);
     el.querySelectorAll('input[type=radio]').forEach(r => r.addEventListener('change', () => {
         d.list[Number(r.dataset.i)].pick = Number(r.value);
-        r.closest('.bt-pick').querySelectorAll('.bt-dir').forEach((c, n) => c.classList.toggle('on', n === Number(r.value)));
-        el.querySelector('.bt-diet-tok b').textContent = count();
+        r.closest('.bt-pick').querySelectorAll('.bt-reading').forEach((c, n) => c.classList.toggle('on', n === Number(r.value)));
+        el.querySelector('.bt-step-meta b').textContent = count();
         saveReplyPicks();
+    }));
+    el.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', () => {
+        const k = b.dataset.edit;
+        pickEdit = pickEdit === k ? '' : k;
+        keepPlace(() => el.querySelector(`[data-edit="${k}"]`)?.closest('.bt-reading'), renderReplyPicks);
     }));
     el.querySelectorAll('textarea[data-n]').forEach(t => t.addEventListener('change', () => { d.list[Number(t.dataset.i)].options[Number(t.dataset.n)] = t.value.trim(); saveReplyPicks(); }));
     $id('pick_note').addEventListener('change', () => { d.note = $id('pick_note').value.trim(); saveReplyPicks(); });
     $id('pick_again').addEventListener('click', () => runReplyPicks());
+    $id('pick_write').addEventListener('click', runWrite);
+    renderBuildProgress(); // button locks and the step bar
 }
 
 async function runReplyPicks() {
@@ -118,7 +131,7 @@ async function runReplyPicks() {
         await saveReplyPicks();
         endBuildProgress();
         renderReplyPicks();
-        setStatus('✅ 답장 후보를 썼어요 — 어울리는 것을 고르고 “이대로 Description 쓰기”를 눌러요');
+        setStatus('✅ 답장 후보를 썼어요 — 어울리는 것을 고르고 “고른 답장으로 Description 쓰기”를 눌러요');
         scrollPanelTo($id('build_picks'));
     } catch (e) {
         buildFail(e, '답장 후보 쓰기 실패', runReplyPicks, 'build_picks', renderReplyPicks);

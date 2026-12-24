@@ -279,7 +279,6 @@ function renderFunAnalysis(data) {
         <section class="bt-card bt-hero">
             ${ringHtml(fun)}
             <div class="bt-hero-meta">
-                <span class="bt-eyebrow">재미 분석</span>
                 <h3>재미 분석</h3>
                 <div class="bt-hero-sub"><span>${escapeHtml(new Date(fp.time).toLocaleString())}</span></div>
                 ${levels ? `<div class="bt-hero-sub"><span>${levels}</span></div>` : ''}

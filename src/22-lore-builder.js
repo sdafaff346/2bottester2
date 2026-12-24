@@ -278,10 +278,10 @@ function renderLoreSet() {
               <span class="bt-tag">${LORE_SRC_LABEL[e.src] || ''}</span>${e.applied ? '<span class="bt-tag">넣었어요</span>' : ''}
             </div>
             ${e.why || e.demoted ? `<p class="bt-note">${escapeHtml(e.why)}${e.demoted ? ` (상시가 ${LORE_MAX_CONSTANT}개를 넘어서 키워드로 바꿨어요)` : ''}</p>` : ''}
-            <label class="bt-dir-f"><span>키워드 <small>한 줄에 하나. /…/ 는 정규식</small></span><textarea class="bt-input bt-blore-keys" rows="${Math.min(7, Math.max(2, e.keys.length))}" data-act="keys" spellcheck="false">${escapeHtml(e.keys.join('\n'))}</textarea></label>
+            <label class="bt-dir-f"><span>키워드 <small>한 줄에 하나. /…/ 는 정규식</small></span><textarea class="bt-input bt-read bt-editing bt-blore-keys" rows="${Math.min(7, Math.max(2, e.keys.length))}" data-act="keys" spellcheck="false">${escapeHtml(e.keys.join('\n'))}</textarea></label>
             <div class="bt-blore-notes">${loreItemNotesHtml(e, i)}</div>
             ${arr(e.dropped).length ? `<details class="bt-disclosure bt-disclosure-sm"><summary><span>시험에서 뺀 키워드 ${e.dropped.length}개</span>${ico('chevron-down')}</summary><ul class="bt-list">${e.dropped.map(d => `<li><code>${escapeHtml(d.key)}</code> ${escapeHtml(d.why)}</li>`).join('')}</ul></details>` : ''}
-            <label class="bt-dir-f"><span>내용</span><textarea class="bt-input" rows="5" data-act="content">${escapeHtml(e.content)}</textarea></label>
+            <label class="bt-dir-f"><span>내용</span><textarea class="bt-input bt-read bt-editing" rows="3" data-act="content">${escapeHtml(e.content)}</textarea></label>
             ${e.check ? `<div class="bt-build-flag${verdict[e.check.verdict][2]}"><b>${ico(verdict[e.check.verdict][0])} ${verdict[e.check.verdict][1]}</b>${e.check.note ? `<p>${escapeHtml(e.check.note)}</p>` : ''}${e.check.fixed ? `<pre class="bt-paste">${escapeHtml(e.check.fixed)}</pre><button type="button" class="bt-btn bt-btn-sm" data-act="fix">${ico('check')}<span>이 내용으로 바꾸기</span></button>` : ''}</div>` : ''}
           </article>`).join('')}</div>
         <div class="bt-actions bt-actions-end">
@@ -295,6 +295,7 @@ function renderLoreSet() {
     $id('blore_save').addEventListener('click', saveLoreFile);
     $id('blore_apply').addEventListener('click', applyLoreSet);
     renderLoreCounts();
+    growText(el);
     renderBuildProgress();
 }
 

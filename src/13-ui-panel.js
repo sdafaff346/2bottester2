@@ -179,7 +179,7 @@ function buildPanel() {
     <div class="bt-page" data-page="source">
 ${guideCardHtml()}
       <section class="bt-card" id="bt_src_card">
-        ${cardHead('Step 1', '원작 자료', '위키 링크를 한 줄에 하나씩 넣고 불러오세요. 불러온 내용에서 성우·굿즈처럼 관련 없는 부분을 지우면 평가가 더 정확해져요. 캐릭터마다 따로 저장돼요.')}
+        ${cardHead('', '원작 자료', '위키 링크를 한 줄에 하나씩 넣고 불러오세요. 불러온 내용에서 성우·굿즈처럼 관련 없는 부분을 지우면 평가가 더 정확해져요. 캐릭터마다 따로 저장돼요.')}
         <textarea id="bt_urls" class="bt-input bt-mono" rows="3" aria-label="위키 링크" placeholder="https://namu.wiki/w/…&#10;https://dic.pixiv.net/a/…&#10;https://xxx.fandom.com/wiki/…"></textarea>
         <div class="bt-actions">
           <button type="button" id="bt_fetch" class="bt-btn bt-btn-primary">${ico('download')}<span>링크 불러오기</span></button>
@@ -192,8 +192,10 @@ ${guideCardHtml()}
           <button type="button" id="bt_ref_diet" class="bt-btn" title="원작 자료를 성격·말투·관계 위주로 요약해서 평가 토큰을 줄여요">${ico('scissors')}<span>요약해서 줄이기</span></button>
           <button type="button" id="bt_savesrc" class="bt-btn">${ico('floppy-disk')}<span>저장</span></button>
         </div>
-        ${field('원작 시점', '<input id="bt_timepoint" class="bt-input" type="text" placeholder="예) 3부가 끝난 직후 / 입학 첫해 여름">', '선택 · 비우면 시점을 따지지 않아요')}
-        ${field('그때까지 겪은 일', '<textarea id="bt_timepast" class="bt-input" rows="2" placeholder="예) 형과 화해함 / 스승의 정체는 아직 모름"></textarea>', '선택')}
+        <details class="bt-disclosure bt-time-box" id="bt_time_box"><summary><span>원작 시점 정하기</span><small>선택</small>${ico('chevron-down')}</summary>
+        ${field('원작 시점', '<input id="bt_timepoint" class="bt-input" type="text" placeholder="예) 3부가 끝난 직후 / 입학 첫해 여름">', '비우면 시점을 따지지 않아요')}
+        ${field('그때까지 겪은 일', '<textarea id="bt_timepast" class="bt-input" rows="2" placeholder="예) 형과 화해함 / 스승의 정체는 아직 모름"></textarea>')}
+        </details>
       </section>
 
       <section class="bt-card bt-card-accent" id="bt_caeh_card">
@@ -219,7 +221,7 @@ ${botKindCardHtml()}
         <textarea id="bt_authornote" class="bt-input" rows="3" placeholder="예) 현대 AU라서 마법은 안 씀&#10;원작 3부 이후 시점 / {{user}}와는 소꿉친구"></textarea>
         <p class="bt-note">입력칸에서 나가면 자동으로 저장돼요.</p>
       </section>
-      <h4 class="bt-more-label">봇 만들기 · Description과 로어북</h4>
+      <h4 class="bt-more-label">봇 만들기</h4>
 ${buildCardHtml()}
       <h4 class="bt-more-label">더 보기</h4>
 ${legacyCardHtml()}
@@ -816,12 +818,12 @@ function renderNextStep() {
         else if (res.querySelector(':scope > .bt-card-warn')) { text = '결과를 다 읽지 못했어요. 테스트 탭에서 한 번 더 평가해 보세요.'; go = ['tab:test', 'flask', '테스트로']; }
         else if ($id('fixfirst')) { text = '먼저 고칠 것부터 하나씩 카드에 넣어 보세요.'; go = ['el:bt_fixfirst', 'arrow-down', '보러 가기']; }
         else text = '점수와 기준별 근거를 확인해 보세요.';
-    } else if (curPage === 'voice') text = '원작 대사와 비교해서 말투·성격이 맞는지 봐요.';
-    else if (curPage === 'doctor') text = '카드를 진단하고, 겹치는 문장과 토큰을 줄여요.';
+    } else if (curPage === 'voice') text = '';
+    else if (curPage === 'doctor') text = '';
     const key = `${text}|${go}`;
     if (box.dataset.key === key) return; // called on every key press: redraw only when it says something else
     box.dataset.key = key;
-    box.innerHTML = `<span class="bt-next-label">지금 할 일</span><span class="bt-next-text">${escapeHtml(text)}</span>`
+    box.innerHTML = !text ? '' : `<span class="bt-next-text">${escapeHtml(text)}</span>`
         + (go ? `<button type="button" class="bt-btn bt-btn-sm bt-next-btn" data-bt-go="${go[0]}">${ico(go[1])}<span>${go[2]}</span></button>` : '');
 }
 

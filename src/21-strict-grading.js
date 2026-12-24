@@ -150,10 +150,11 @@ function voiceGap(charData, chatVoice) {
 }
 
 /** How the total was made, and what kept it down or left it thin. */
-function strictScoreNotes(entry) {
+/** warnOnly: true = only the warnings, false = only the plain notes, left out = all of them. */
+function strictScoreNotes(entry, warnOnly) {
     const r = entry.result || {};
     if (!Array.isArray(r.criteria)) return '';
-    const note = (icon, text, warn = false) => `<p class="bt-note bt-cmp-note${warn ? ' bt-cmp-warn' : ''}">${ico(icon)} ${text}</p>`;
+    const note = (icon, text, warn = false) => (warnOnly === undefined || warnOnly === warn ? `<p class="bt-note bt-cmp-note${warn ? ' bt-cmp-warn' : ''}">${ico(icon)} ${text}</p>` : '');
     if (!isStrictMethod(r.method)) return note('clock-rotate-left', '예전 채점 방식으로 매긴 점수예요. 지금 방식보다 후하게 나와서 새 점수와 비교할 수 없어요.', true);
     const p = r.parts || {};
     const out = [];

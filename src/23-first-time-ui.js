@@ -17,7 +17,7 @@ function guideCardHtml() {
     return `
       <section class="bt-card bt-guide" id="bt_guide" style="display:none">
         <header class="bt-guide-head">
-          <div><span class="bt-eyebrow">시작 가이드</span><h3>처음이라면 이 순서대로</h3></div>
+          <div><h3>처음이라면 이 순서대로</h3></div>
           <button type="button" class="bt-btn bt-btn-sm bt-btn-ghost" id="bt_guide_hide">${ico('eye-slash')}<span>숨기기</span></button>
         </header>
         <ol class="bt-guide-steps" id="bt_guide_steps"></ol>
