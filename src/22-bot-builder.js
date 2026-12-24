@@ -59,7 +59,7 @@ function buildCardHtml() {
     const must = Object.entries(BUILD_MUST).map(([k, m]) => `<label class="bt-fixcheck"><input type="checkbox" value="${k}"><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span><span>${m.label}</span></label>`).join('');
     return `
       <section class="bt-card" id="bt_build_card">
-        ${cardHead('Build', '봇 만들기 · Description과 로어북', '모아 둔 자료나 AI가 아는 원작 지식으로 Description과 로어북을 써 줘요. 먼저 <b>사실표</b>로 정리해서 직접 확인하고, <b>캐해 방향</b>을 골라 쓰면 더 재밌게 나와요. 틀은 형식만 따라 하고, 내용은 체크한 사실에서만 가져와요.')}
+        ${cardHead('Build', 'Description 만들기', '모아 둔 자료나 AI가 아는 원작 지식으로 Description을 써 줘요. 먼저 <b>사실표</b>로 정리해서 직접 확인하고, <b>캐해 방향</b>을 골라 쓰면 더 재밌게 나와요. 틀은 형식만 따라 하고, 내용은 체크한 사실에서만 가져와요.')}
         ${field('작품·판본', '<input id="bt_build_work" class="bt-input" type="text" maxlength="120" placeholder="예) 작품 이름 (원작 만화 / 애니 / 영화판)">', 'AI가 다른 작품이나 다른 판본과 헷갈리지 않게 적어요')}
         ${field('틀', `<input id="bt_build_filter" class="bt-input bt-build-filter" type="search" placeholder="내 봇 이름으로 찾기">
             <select id="bt_build_ref" class="bt-input"></select>`, '형식만 따라 해요')}
@@ -84,9 +84,10 @@ function buildCardHtml() {
         </div>
         ${field('추가 요청', '<textarea id="bt_build_req" class="bt-input" rows="2" placeholder="예) 말투 부분을 자세히 / 현대 AU 기준으로 / 외모는 짧게"></textarea>', '선택')}
         <div class="bt-actions">
-          <button type="button" id="bt_build_run" class="bt-btn bt-btn-primary bt-btn-wide">${ico('list-check')}<span>사실표 만들기</span></button>
+          <button type="button" id="bt_build_run" class="bt-btn bt-btn-primary bt-btn-wide">${ico('list-check')}<span>Description 만들기 시작</span></button>
         </div>
-        <p class="bt-note">① 사실표 만들기 → ② 원하면 캐해 방향 고르기 → ③ Description 쓰기 → ④ 원하면 장면 시험(봇이 어떻게 대답하는지 미리 보기)·검수하기 → ⑤ 로어북 만들기. 단계마다 AI를 1번 불러요(장면 시험만 4번). 로어북은 Description이 이미 있으면 바로 만들 수 있어요. 자료가 그대로면 저장된 사실표를 바로 열어요. 첫 메시지·예시 대화·고급 정의는 만들지 않아요. 넣을 때 원래 Description은 백업돼서 <b>도구 → 적용 기록</b>에서 되돌릴 수 있어요.</p>
+        <p class="bt-note">누르면 먼저 사실표가 나와요. 확인하고 <b>이대로 Description 쓰기</b>를 누르면 글이 나와요.</p>
+        <p class="bt-note">① 사실표 확인 → ② 원하면 캐해 방향 고르기 → ③ Description 쓰기 → ④ 원하면 장면 시험(봇이 어떻게 대답하는지 미리 보기)·검수하기 → ⑤ 로어북 만들기. 단계마다 AI를 1번 불러요(장면 시험만 4번). 로어북은 Description이 이미 있으면 바로 만들 수 있어요. 자료가 그대로면 저장된 사실표를 바로 열어요. 첫 메시지·예시 대화·고급 정의는 만들지 않아요. 넣을 때 원래 Description은 백업돼서 <b>도구 → 적용 기록</b>에서 되돌릴 수 있어요.</p>
       </section>
       <div id="bt_build_facts" class="bt-result"></div>
       <div id="bt_build_dir" class="bt-result"></div>
@@ -293,7 +294,7 @@ function endBuildProgress() {
     renderBuildProgress();
 }
 
-const BUILD_BTN_LABEL = { build_run: '사실표 만들기', build_write: '이대로 Description 쓰기', build_review: '검수하기', build_dirmake: '캐해 방향 3개 보기', build_trial: '장면 시험 하기', restyle_trial: '장면 시험 하기', blore_run: '로어북 만들기', blore_verify: 'AI 지식 다시 확인' };
+const BUILD_BTN_LABEL = { build_run: 'Description 만들기 시작', build_write: '이대로 Description 쓰기', build_review: '검수하기', build_dirmake: '캐해 방향 3개 보기', build_trial: '장면 시험 하기', restyle_trial: '장면 시험 하기', blore_run: '로어북 만들기', blore_verify: 'AI 지식 다시 확인' };
 
 function renderBuildProgress() {
     const p = buildProgress;
@@ -555,7 +556,7 @@ async function runWrite() {
     const char = getCurrentCharacter();
     if (!char) { btError('1:1 캐릭터 채팅을 열어주세요'); return; }
     const v = buildFactsView;
-    if (!v || v.avatar !== char.avatar) { toastr.warning('먼저 “사실표 만들기”를 눌러 주세요'); return; }
+    if (!v || v.avatar !== char.avatar) { toastr.warning('먼저 “Description 만들기 시작”을 눌러 주세요'); return; }
     if (factSaveTimer) await saveFactsNow();
     await saveDirection(); // an edit left a moment ago must be in what the writer reads
     const factText = factsForWriter(v.facts.rows);

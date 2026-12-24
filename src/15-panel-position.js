@@ -341,9 +341,10 @@ async function saveSourceFromUI(notify) {
     data.rosterText = $id('roster').value;
     if (data.anchorText !== $id('anchor').value) { data.anchorText = $id('anchor').value; data.anchorTime = data.anchorText ? Date.now() : 0; }
     await saveCharData(char, data, { hand: ['urls', 'refText', 'authorNote', 'timePoint', 'timePast', 'caehBase', 'caehCaution', 'anchorBind', 'sourceLang', 'botKind', 'rosterText', 'anchorText', 'anchorTime'] });
-    renderActiveStrip();
+    renderActiveStrip(data);
     if (timeChanged) renderCriteriaCard(data);
     if (notify) toastr.success(`${char.name}의 원작 자료를 저장했어요`);
+    return data;
 }
 
 async function onFetchClick() {

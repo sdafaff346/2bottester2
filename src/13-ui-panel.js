@@ -219,8 +219,9 @@ ${botKindCardHtml()}
         <textarea id="bt_authornote" class="bt-input" rows="3" placeholder="예) 현대 AU라서 마법은 안 씀&#10;원작 3부 이후 시점 / {{user}}와는 소꿉친구"></textarea>
         <p class="bt-note">입력칸에서 나가면 자동으로 저장돼요.</p>
       </section>
-      <h4 class="bt-more-label">더 보기</h4>
+      <h4 class="bt-more-label">봇 만들기 · Description과 로어북</h4>
 ${buildCardHtml()}
+      <h4 class="bt-more-label">더 보기</h4>
 ${legacyCardHtml()}
     </div>
 
@@ -816,6 +817,9 @@ function renderNextStep() {
         else text = '점수와 기준별 근거를 확인해 보세요.';
     } else if (curPage === 'voice') text = '원작 대사와 비교해서 말투·성격이 맞는지 봐요.';
     else if (curPage === 'doctor') text = '카드를 진단하고, 겹치는 문장과 토큰을 줄여요.';
+    const key = `${text}|${go}`;
+    if (box.dataset.key === key) return; // called on every key press: redraw only when it says something else
+    box.dataset.key = key;
     box.innerHTML = `<span class="bt-next-label">지금 할 일</span><span class="bt-next-text">${escapeHtml(text)}</span>`
         + (go ? `<button type="button" class="bt-btn bt-btn-sm bt-next-btn" data-bt-go="${go[0]}">${ico(go[1])}<span>${go[2]}</span></button>` : '');
 }

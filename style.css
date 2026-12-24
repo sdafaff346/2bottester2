@@ -259,7 +259,8 @@
 }
 #bt_panel .bt-input::placeholder { color: var(--bt-faint); }
 #bt_panel .bt-input:focus { border-color: var(--bt-accent-line); box-shadow: 0 0 0 3px var(--bt-accent-soft); background: color-mix(in srgb, var(--bt-fg) 4%, transparent); }
-#bt_panel textarea.bt-input { resize: vertical; min-height: 64px; }
+#bt_panel textarea.bt-input { resize: vertical; min-height: 64px; contain: inline-size; } /* long text must not be measured again for every change on the page */
+#bt_panel textarea.bt-reftext { font-family: "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif; } /* the web font comes in many pieces: typing in 100,000 characters took 2-3 times longer */
 #bt_panel select.bt-input {
     appearance: none;
     -webkit-appearance: none;

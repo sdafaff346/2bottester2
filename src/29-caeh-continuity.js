@@ -10,7 +10,7 @@ function renderAnchorMeta(data) {
 }
 
 function bindCaehUI() {
-    const save = () => { clearTimeout(caehSaveTimer); caehSaveTimer = setTimeout(async () => { await saveSourceFromUI(false); const ch = getCurrentCharacter(); if (ch) renderAnchorMeta(await loadCharData(ch)); }, 600); };
+    const save = () => { clearTimeout(caehSaveTimer); caehSaveTimer = setTimeout(async () => { renderAnchorMeta(await saveSourceFromUI(false)); }, 1000); };
     for (const id of ['caehbase', 'caehcaution', 'anchor']) $id(id).addEventListener('input', save);
     $id('anchor_grab').addEventListener('click', grabAnchor);
     $id('anchor_pin').addEventListener('click', pinAnchorToChatNote);

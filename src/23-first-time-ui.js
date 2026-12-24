@@ -29,14 +29,14 @@ function guideCardHtml() {
       </section>`;
 }
 
-async function renderGuide() {
+async function renderGuide(data = null) {
     const box = $id('guide');
     if (!box) return;
     const s = getSettings();
     if (s.onboardDone && !guideForced) { box.style.display = 'none'; return; }
     box.style.display = '';
     const char = getCurrentCharacter();
-    const cd = char ? await loadCharData(char) : null;
+    const cd = char ? data || await loadCharData(char) : null;
     const hasRef = !!(cd && (String(cd.refText || '').trim() || arr(cd.urls).length));
     const hasRun = !!(cd && (arr(cd.runs).length || arr(cd.history).length));
     const hasResult = !!(cd && arr(cd.history).length);
@@ -94,11 +94,6 @@ const COLLAPSIBLES = [
         if (s.evalMode === 'classic') return { text: '설정에서 예전 방식 사용 중' };
         return own ? { text: `캐릭터 기준 ${own}개 · 공통 ${it.length - own}개`, tone: 'ok' } : { text: '첫 평가 때 자동으로 만들어요' };
     }],
-    ['bt_build_card', 'build', () => {
-        const ch = getCurrentCharacter();
-        const d = ch ? (cardFieldsNow(ch)?.description || '') : '';
-        return d.trim() ? { text: '자료로 Description 다시 쓰기' } : { text: 'Description이 비어 있어요', tone: 'warn', open: true };
-    }],
     ['bt_legacy_card', 'legacy', () => (legacyMeta()?.on ? { text: '이 채팅: 예전 캐해 들어감', tone: 'warn' } : { text: '이 채팅은 지금 카드로' })],
     ['bt_ab_card', 'ab', (cd) => (arr(cd.runs).some(r => r.id === cd.abBaselineId) ? { text: '수정 전 테스트 있음', tone: 'ok' } : { text: '테스트하면 수정 전으로 저장돼요' })],
     ['bt_cont_card', 'cont', (cd) => (arr(cd.applyLog).some(x => isApplied(x) && x.kind === 'field') ? { text: '비교할 수정 있음' } : { text: '적용한 수정이 생기면 써요' })],
@@ -155,9 +150,9 @@ function initCollapsibles() {
 }
 
 /** Updates each folded card's one-line state; cards that need attention open themselves. */
-async function refreshCollapsibles() {
+async function refreshCollapsibles(data = null) {
     const char = getCurrentCharacter();
-    const cd = char ? await loadCharData(char) : emptyCharData();
+    const cd = char ? data || await loadCharData(char) : emptyCharData();
     const s = getSettings();
     for (const [id, key, sum] of COLLAPSIBLES) {
         const sec = document.getElementById(id);

@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.23.0';
+const BT_VERSION = '4.23.1';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -216,8 +216,8 @@ async function saveCharData(char, data, { hand = [] } = {}) {
 
 // ---------------------------------------------------------------------------
 // Server backup (v4.5): per-character data lives in this browser only, so it is copied to the
-// creator's own SillyTavern server (data/<user>/user/files, SillyTavern's file API) a few seconds
-// after every change. One rolling file + one file per day (7 kept). On start-up, anything newer on
+// creator's own SillyTavern server (data/<user>/user/files, SillyTavern's file API) within a minute
+// after a change (v4.23.1: it copies every character, so doing it after each save froze the page). One rolling file + one file per day (7 kept). On start-up, anything newer on
 // the server (another device, or a browser whose site data was cleared) is merged back in.
 // Merge rule: per character, the copy with the newer _savedAt wins. Nothing is ever deleted locally.
 // ---------------------------------------------------------------------------
@@ -226,15 +226,20 @@ const BACKUP_FILE = 'bot-tester-backup.json';
 const BACKUP_DAY_PREFIX = 'bot-tester-backup-';
 const BACKUP_KEEP_DAYS = 7;
 const BACKUP_MAX_BYTES = 200 * 1024 * 1024;
+const BACKUP_DELAY = 60000;
 let backupTimer = null;
 let backupBusy = null;
 let backupErrorShown = false;
+let backupTag = ''; // ETag of the server copy this page wrote last: unchanged = nothing new to download
 const isPanelOpen = () => { const p = document.getElementById('bt_panel'); return !!p && p.style.display !== 'none'; };
 
 function scheduleBackup() {
-    if (!getSettings().backupOn) return;
-    clearTimeout(backupTimer);
-    backupTimer = setTimeout(() => { runBackup().catch(() => { /* reported in runBackup */ }); }, 5000);
+    if (!getSettings().backupOn || backupTimer) return; // one is coming: it will take this change too
+    backupTimer = setTimeout(() => {
+        backupTimer = null;
+        if (running) { scheduleBackup(); return; } // never in the middle of a test or an AI job
+        runBackup().catch(() => { /* reported in runBackup */ });
+    }, BACKUP_DELAY);
 }
 
 async function readLocalStore() {
@@ -256,15 +261,37 @@ async function fetchServerBackup() {
 
 const savedAt = (v) => Number(v?._savedAt) || 0;
 
-function utf8Base64(text) {
-    const bytes = new TextEncoder().encode(text);
-    let bin = '';
-    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-    return btoa(bin);
+/** { tag, size } of the server copy without downloading it. Empty tag when the server does not say. */
+async function serverBackupStamp() {
+    try {
+        const res = await fetch(`/user/files/${BACKUP_FILE}?t=${Date.now()}`, { method: 'HEAD', cache: 'no-store' });
+        return res.ok ? { tag: res.headers.get('etag') || '', size: Number(res.headers.get('content-length')) || 0 } : { tag: '', size: 0 };
+    } catch { return { tag: '', size: 0 }; }
 }
 
-async function uploadUserFile(name, text) {
-    const res = await fetch('/api/files/upload', { method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify({ name, data: utf8Base64(text) }) });
+/** The backup file, one character at a time so the page can breathe in between. */
+async function backupBlob(local) {
+    const keys = Object.keys(local);
+    const parts = [`{"app":"bot_tester","version":${JSON.stringify(BT_VERSION)},"savedAt":${Date.now()},"count":${keys.length},"data":{`];
+    for (const [i, k] of keys.entries()) {
+        parts.push(`${i ? ',' : ''}${JSON.stringify(k)}:${JSON.stringify(local[k])}`);
+        await new Promise(r => setTimeout(r, 0));
+    }
+    return new Blob([...parts, '}}']);
+}
+
+/** Base64 made by the browser outside the page's own thread. */
+function blobBase64(blob) {
+    return new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result).slice(String(r.result).indexOf(',') + 1));
+        r.onerror = () => reject(r.error || new Error('백업 파일을 만들지 못했어요'));
+        r.readAsDataURL(blob);
+    });
+}
+
+async function uploadUserFile(name, base64) {
+    const res = await fetch('/api/files/upload', { method: 'POST', headers: ctx().getRequestHeaders(), body: new Blob([`{"name":${JSON.stringify(name)},"data":"`, base64, '"}']) });
     if (!res.ok) throw new Error(`서버에 저장하지 못했어요 (HTTP ${res.status})`);
 }
 
@@ -294,17 +321,22 @@ async function runBackup({ manual = false } = {}) {
         const s = getSettings();
         try {
             const local = await readLocalStore();
-            const server = await fetchServerBackup(); // read first: never overwrite another device's newer copy
+            // read first: never overwrite another device's newer copy (skipped when the file is still the one we wrote)
+            const server = backupTag && (await serverBackupStamp()).tag === backupTag ? null : await fetchServerBackup();
             const pulled = await mergeServerIntoLocal(server, local);
             if (!Object.keys(local).length) { if (manual) toastr.info('아직 백업할 자료가 없어요'); return; }
-            const json = JSON.stringify({ app: 'bot_tester', version: BT_VERSION, savedAt: Date.now(), count: Object.keys(local).length, data: local });
-            const bytes = new TextEncoder().encode(json).length;
+            const blob = await backupBlob(local);
+            const bytes = blob.size;
             if (bytes > BACKUP_MAX_BYTES) throw new Error(`자료가 너무 커서(${(bytes / 1048576).toFixed(0)}MB) 백업하지 못했어요. 이전 기록이 많은 캐릭터를 정리해 주세요.`);
-            await uploadUserFile(BACKUP_FILE, json);
+            const base64 = await blobBase64(blob);
+            backupTag = '';
+            await uploadUserFile(BACKUP_FILE, base64);
+            const stamp = await serverBackupStamp();
+            if (stamp.size === bytes) backupTag = stamp.tag; // another size = another device wrote in between
             const d = new Date();
             const day = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
             // the dated copy is written once a day (that day's first backup); the rolling file always has the latest
-            if (!arr(s.backupDays).map(String).includes(day)) await uploadUserFile(`${BACKUP_DAY_PREFIX}${day}.json`, json);
+            if (!arr(s.backupDays).map(String).includes(day)) await uploadUserFile(`${BACKUP_DAY_PREFIX}${day}.json`, base64);
             const days = [...new Set([day, ...arr(s.backupDays).map(String)])].sort().reverse();
             for (const old of days.slice(BACKUP_KEEP_DAYS)) await deleteUserFile(`${BACKUP_DAY_PREFIX}${old}.json`);
             s.backupDays = days.slice(0, BACKUP_KEEP_DAYS);
@@ -2978,8 +3010,9 @@ ${botKindCardHtml()}
         <textarea id="bt_authornote" class="bt-input" rows="3" placeholder="예) 현대 AU라서 마법은 안 씀&#10;원작 3부 이후 시점 / {{user}}와는 소꿉친구"></textarea>
         <p class="bt-note">입력칸에서 나가면 자동으로 저장돼요.</p>
       </section>
-      <h4 class="bt-more-label">더 보기</h4>
+      <h4 class="bt-more-label">봇 만들기 · Description과 로어북</h4>
 ${buildCardHtml()}
+      <h4 class="bt-more-label">더 보기</h4>
 ${legacyCardHtml()}
     </div>
 
@@ -3575,6 +3608,9 @@ function renderNextStep() {
         else text = '점수와 기준별 근거를 확인해 보세요.';
     } else if (curPage === 'voice') text = '원작 대사와 비교해서 말투·성격이 맞는지 봐요.';
     else if (curPage === 'doctor') text = '카드를 진단하고, 겹치는 문장과 토큰을 줄여요.';
+    const key = `${text}|${go}`;
+    if (box.dataset.key === key) return; // called on every key press: redraw only when it says something else
+    box.dataset.key = key;
     box.innerHTML = `<span class="bt-next-label">지금 할 일</span><span class="bt-next-text">${escapeHtml(text)}</span>`
         + (go ? `<button type="button" class="bt-btn bt-btn-sm bt-next-btn" data-bt-go="${go[0]}">${ico(go[1])}<span>${go[2]}</span></button>` : '');
 }
@@ -4050,9 +4086,10 @@ async function saveSourceFromUI(notify) {
     data.rosterText = $id('roster').value;
     if (data.anchorText !== $id('anchor').value) { data.anchorText = $id('anchor').value; data.anchorTime = data.anchorText ? Date.now() : 0; }
     await saveCharData(char, data, { hand: ['urls', 'refText', 'authorNote', 'timePoint', 'timePast', 'caehBase', 'caehCaution', 'anchorBind', 'sourceLang', 'botKind', 'rosterText', 'anchorText', 'anchorTime'] });
-    renderActiveStrip();
+    renderActiveStrip(data);
     if (timeChanged) renderCriteriaCard(data);
     if (notify) toastr.success(`${char.name}의 원작 자료를 저장했어요`);
+    return data;
 }
 
 async function onFetchClick() {
@@ -8430,7 +8467,7 @@ function buildCardHtml() {
     const must = Object.entries(BUILD_MUST).map(([k, m]) => `<label class="bt-fixcheck"><input type="checkbox" value="${k}"><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span><span>${m.label}</span></label>`).join('');
     return `
       <section class="bt-card" id="bt_build_card">
-        ${cardHead('Build', '봇 만들기 · Description과 로어북', '모아 둔 자료나 AI가 아는 원작 지식으로 Description과 로어북을 써 줘요. 먼저 <b>사실표</b>로 정리해서 직접 확인하고, <b>캐해 방향</b>을 골라 쓰면 더 재밌게 나와요. 틀은 형식만 따라 하고, 내용은 체크한 사실에서만 가져와요.')}
+        ${cardHead('Build', 'Description 만들기', '모아 둔 자료나 AI가 아는 원작 지식으로 Description을 써 줘요. 먼저 <b>사실표</b>로 정리해서 직접 확인하고, <b>캐해 방향</b>을 골라 쓰면 더 재밌게 나와요. 틀은 형식만 따라 하고, 내용은 체크한 사실에서만 가져와요.')}
         ${field('작품·판본', '<input id="bt_build_work" class="bt-input" type="text" maxlength="120" placeholder="예) 작품 이름 (원작 만화 / 애니 / 영화판)">', 'AI가 다른 작품이나 다른 판본과 헷갈리지 않게 적어요')}
         ${field('틀', `<input id="bt_build_filter" class="bt-input bt-build-filter" type="search" placeholder="내 봇 이름으로 찾기">
             <select id="bt_build_ref" class="bt-input"></select>`, '형식만 따라 해요')}
@@ -8455,9 +8492,10 @@ function buildCardHtml() {
         </div>
         ${field('추가 요청', '<textarea id="bt_build_req" class="bt-input" rows="2" placeholder="예) 말투 부분을 자세히 / 현대 AU 기준으로 / 외모는 짧게"></textarea>', '선택')}
         <div class="bt-actions">
-          <button type="button" id="bt_build_run" class="bt-btn bt-btn-primary bt-btn-wide">${ico('list-check')}<span>사실표 만들기</span></button>
+          <button type="button" id="bt_build_run" class="bt-btn bt-btn-primary bt-btn-wide">${ico('list-check')}<span>Description 만들기 시작</span></button>
         </div>
-        <p class="bt-note">① 사실표 만들기 → ② 원하면 캐해 방향 고르기 → ③ Description 쓰기 → ④ 원하면 장면 시험(봇이 어떻게 대답하는지 미리 보기)·검수하기 → ⑤ 로어북 만들기. 단계마다 AI를 1번 불러요(장면 시험만 4번). 로어북은 Description이 이미 있으면 바로 만들 수 있어요. 자료가 그대로면 저장된 사실표를 바로 열어요. 첫 메시지·예시 대화·고급 정의는 만들지 않아요. 넣을 때 원래 Description은 백업돼서 <b>도구 → 적용 기록</b>에서 되돌릴 수 있어요.</p>
+        <p class="bt-note">누르면 먼저 사실표가 나와요. 확인하고 <b>이대로 Description 쓰기</b>를 누르면 글이 나와요.</p>
+        <p class="bt-note">① 사실표 확인 → ② 원하면 캐해 방향 고르기 → ③ Description 쓰기 → ④ 원하면 장면 시험(봇이 어떻게 대답하는지 미리 보기)·검수하기 → ⑤ 로어북 만들기. 단계마다 AI를 1번 불러요(장면 시험만 4번). 로어북은 Description이 이미 있으면 바로 만들 수 있어요. 자료가 그대로면 저장된 사실표를 바로 열어요. 첫 메시지·예시 대화·고급 정의는 만들지 않아요. 넣을 때 원래 Description은 백업돼서 <b>도구 → 적용 기록</b>에서 되돌릴 수 있어요.</p>
       </section>
       <div id="bt_build_facts" class="bt-result"></div>
       <div id="bt_build_dir" class="bt-result"></div>
@@ -8664,7 +8702,7 @@ function endBuildProgress() {
     renderBuildProgress();
 }
 
-const BUILD_BTN_LABEL = { build_run: '사실표 만들기', build_write: '이대로 Description 쓰기', build_review: '검수하기', build_dirmake: '캐해 방향 3개 보기', build_trial: '장면 시험 하기', restyle_trial: '장면 시험 하기', blore_run: '로어북 만들기', blore_verify: 'AI 지식 다시 확인' };
+const BUILD_BTN_LABEL = { build_run: 'Description 만들기 시작', build_write: '이대로 Description 쓰기', build_review: '검수하기', build_dirmake: '캐해 방향 3개 보기', build_trial: '장면 시험 하기', restyle_trial: '장면 시험 하기', blore_run: '로어북 만들기', blore_verify: 'AI 지식 다시 확인' };
 
 function renderBuildProgress() {
     const p = buildProgress;
@@ -8926,7 +8964,7 @@ async function runWrite() {
     const char = getCurrentCharacter();
     if (!char) { btError('1:1 캐릭터 채팅을 열어주세요'); return; }
     const v = buildFactsView;
-    if (!v || v.avatar !== char.avatar) { toastr.warning('먼저 “사실표 만들기”를 눌러 주세요'); return; }
+    if (!v || v.avatar !== char.avatar) { toastr.warning('먼저 “Description 만들기 시작”을 눌러 주세요'); return; }
     if (factSaveTimer) await saveFactsNow();
     await saveDirection(); // an edit left a moment ago must be in what the writer reads
     const factText = factsForWriter(v.facts.rows);
@@ -9607,7 +9645,7 @@ async function runDirections() {
     if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
     const char = getCurrentCharacter();
     const v = buildFactsView;
-    if (!char || !v || v.avatar !== char.avatar) { toastr.warning('먼저 “사실표 만들기”를 눌러 주세요'); return; }
+    if (!char || !v || v.avatar !== char.avatar) { toastr.warning('먼저 “Description 만들기 시작”을 눌러 주세요'); return; }
     if (factSaveTimer) await saveFactsNow();
     const facts = factsForWriter(v.facts.rows);
     if (!facts.trim()) { toastr.warning('사실표에서 넣을 줄을 체크해 주세요'); return; }
@@ -10641,14 +10679,14 @@ function guideCardHtml() {
       </section>`;
 }
 
-async function renderGuide() {
+async function renderGuide(data = null) {
     const box = $id('guide');
     if (!box) return;
     const s = getSettings();
     if (s.onboardDone && !guideForced) { box.style.display = 'none'; return; }
     box.style.display = '';
     const char = getCurrentCharacter();
-    const cd = char ? await loadCharData(char) : null;
+    const cd = char ? data || await loadCharData(char) : null;
     const hasRef = !!(cd && (String(cd.refText || '').trim() || arr(cd.urls).length));
     const hasRun = !!(cd && (arr(cd.runs).length || arr(cd.history).length));
     const hasResult = !!(cd && arr(cd.history).length);
@@ -10706,11 +10744,6 @@ const COLLAPSIBLES = [
         if (s.evalMode === 'classic') return { text: '설정에서 예전 방식 사용 중' };
         return own ? { text: `캐릭터 기준 ${own}개 · 공통 ${it.length - own}개`, tone: 'ok' } : { text: '첫 평가 때 자동으로 만들어요' };
     }],
-    ['bt_build_card', 'build', () => {
-        const ch = getCurrentCharacter();
-        const d = ch ? (cardFieldsNow(ch)?.description || '') : '';
-        return d.trim() ? { text: '자료로 Description 다시 쓰기' } : { text: 'Description이 비어 있어요', tone: 'warn', open: true };
-    }],
     ['bt_legacy_card', 'legacy', () => (legacyMeta()?.on ? { text: '이 채팅: 예전 캐해 들어감', tone: 'warn' } : { text: '이 채팅은 지금 카드로' })],
     ['bt_ab_card', 'ab', (cd) => (arr(cd.runs).some(r => r.id === cd.abBaselineId) ? { text: '수정 전 테스트 있음', tone: 'ok' } : { text: '테스트하면 수정 전으로 저장돼요' })],
     ['bt_cont_card', 'cont', (cd) => (arr(cd.applyLog).some(x => isApplied(x) && x.kind === 'field') ? { text: '비교할 수정 있음' } : { text: '적용한 수정이 생기면 써요' })],
@@ -10767,9 +10800,9 @@ function initCollapsibles() {
 }
 
 /** Updates each folded card's one-line state; cards that need attention open themselves. */
-async function refreshCollapsibles() {
+async function refreshCollapsibles(data = null) {
     const char = getCurrentCharacter();
-    const cd = char ? await loadCharData(char) : emptyCharData();
+    const cd = char ? data || await loadCharData(char) : emptyCharData();
     const s = getSettings();
     for (const [id, key, sum] of COLLAPSIBLES) {
         const sec = document.getElementById(id);
@@ -11549,13 +11582,15 @@ async function openApplyDialog({ field, text, reason = '', target = null }) {
 
 // --- always-visible strip: everything Bot Tester is doing behind the chat ---
 
-async function renderActiveStrip() {
+/** data = the open character's record when the caller already has it (reading it again is slow once a lot is saved). */
+async function renderActiveStrip(data = null) {
     updateStopUI();
     const el = $id('active');
     if (!el) return;
-    refreshCollapsibles().catch(() => {});
-    renderGuide().catch(() => {});
     const char = getCurrentCharacter();
+    const cd = char ? data || await loadCharData(char) : emptyCharData();
+    refreshCollapsibles(cd).catch(() => {});
+    renderGuide(cd).catch(() => {});
     const s = getSettings();
     const chips = [];
     if (verifying) chips.push(['flask', `수정 전·후 비교 중 (${verifying.step})`, 'busy', 'log']);
@@ -11563,7 +11598,6 @@ async function renderActiveStrip() {
         const meta = legacyMeta();
         if (meta?.on) chips.push(['clock-rotate-left', '이 채팅: 예전 캐해 들어감', 'warn', 'rescue']);
         if (chatNoteBlockRe().test(currentChatNote() || '')) chips.push(['note-sticky', '작가 노트: 봇 테스터 블록', 'warn', 'rescue']);
-        const cd = await loadCharData(char);
         const un = arr(cd.applyLog).filter(x => !x.undone && x.verify && ['unverified', 'aborted'].includes(verifyStateOf(x)));
         const wait = arr(cd.applyLog).filter(x => !x.undone && verifyStateOf(x) === 'review');
         if (wait.length && !verifying) chips.push(['scale-balanced', `확정 기다리는 수정 ${wait.length}개`, 'warn', `fix:${wait[0].id}`]);
@@ -13670,7 +13704,7 @@ function renderAnchorMeta(data) {
 }
 
 function bindCaehUI() {
-    const save = () => { clearTimeout(caehSaveTimer); caehSaveTimer = setTimeout(async () => { await saveSourceFromUI(false); const ch = getCurrentCharacter(); if (ch) renderAnchorMeta(await loadCharData(ch)); }, 600); };
+    const save = () => { clearTimeout(caehSaveTimer); caehSaveTimer = setTimeout(async () => { renderAnchorMeta(await saveSourceFromUI(false)); }, 1000); };
     for (const id of ['caehbase', 'caehcaution', 'anchor']) $id(id).addEventListener('input', save);
     $id('anchor_grab').addEventListener('click', grabAnchor);
     $id('anchor_pin').addEventListener('click', pinAnchorToChatNote);

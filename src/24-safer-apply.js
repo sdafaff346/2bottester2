@@ -333,13 +333,15 @@ async function openApplyDialog({ field, text, reason = '', target = null }) {
 
 // --- always-visible strip: everything Bot Tester is doing behind the chat ---
 
-async function renderActiveStrip() {
+/** data = the open character's record when the caller already has it (reading it again is slow once a lot is saved). */
+async function renderActiveStrip(data = null) {
     updateStopUI();
     const el = $id('active');
     if (!el) return;
-    refreshCollapsibles().catch(() => {});
-    renderGuide().catch(() => {});
     const char = getCurrentCharacter();
+    const cd = char ? data || await loadCharData(char) : emptyCharData();
+    refreshCollapsibles(cd).catch(() => {});
+    renderGuide(cd).catch(() => {});
     const s = getSettings();
     const chips = [];
     if (verifying) chips.push(['flask', `수정 전·후 비교 중 (${verifying.step})`, 'busy', 'log']);
@@ -347,7 +349,6 @@ async function renderActiveStrip() {
         const meta = legacyMeta();
         if (meta?.on) chips.push(['clock-rotate-left', '이 채팅: 예전 캐해 들어감', 'warn', 'rescue']);
         if (chatNoteBlockRe().test(currentChatNote() || '')) chips.push(['note-sticky', '작가 노트: 봇 테스터 블록', 'warn', 'rescue']);
-        const cd = await loadCharData(char);
         const un = arr(cd.applyLog).filter(x => !x.undone && x.verify && ['unverified', 'aborted'].includes(verifyStateOf(x)));
         const wait = arr(cd.applyLog).filter(x => !x.undone && verifyStateOf(x) === 'review');
         if (wait.length && !verifying) chips.push(['scale-balanced', `확정 기다리는 수정 ${wait.length}개`, 'warn', `fix:${wait[0].id}`]);
