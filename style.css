@@ -1837,6 +1837,8 @@
 #bt_panel .bt-blore-head .bt-input { font-weight: 650; }
 #bt_panel .bt-blore-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 #bt_panel .bt-blore-tags select { width: auto; min-width: 118px; }
+#bt_panel .bt-fit-head .bt-fixcheck { align-items: center; min-width: 0; }
+#bt_panel .bt-fit-head b { overflow-wrap: anywhere; min-width: 0; }
 #bt_panel .bt-blore-keys { font-family: ui-monospace, Consolas, monospace; }
 #bt_panel .bt-blore .bt-note { margin: 6px 0 0; }
 #bt_panel .bt-dirs .bt-stack, #bt_panel .bt-blore .bt-stack { margin-top: 12px; }

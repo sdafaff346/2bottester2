@@ -304,7 +304,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                     await generateCriteria(char, charData, { silent: true }); // fills charData.criteria, and reads long material to the end
                     refBlock = refBlockNow();
                     prompt = promptNow();
-                    toastr.info('평가 기준표를 처음 만들었어요. 준비 탭 → 평가 기준표에서 확인하고 고칠 수 있어요.', '봇 테스터', { timeOut: 9000 });
+                    toastr.info('평가 기준표를 처음 만들었어요. 이어서 이 기준으로 채점하는 중이에요. 준비 탭 → 평가 기준표에서 확인하고 고칠 수 있어요.', '봇 테스터', { timeOut: 9000 });
                 }
                 const items = critItems(charData);
                 const subq = !!(s.subQuestions && useChat && items.some(x => arr(x.qs).length));

@@ -13,7 +13,7 @@ test('긴 자료: 한 글자도 안 버리고 나누고, 아주 길어도 부르
         assert.strictEqual(parts.join(''), text.trim());
         assert.ok(parts.length <= f.READ_PARTS_MAX, String(parts.length));
     }
-    assert.strictEqual(f.splitSource('가'.repeat(100000)).length, 5);
+    assert.strictEqual(f.splitSource('가'.repeat(100000)).length, 3);
     assert.deepStrictEqual([f.splitSource(''), f.splitSource(null)], [[], []]);
 });
 

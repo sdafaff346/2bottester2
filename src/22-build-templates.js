@@ -174,7 +174,7 @@ function factSheetSystem(name, { know = true, material = true, scenes = 0 } = {}
         scenes ? `[Scenes found in the material] is a numbered list that goes to the writer as it is. Do not copy the scenes into the sheet; use them as evidence. In <pick> give the numbers of the ${SCENES_PICK} scenes at most that together show ${name} best: how they usually are, the side that surprises people, different people and moods, how they talk. Leave out near doubles, fan jokes and anything after the story timepoint.` : '',
         `Group lines under these headings, in this order, skipping empty ones: ${FACT_SECTIONS.map(x => `## ${x}`).join(' / ')}.`,
         '시점 = what has happened by the story timepoint if one is given (leave out everything after it). 말투 = first person, register, endings, verbal tics; exact quotes stay in the ORIGINAL language and say who they are said to and in what situation; prefer a few real lines from different moods over a list of speech features. 호칭 = who the character calls what, exact forms with the original. 흔한 오해 = traits fans or models usually exaggerate or get wrong, and what is actually true.',
-        'One fact per line, "- [tag] text". Under about 1800 words. Notes in Korean.',
+        'One fact per line, "- [tag] text". Keep it tight: 40-60 short lines at most, no line that would not change how the character is played. Notes in Korean.',
         NO_SHIP_RULE,
         'Output format (no markdown fences):',
         '<facts>', '## 정체', '- [원작][앎] ...', '</facts>',
@@ -247,6 +247,37 @@ const BUILD_WRITE_RULES = [
     'Never decide {{user}}\'s actions, words or feelings.',
 ].join('\n');
 
+// v4.26.0: 봇 만들기 text is always English; only names and the character's own lines keep their language
+function englishTextRule(cd, what) {
+    const nouns = {
+        ja: 'Names and proper nouns (people, places, schools, teams, techniques) are written in Korean; at the FIRST mention add the Japanese original in parentheses, e.g. 한가람(韓佳藍).',
+        en: 'Names and proper nouns are written in Korean; at the FIRST mention add the English original in parentheses, e.g. 존 스미스(John Smith).',
+        ko: 'Names and proper nouns are written in Korean.',
+    }[sourceOrigin(cd)] || 'Names and proper nouns are written in Korean; for a Japanese or English-language work add the original in parentheses at the first mention.';
+    const lines = getSettings().pasteKeepLines !== false
+        ? 'Spoken lines, catchphrases and exact forms of address inside quotes stay in the language the character speaks in the chat, so the voice survives.'
+        : 'Spoken lines are written in English too.';
+    return `LANGUAGE, no exceptions: ${what} is written in ENGLISH, whatever language the material, the format sample, the notes or the old text are in. That covers headings, labels, descriptions, rules and explanations; translate Korean source lines instead of copying them. Only two things keep another language. ${nouns} ${lines} ${macroNameRule()}`;
+}
+
+/** Lines that are still Korean prose. Names, terms, quotes and parentheses do not count. */
+function koreanLines(text) {
+    return String(text || '').split('\n').filter(l => {
+        const t = l.replace(/"[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』|\([^)]*\)/g, ' ');
+        return /[가-힣]+(?:\s+[가-힣]+){3,}/.test(t) || /[가-힣]{2,}(?:다|요|음|함|임)\s*(?:[.!?;]|$)/.test(t) && (t.match(/[가-힣]/g) || []).length > (t.match(/[A-Za-z]/g) || []).length;
+    }).map(l => l.trim());
+}
+
+/** The writer is told to use English; when it did not, one more call turns the text into English. */
+async function toEnglishText(text, cd) {
+    if (!text || koreanLines(text).length < 3) return text;
+    const raw = await requestTagged({
+        system: ['Rewrite this character card text in English. Keep every fact, cue, heading, list, line order and macro. Add nothing and drop nothing.', englishTextRule(cd, 'the whole text'), 'Output only: <english>the full text</english>'].join('\n'),
+        prompt: text, maxTokens: 8000, lastTag: 'english', label: '✍️ 봇 만들기 · 영어로 바꾸는 중…',
+    });
+    return pickTag(raw, 'english') || text;
+}
+
 /** Keys of the new entries that the character's lorebook already uses (case-insensitive). */
 function loreKeyConflicts(newLore, entries) {
     const have = new Map();
@@ -301,7 +332,7 @@ function countRules(text) {
 }
 
 /** Checks that need no AI. Returns [{ok, label, note}]. */
-function buildChecks(text, { must = [], nsfw = false, userName = '', targetTok = 0, tok = 0, lostNsfw = false } = {}) {
+function buildChecks(text, { must = [], nsfw = false, userName = '', targetTok = 0, tok = 0, lostNsfw = false, english = false } = {}) {
     const t = String(text || '');
     const out = [];
     const quotes = (t.match(/"[^"\n]{2,}"|“[^”\n]{2,}”|「[^」\n]{2,}」|『[^』\n]{2,}』/g) || []).length;
@@ -318,6 +349,8 @@ function buildChecks(text, { must = [], nsfw = false, userName = '', targetTok =
     const nm = String(userName || '').trim();
     const realName = nm && nm !== '{{user}}' && nm.length >= 2 && t.includes(nm);
     out.push({ ok: !realName, label: '페르소나 이름 없음', note: realName ? `"${nm}" 대신 {{user}}를 써야 해요` : '' });
+    const ko = english ? koreanLines(t) : [];
+    if (english) out.push({ ok: !ko.length, label: ko.length ? `한국어로 남은 줄 ${ko.length}개` : '영어로 씀', note: ko.length ? truncate(ko[0], 60) : '이름·고유명사·대사만 원래 말' });
     const rc = countRules(t);
     out.push({ ok: rc.rules <= RULES_MANY, label: `규칙 약 ${rc.rules}개`, note: rc.rules <= RULES_MANY ? '시키거나 막는 문장 수' : '많으면 AI가 몇 개는 놓쳐요. 겹치는 규칙이 없는지 봐 주세요' });
     out.push({ ok: rc.lone.length <= LONE_BANS_FINE, label: rc.lone.length ? `대안 없는 금지 ${rc.lone.length}개` : '대안 없는 금지 없음', note: rc.lone.length ? `대신 할 행동을 적어 주세요: ${truncate(rc.lone[0], 60)}` : '' });

@@ -464,7 +464,7 @@ function onStop() {
 }
 
 function stopTest() {
-    if (!running && !verifying) return;
+    if (!running && !verifying) { updateRunState(); return; } // nothing runs but the button is still there: unlock the panel
     stopRequested = true;
     try { ctx().stopGeneration(); } catch { /* ignore */ }
     for (const w of [...stopWaiters]) { try { w(); } catch { /* ignore */ } }

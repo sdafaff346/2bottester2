@@ -245,7 +245,8 @@ function updateStopUI() {
 }
 
 function updateRunState() {
-    trackRunForSound();
+    // v4.25.1: a broken sound or notification must not leave 중단 showing and every start button locked
+    try { trackRunForSound(); } catch (e) { console.warn(LOG, 'finish sound failed', e); }
     if (running) clearRetry();
     const run = $id('run');
     if (!run) return;
@@ -253,6 +254,7 @@ function updateRunState() {
     for (const id of ['run', 'evalchat', 'evalcard', 'fetch', 'buildprofile', 'autonames', 'diet_run', 'ref_diet', 'anchor_grab', 'anchor_pin', 'cont_run', 'nsfw_run', 'build_run', 'build_write', 'build_review', 'build_again', 'fact_redo']) {
         $id(id)?.classList.toggle('disabled', running);
     }
+    renderBuildProgress(); // v4.26.0: every 봇 만들기 button (lorebook, directions, replies, review, trial) follows the same lock
     document.querySelectorAll('#bt_panel .bt-vset-btn').forEach(b => b.classList.toggle('disabled', running));
     $id('restyle_run')?.classList.toggle('disabled', running || !restyleSource());
     for (const id of ['whole_run', 'whole_fix', 'whole_applyall']) $id(id)?.classList.toggle('disabled', running);

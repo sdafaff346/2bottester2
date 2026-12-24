@@ -5,14 +5,14 @@
 // Retrieved conversations and experiences help role-play, pasted raw text barely does (CoSER, see README).
 // ---------------------------------------------------------------------------
 
-// characters per AI call; longer material gets bigger parts instead of more calls
-const READ_PART = 24000;
-const READ_PARTS_MAX = 12;
+// characters per AI call; longer material gets bigger parts instead of more calls (v4.26.0: at most 4 calls, was 12)
+const READ_PART = 45000;
+const READ_PARTS_MAX = 4;
 // part of the saved key: raise it when the reading prompt changes
 const READ_REV = 1;
 // scenes kept from the whole material, and how many are ticked at first
-const SCENES_KEEP = 40;
-const SCENES_PICK = 14;
+const SCENES_KEEP = 24;
+const SCENES_PICK = 12;
 const SCENE_SEC = '원작 장면';
 
 /** Cuts a long text at line breaks into parts of about `size`. Nothing is dropped. */
@@ -45,7 +45,7 @@ function sourceReadSystem(name, count) {
         `You read ONE part of the source material about ${name} for a writer who will never see it. Bring back two things: moments that show how ${name} behaves, and facts.`,
         `SCENES: up to ${most} moments where ${name} reacts to someone or something. Pick the ones that would surprise a person who only knows the stereotype, plus the ones that show the usual manner. Spread them: different people, different moods, small everyday moments as well as big ones, and at least one where ${name} is not nice if there is one. A summary of an event counts too when it says what ${name} did or said. Skip greetings and moments anyone would act the same in.`,
         `"situation" = what happened and who did it. "reaction" = what ${name} visibly does, how far it goes, what is dodged or left unsaid. Report behavior, never a label such as "shy", "cold" or "kind inside". "line" = what ${name} really says there, copied character for character from the material in its original language; leave it empty when the material quotes nothing. Never write a line from memory.`,
-        `NOTES: every fact in this part that matters for playing ${name} (identity, looks, speech, forms of address, relationships and how each person is treated, likes, limits, places and terms). One fact per line, starting with its source: [원작] shown in the work itself, [공식] databook, interview or official profile, [팬덤] fan reading, meme or running joke, even when a wiki states it. Keep exact forms of address and speech habits. Leave out cast lists, sales, merchandise, popularity polls and facts about other people that do not touch ${name}.`,
+        `NOTES: every fact in this part that matters for playing ${name} (identity, looks, speech, forms of address, relationships and how each person is treated, likes, limits, places and terms). One fact per line, starting with its source: [원작] shown in the work itself, [공식] databook, interview or official profile, [팬덤] fan reading, meme or running joke, even when a wiki states it. Keep exact forms of address and speech habits. At most 30 short lines, the ones that change how the character is played first. Leave out cast lists, sales, merchandise, popularity polls and facts about other people that do not touch ${name}.`,
         'Use only this part. If it has nothing about the character, leave both blocks empty.',
         NO_SHIP_RULE,
         'Write in Korean, except copied lines. Output format (no markdown fences):',

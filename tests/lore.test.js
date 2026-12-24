@@ -3,7 +3,7 @@
 const assert = require('assert');
 const { load } = require('./harness');
 
-const NAMES = ['stripReasoning', 'truncate', 'pickTag', 'tagLines', 'escapeHtml', 'parseRegexKey', 'keyMatches', 'LORE_LANGS', 'LORE_MAX', 'LORE_MAX_CONSTANT', 'LORE_KEYS_PER_LANG',
+const NAMES = ['stripReasoning', 'truncate', 'pickTag', 'tagLines', 'escapeHtml', 'parseRegexKey', 'keyMatches', 'LORE_LANGS', 'readLangKeys', 'LORE_MAX', 'LORE_MAX_CONSTANT', 'LORE_KEYS_PER_LANG',
     'LORE_SCRIPT', 'LORE_COMMON', 'splitLoreKeys', 'checkLoreKey', 'loreKeyFires', 'loreScripts', 'testLoreKeys', 'parseLoreDraft', 'loreEntryNotes',
     'loreEntryOptions', 'loreFile', 'parseLoreVerify', 'usableLore'];
 const STUBS = 'const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);';
@@ -59,7 +59,7 @@ test('초안 읽기: 끝난 항목만, 상시는 3개까지, 고른 언어만, �
     const two = f.parseLoreDraft(entry({ ko: '도서관', en: 'Library', src: 'ai', ask: '- 어디에 있나?' }), ['en']);
     assert.deepStrictEqual(two[0].keys, ['Library']);
     assert.deepStrictEqual([two[0].src, two[0].ask], ['ai', ['어디에 있나?']]);
-    assert.strictEqual(f.parseLoreDraft(Array.from({ length: 20 }, () => entry({ ko: '도서관' })).join(''), ['ko']).length, 15);
+    assert.strictEqual(f.parseLoreDraft(Array.from({ length: 20 }, () => entry({ ko: '도서관' })).join(''), ['ko']).length, f.LORE_MAX);
     assert.deepStrictEqual(f.parseLoreDraft('태그 없음', ['ko']), []);
 });
 

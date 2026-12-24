@@ -250,6 +250,7 @@ function bindCriteriaUI() {
             const r = await c.callGenericPopup('지금 캐릭터 기준을 지우고 자료로 새로 만들까요? 직접 추가한 기준과 공통 기준 설정은 그대로 둬요.', c.POPUP_TYPE.CONFIRM);
             if (r !== c.POPUP_RESULT.AFFIRMATIVE && r !== true && r !== 1) return;
         }
+        if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; } // pressed twice while the question was open
         running = true; updateRunState();
         try { await generateCriteria(char, cd); setStatus('✅ 평가 기준표를 만들었어요'); }
         catch (e) { console.error(LOG, e); setStatus(`❌ 기준표 만들기 실패: ${e.message}`); btError(`기준표 만들기 실패: ${e.message}`); }

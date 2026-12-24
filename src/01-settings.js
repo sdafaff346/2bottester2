@@ -66,7 +66,6 @@ const defaultSettings = Object.freeze({
     trialMode: 'short',      // 장면 시험: 'short' scenes | 'long' conversation | 'canon' lines (v4.23.0)
     trialLines: '',          // 장면 시험 lines the creator wrote (one per line, '' = built-in three, v4.18.0)
     loreKeyLangs: ['ko', 'en'], // languages of the trigger keywords (ko | en | ja | zh)
-    loreTextLang: 'ref',     // language of the entry text: ref = same as the Description | ko | en
     // readability
     textSize: 'md',          // sm | md | lg | xl
     // v3.3 safer applying

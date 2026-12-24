@@ -8,7 +8,6 @@
 // Only the Description (and lorebook entries) — never greetings, example dialogue or advanced definitions.
 // ---------------------------------------------------------------------------
 
-const BUILD_LANGS = { ref: '틀과 같은 언어', ko: '한국어', en: '영어 (토큰 절약)' };
 const BUILD_LENS = { ref: '틀과 비슷하게', short: '더 짧게 (약 0.6배)', long: '더 길게 (약 1.5배)' };
 const BUILD_SOURCES = [
     ['ref', '원작 자료'], ['know', 'AI가 아는 원작'], ['memo', '제작자 메모'], ['caeh', '캐해 방향'], ['voice', '말투 프로필'], ['cur', '지금 Description 살리기'],
@@ -78,10 +77,8 @@ function buildCardHtml() {
         <div class="bt-field"><span class="bt-field-label">꼭 넣을 구역</span>
           <div class="bt-build-sources" id="bt_build_must">${must}<label class="bt-fixcheck"><input type="checkbox" id="bt_build_lore"><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span><span>로어북으로 나누기 <small>조연·장소·용어는 Description에서 빼요</small></span></label><label class="bt-fixcheck" id="bt_build_nsfwwrap"><input type="checkbox" id="bt_build_nsfw"><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span><span>NSFW 구역 <small id="bt_build_nsfwnote"></small></span></label></div>
         </div>
-        <div class="bt-grid2">
-          ${field('언어', `<select id="bt_build_lang" class="bt-input">${Object.entries(BUILD_LANGS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>`, '기본 틀이면 한국어')}
-          ${field('길이', `<select id="bt_build_len" class="bt-input">${Object.entries(BUILD_LENS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>`, '기본 틀이면 보통')}
-        </div>
+        ${field('길이', `<select id="bt_build_len" class="bt-input">${Object.entries(BUILD_LENS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>`, '기본 틀이면 보통')}
+        <p class="bt-note">글은 항상 <b>영어</b>로 써요. 이름·고유명사와 따옴표 속 대사만 원래 말로 남겨요.</p>
         ${field('추가 요청', '<textarea id="bt_build_req" class="bt-input" rows="2" placeholder="예) 말투 부분을 자세히 / 현대 AU 기준으로 / 외모는 짧게"></textarea>', '선택')}
         <div class="bt-actions">
           <button type="button" id="bt_build_run" class="bt-btn bt-btn-primary bt-btn-wide">${ico('list-check')}<span>Description 만들기 시작</span></button>
@@ -208,7 +205,6 @@ async function fillBuildUI() {
     const char = getCurrentCharacter();
     fillBuildRefOptions();
     fillBuildMust();
-    $id('build_lang').value = BUILD_LANGS[s.buildLang] ? s.buildLang : 'ref';
     $id('build_len').value = BUILD_LENS[s.buildLen] ? s.buildLen : 'ref';
     await refreshBuildSources({ reset: true });
     if ($id('build_work')) $id('build_work').value = char ? (await loadCharData(char)).workTitle || '' : '';
@@ -307,7 +303,7 @@ function endBuildProgress() {
     renderBuildProgress();
 }
 
-const BUILD_BTN_LABEL = { build_run: 'Description 만들기 시작', build_write: '이대로 Description 쓰기', build_review: '검수하기', build_dirmake: '캐해 방향 3개 보기', build_pickmake: '어울리는 답장 고르기', build_trial: '장면 시험 하기', restyle_trial: '장면 시험 하기', blore_run: '로어북 만들기', blore_verify: 'AI 지식 다시 확인' };
+const BUILD_BTN_LABEL = { build_run: 'Description 만들기 시작', build_write: '이대로 Description 쓰기', build_review: '검수하기', build_dirmake: '캐해 방향 3개 보기', build_pickmake: '어울리는 답장 고르기', build_trial: '장면 시험 하기', restyle_trial: '장면 시험 하기', blore_run: '로어북 만들기', blore_fitrun: '기존 로어북 맞추기', blore_verify: 'AI 지식 다시 확인' };
 
 function renderBuildProgress() {
     const p = buildProgress;
@@ -594,13 +590,12 @@ async function runWrite() {
     const { s, cd } = m;
     const refV = $id('build_ref').value;
     const kind = buildRefKind(refV);
-    const lang = $id('build_lang').value;
     const len = $id('build_len').value;
     const req = $id('build_req').value.trim();
     const must = [...document.querySelectorAll('#bt_build_must input[type=checkbox][value]:checked')].map(x => x.value).filter(k => BUILD_MUST[k]);
     const nsfw = !!(s.nsfwOn && $id('build_nsfw')?.checked);
     const lore = !!$id('build_lore')?.checked;
-    s.buildRef = refV; s.buildLang = lang; s.buildLen = len; s.buildMust = must; s.buildLore = lore;
+    s.buildRef = refV; s.buildLen = len; s.buildMust = must; s.buildLore = lore;
     if (s.nsfwOn) s.buildNsfw = nsfw;
     saveSettings();
 
@@ -629,15 +624,6 @@ async function runWrite() {
         }
         if (fmtText) refTok = await countTokens(fmtText).catch(() => 0);
         if (stopRequested) throw new Error('중단됨');
-        const fmt = fmtText ? describeFormat(fmtText) : null;
-        const refLang = fmt ? { 한국어: 'Korean', 일본어: 'Japanese', 중국어: 'Chinese', 영어: 'English' }[fmt.lang] : 'Korean';
-        const outLang = lang === 'ko' ? 'Korean' : lang === 'en' ? 'English' : refLang;
-        const origin = sourceOrigin(cd);
-        const nounRule = {
-            ja: 'Proper nouns (people, places, schools, teams, techniques) are written in Korean; at the FIRST mention add the Japanese original in parentheses, e.g. 무라사키바라 아츠시(紫原敦).',
-            en: 'Proper nouns are written in Korean; at the FIRST mention add the English original in parentheses, e.g. 해리 포터(Harry Potter).',
-            ko: 'Proper nouns in Korean.',
-        }[origin] || 'Proper nouns in Korean; for a Japanese or English-language work add the original in parentheses at the first mention.';
         const targetTok = refTok
             ? Math.round(refTok * ({ ref: 1, short: 0.6, long: 1.5 }[len] || 1))
             : Math.round(tplTok * ({ ref: 1, short: 0.6, long: 1.5 }[len] || 1)) + (must.length + (nsfw ? 1 : 0)) * 120;
@@ -646,7 +632,7 @@ async function runWrite() {
         const system = withCustom([
             'You write ONLY the Description field of a SillyTavern character card for a fan-made roleplay bot (2차 창작) about an existing character. Never write a first message, greetings, example dialogue, personality or scenario fields, or system prompts.',
             fmtText
-                ? 'FORMAT: copy the FORMAT of the reference description exactly — section order and headings, markup style (brackets, W++, markdown, tags, bullets vs prose), how traits, speech, relationships and behavior are written, sentence length and density, and how {{char}}/{{user}} are used. NEVER copy its content: no names, traits, lines, settings or relationships from the reference character. If a section does not apply to this character, drop it; if the material has something important the format has no place for, put it in the closest section in the same style.'
+                ? 'FORMAT: copy the FORMAT of the reference description exactly — section order and headings, markup style (brackets, W++, markdown, tags, bullets vs prose), how traits, speech, relationships and behavior are written, sentence length and density, and how {{char}}/{{user}} are used. Its LANGUAGE is not part of the format: headings and text come out in English. NEVER copy its content: no names, traits, lines, settings or relationships from the reference character. If a section does not apply to this character, drop it; if the material has something important the format has no place for, put it in the closest section in the same style.'
                 : `FORMAT: follow this skeleton in order. Drop a section the material cannot support instead of padding it.\n${skeleton.map(x => `- ${x}`).join('\n')}`,
             must.length ? `REQUIRED SECTIONS — add each one in the same style as the rest of the format (as its own section, or inside the closest one if the format is very compact):\n${must.map(k => `- ${BUILD_MUST[k].rule}`).join('\n')}` : '',
             nsfw ? buildNsfwRule() : BUILD_NO_NSFW_RULE,
@@ -661,11 +647,11 @@ async function runWrite() {
             m.caeh,
             botTypeGuide(cd),
             NO_SHIP_RULE,
-            `LANGUAGE: write the description in ${outLang}. ${nounRule}${s.pasteKeepLines !== false ? ' Example phrases inside quotes stay in the language the character speaks in the chat, so the voice and dialect survive.' : ''} ${macroNameRule()}`,
+            englishTextRule(cd, 'the <description>'),
             `LENGTH: aim for about ${targetTok} tokens.`,
             'Output format (no markdown fences, Korean in the notes):',
-            '<engine>', '- 4-6 lines, written FIRST: what the character wants, hides and resists, and the ordinary moments where they differ from a stock version (in Korean)', '</engine>',
-            '<format>', '- 3-6 lines: which format elements you followed (in Korean)', '</format>',
+            '<engine>', '- 3-4 short lines, written FIRST: what the character wants, hides and resists, and the ordinary moments where they differ from a stock version (in Korean)', '</engine>',
+            '<format>', '- 1-2 lines: which format elements you followed (in Korean)', '</format>',
             '<guessed>', '- one line per (inferred) or fan-interpretation line you used (in Korean); leave empty if none', '</guessed>',
             '<missing>', '- one line per section you could not fill because the sheet lacked it (in Korean); leave empty if none', '</missing>',
             '<description>', 'the full Description text', '</description>',
@@ -675,18 +661,18 @@ async function runWrite() {
             `[Character to write: ${char.name}]`,
             timePointBlock(cd),
             `[Fact sheet — checked by the creator]\n${factText}`,
-            m.useCur ? `[Current Description of this card — for wording only; facts come from the sheet${nsfw ? '' : '; no sexual content'}]\n${truncate(m.cur, 6000)}` : '',
+            m.useCur && !koreanLines(m.cur).length ? `[Current Description of this card — for wording only; facts come from the sheet${nsfw ? '' : '; no sexual content'}]\n${truncate(m.cur, 6000)}` : '',
             ...nsfwProfiles.map(({ who, p }) => `[Intimacy profile${who ? ` — ${who}` : ''} (made earlier with the NSFW profile tool)]\n${truncate(nsfwProfileText(p), 4000)}`),
             req ? `[Creator's extra request — follow it]\n${req}` : '',
-            'Now write the output.',
+            'Now write the output. The <description> is in English; only names, proper nouns and spoken lines keep their own language.',
         ].filter(Boolean).join('\n\n');
         const maxTokens = Math.max(6000, Math.round(targetTok * 2.5) + 3000);
         const raw = await requestTagged({ system, prompt, maxTokens, lastTag: 'description', label: '✍️ 봇 만들기 · Description 쓰는 중…' });
-        const text = pickTag(raw, 'description');
+        const text = await toEnglishText(pickTag(raw, 'description'), cd);
         if (!text) throw new Error('Description 결과가 비어 있어요');
         if (getCurrentCharacter()?.avatar !== char.avatar) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
         const after = await countTokens(text).catch(() => 0);
-        const checkOpts = { must, nsfw, targetTok, lostNsfw };
+        const checkOpts = { must, nsfw, targetTok, lostNsfw, english: true };
         const grounds = [
             m.caeh, chosenDirectionBlock(cd), pickedRepliesBlock(cd), botTypeGuide(cd), timePointBlock(cd),
             req ? `[Creator's extra request]\n${req}` : '',
@@ -810,7 +796,7 @@ function renderBuildResult() {
           <button type="button" class="bt-btn bt-btn-sm bt-btn-primary" id="bt_build_apply">${ico('file-import')}<span>${rv?.fixed ? (useFixed ? '고친 판 넣기' : '처음 판 넣기') : 'Description에 넣기'}</span></button>
         </div>
         ${trialIntroHtml('build', !!r.trial)}
-        <p class="bt-note">${rv ? '' : '<b>검수하기</b>는 사실표와 한 줄씩 대조해서 근거 없는 말·팬덤 밈·과장·한 면으로 몰기를 찾아 고친 판을 만들어요(AI 1번). 누구에게나 맞는 밋밋한 말, 서로 부딪히거나 겹치는 규칙도 찾아요. '}${r.splitLore ? '조연·장소·용어는 빼 두었으니 아래 <b>로어북 만들기</b>로 이어서 만들어 주세요. ' : ''}넣은 뒤 <b>테스트</b>를 한 번 돌려서 말투·성격이 원하는 대로 나오는지 확인해 보세요.</p>
+        <p class="bt-note">${rv ? '' : '<b>검수하기</b>는 사실표와 한 줄씩 대조해서 근거 없는 말·팬덤 밈·과장·한 면으로 몰기를 찾아 고친 판을 만들어요(AI 1번). 누구에게나 맞는 밋밋한 말, 서로 부딪히거나 겹치는 규칙도 찾아요. '}${r.splitLore ? '조연·장소·용어는 빼 두었으니 아래 <b>로어북 만들기</b>로 이어서 만들어 주세요. ' : ''}원래 쓰던 로어북이 있으면 아래 <b>기존 로어북 맞추기</b>로 이 Description에 맞춰 주세요. 넣은 뒤 <b>테스트</b>를 한 번 돌려서 말투·성격이 원하는 대로 나오는지 확인해 보세요.</p>
       </section>`;
     $id('build_copy').addEventListener('click', () => copyText(text));
     $id('build_review').addEventListener('click', runReview);
@@ -842,7 +828,7 @@ function bindBuildUI() {
     $id('build_run')?.addEventListener('click', () => runFacts());
     $id('build_ref')?.addEventListener('change', () => { getSettings().buildRef = $id('build_ref').value; saveSettings(); renderBuildRef(); });
     $id('build_filter')?.addEventListener('input', () => { const before = $id('build_ref').value; fillBuildRefOptions(); if ($id('build_ref').value !== before) renderBuildRef(); });
-    for (const id of ['build_lang', 'build_len']) $id(id)?.addEventListener('change', () => { const s = getSettings(); s.buildLang = $id('build_lang').value; s.buildLen = $id('build_len').value; saveSettings(); });
+    $id('build_len')?.addEventListener('change', () => { const s = getSettings(); s.buildLen = $id('build_len').value; saveSettings(); });
     $id('build_mysave')?.addEventListener('click', saveMyTemplate);
     // material typed on the same page: refresh the ticks once the creator leaves the box (it is saved then)
     for (const id of ['reftext', 'authornote', 'caehbase', 'caehcaution', 'anchor']) $id(id)?.addEventListener('change', () => setTimeout(() => refreshBuildSources(), 300));

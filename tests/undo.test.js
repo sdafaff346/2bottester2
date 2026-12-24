@@ -114,3 +114,11 @@ test('v4.22.0: 저장을 기다리는 동안 또 눌러도 겹치지 않음', as
     assert.strictEqual(await f.undoApply(2), true);
     assert.strictEqual(T.field().trim(), T0);
 });
+
+test('v4.26.0: 로어북 항목 끄기도 되돌리고 다시 적용', async () => {
+    const [f, T] = await get('', [{ id: 1, kind: 'lore-off', world: 'w', uid: 3 }], { worlds: { entries: { 3: { uid: 3, key: ['온실'], content: 'a', disable: true } } } });
+    assert.strictEqual(await f.undoApply(1), true);
+    assert.strictEqual(T.worlds().entries[3].disable, false);
+    assert.strictEqual(await f.flipApply(1, { redo: true }), true);
+    assert.deepStrictEqual([T.worlds().entries[3].disable, T.worlds().entries[3].content], [true, 'a']);
+});

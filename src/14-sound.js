@@ -96,12 +96,13 @@ function afterRunEnded() {
 }
 
 function trackRunForSound() {
-    if (running && !wasRunning) { runStartedAt = Date.now(); lastStatus = { kind: '', text: '' }; stopRequested = false; getAudio(); }
-    if (!running && wasRunning && !verifying) { try { afterRunEnded(); } catch (e) { console.warn(LOG, e); } }
-    if (!running && wasRunning && !verifying && Date.now() - runStartedAt > 1500 && lastStatus.kind !== 'stop') {
+    const was = wasRunning;
+    wasRunning = running; // first, so an error below can never make the next job look like the same one
+    if (running && !was) { runStartedAt = Date.now(); lastStatus = { kind: '', text: '' }; stopRequested = false; getAudio(); }
+    if (!running && was && !verifying) { try { afterRunEnded(); } catch (e) { console.warn(LOG, e); } }
+    if (!running && was && !verifying && Date.now() - runStartedAt > 1500 && lastStatus.kind !== 'stop') {
         notifyFinish(lastStatus.kind === 'error' || lastStatus.kind === 'warn' ? 'error' : 'ok', lastStatus.text);
     }
-    wasRunning = running;
 }
 
 const STATUS_ICONS = [
