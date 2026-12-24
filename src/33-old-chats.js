@@ -76,7 +76,7 @@ function looksLikeOtherCharacter(fields, char) {
 
 function hashText(t) {
     let h = 2166136261;
-    const s = String(t);
+    const s = String(t).replace(/[\x02\x03]/g, ''); // the marks of toInput are not content
     for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
     return (h >>> 0).toString(36);
 }

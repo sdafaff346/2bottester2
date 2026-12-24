@@ -428,7 +428,7 @@ function renderBuildFacts() {
       <section class="bt-card bt-build-facts">
         <div class="bt-diet-head"><h4>${ico('list-check')} 사실표</h4><span class="bt-diet-tok">넣을 줄 <b>${st.on}</b> / ${st.all}</span></div>
         ${v.stale ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} 자료가 바뀌었어요. 이 사실표로 써도 되고, <b>다시 정리하기</b>를 누르면 새 자료로 만들어요.</p>` : ''}
-        <p class="bt-note">틀린 줄은 고치거나 지우고, 넣을 줄만 체크해요. 고친 내용은 바로 저장돼요.${st.fan ? ` <b>팬덤 해석 ${st.fan}줄</b>은 기본으로 빠져 있어요(지금 ${st.fanOn}줄 넣음). 넣으면 Description에도 팬덤 해석이라고 밝혀요.` : ''}${st.known ? ` <b>AI가 앎</b> ${st.known}줄은 Description에서 한 줄로 줄여요.` : ''}${rows.some(r => r.scene) ? ` <b>${SCENE_SEC}</b>은 상황 → 반응 → 실제 대사예요. 이 캐릭터를 잘 보여 주는 것만 남겨 주세요. 말투와 행동을 여기서 배워요.` : ''}</p>
+        <p class="bt-note">틀린 줄은 고치거나 지우고, 넣을 줄만 체크해요. 고친 내용은 바로 저장돼요. AI에는 <b>영어</b>로 바꿔서 보내요(처음과 고쳤을 때만 AI 1번 더).${st.fan ? ` <b>팬덤 해석 ${st.fan}줄</b>은 기본으로 빠져 있어요(지금 ${st.fanOn}줄 넣음). 넣으면 Description에도 팬덤 해석이라고 밝혀요.` : ''}${st.known ? ` <b>AI가 앎</b> ${st.known}줄은 Description에서 한 줄로 줄여요.` : ''}${rows.some(r => r.scene) ? ` <b>${SCENE_SEC}</b>은 상황 → 반응 → 실제 대사예요. 이 캐릭터를 잘 보여 주는 것만 남겨 주세요. 말투와 행동을 여기서 배워요.` : ''}</p>
         ${familiarNote(v.facts)}
         <div class="bt-fact-legend">${Object.values(FACT_SRC).map(x => `<span class="bt-fact-src">${x.label}</span>`).join('')}<span class="bt-fact-known">AI가 앎</span></div>
         <div class="bt-fact-list">${body || emptyState('list-check', '사실이 하나도 없어요. 줄을 추가하거나 다시 정리해 주세요.')}${spareHtml}</div>
@@ -606,6 +606,7 @@ async function runWrite() {
     startBuildProgress('Description 쓰는 중', ['Description 쓰기'], 'build_write');
     setBuildStep(0);
     try {
+        await englishDirection(char, cd);
         let fmtText = ''; let refName = ''; let refTok = 0; let skeleton = []; let tplTok = 1400;
         if (kind.kind === 'tpl') {
             const t = BUILD_TEMPLATES[kind.id];

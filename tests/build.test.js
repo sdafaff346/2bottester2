@@ -9,7 +9,7 @@ const NAMES = ['stripReasoning', 'parseJsonLoose', 'parseJsonArrayLoose', 'trunc
 const STUBS = `const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);
 const getSettings = () => globalThis.__btBuild.settings;
 const NSFW_LEVELS = { soft: { rule: 'SOFT-RULE' }, medium: { rule: 'MEDIUM-RULE' }, explicit: { rule: 'EXPLICIT-RULE' } };
-const withCustom = (t) => t; const NO_SHIP_RULE = '';
+const withCustom = (t) => t; const toInput = (t) => t; const NO_SHIP_RULE = '';
 const pickTag = (t, tag) => { const m = String(t).match(new RegExp('<' + tag + '>([\\\\s\\\\S]*?)(?:</' + tag + '>|$)')); return m ? m[1].trim() : ''; };
 const tagLines = (t, tag) => pickTag(t, tag).split('\\n').map(x => x.replace(/^[\\s\\-]+/, '').trim()).filter(Boolean);
 const loadCharData = async () => JSON.parse(JSON.stringify(globalThis.__btBuild.cd));

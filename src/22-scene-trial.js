@@ -166,6 +166,7 @@ async function runTrial(where, { replay = false } = {}) {
     startBuildProgress('장면 시험하는 중', replay ? ['고친 글로 답장 받기'] : canon ? ['원작 자료에서 실제 대사 찾기', '대사를 가리고 연기시키기', '진짜 대사와 비교하고 고치기'] : ['봇에게 말을 걸고 답장 받기', '답장을 읽고 Description 고치기'], build ? 'build_trial' : 'restyle_trial', box);
     try {
         const cd = await loadCharData(char);
+        await englishDirection(char, cd);
         if (canon && !replay) {
             if (!String(cd.refText || '').trim()) throw new Error('원작 자료가 비어 있어요. 준비 탭의 원작 자료에 대사가 있는 글을 넣어 주세요');
             scenes = await findCanonScenes(char, cd, text);

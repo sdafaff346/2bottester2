@@ -94,6 +94,7 @@ async function runReplyPicks() {
     setBuildStep(0);
     try {
         const cd = await loadCharData(char);
+        await englishDirection(char, cd);
         const lines = trialLines();
         const system = withCustom([
             `You play ${char.name} so that the creator of a roleplay bot can show you which version of ${char.name} is right.`,

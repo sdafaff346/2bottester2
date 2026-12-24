@@ -218,9 +218,9 @@ function factsForWriter(rows) {
     let sec = '';
     for (const r of arr(rows)) {
         if (!r.on || !String(r.text || '').trim()) continue;
-        if (r.sec !== sec) { sec = r.sec; out.push(`## ${sec}`); }
+        if (r.sec !== sec) { sec = r.sec; out.push(`## ${toInput(sec)}`); }
         const pre = { canon: '', official: '(official) ', fan: '(FAN INTERPRETATION — the creator chose to include it; present it as fan interpretation, not canon) ', guess: '(inferred) ', ai: '(recalled by the AI, not in the material) ', mine: '(creator\'s own setting — follow it, it overrides canon) ' }[r.src] || '';
-        out.push(`- ${pre}${r.text}${r.known ? ' [KNOWN]' : ''}`);
+        out.push(`- ${pre}${toInput(r.text)}${r.known ? ' [KNOWN]' : ''}`);
     }
     return out.join('\n');
 }

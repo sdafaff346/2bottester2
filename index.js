@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.26.0';
+const BT_VERSION = '4.27.0';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -188,7 +188,7 @@ async function loadCharData(char) {
  * v4.11.1: fields the creator edits by hand while a long job runs (source tab, reply marks). A job saves the
  * copy it loaded minutes earlier, so for these fields the stored value wins when it was saved after that load.
  */
-const HAND_KEYS = ['urls', 'refText', 'refBackup', 'authorNote', 'timePoint', 'timePast', 'workTitle', 'buildFacts', 'buildDraft', 'caehDir', 'sourceRead', 'buildPicks', 'buildLoreSet', 'buildLoreFit', 'caehBase', 'caehCaution', 'anchorBind', 'anchorText', 'anchorTime', 'sourceLang', 'botKind', 'rosterText', 'marks', 'applyLog', 'cardEpoch'];
+const HAND_KEYS = ['urls', 'refText', 'refBackup', 'authorNote', 'timePoint', 'timePast', 'workTitle', 'buildFacts', 'buildDraft', 'caehDir', 'sourceRead', 'buildPicks', 'buildLoreSet', 'buildLoreFit', 'inputEn', 'caehBase', 'caehCaution', 'anchorBind', 'anchorText', 'anchorTime', 'sourceLang', 'botKind', 'rosterText', 'marks', 'applyLog', 'cardEpoch'];
 const handSaved = new Map(); // charKey → { field: time of the last save that changed it on purpose }
 
 /** hand = the HAND_KEYS this save changes on purpose (they are written as given). */
@@ -1103,6 +1103,72 @@ function clickStop() {
 }
 
 // ---------------------------------------------------------------------------
+// 화면은 한국어, AI에는 영어 (v4.27.0): the fact sheet is read and edited in Korean but sent in English.
+// toInput() marks the Korean lines; callLLM, which every request passes, swaps them for English just before sending.
+// Each line is translated once and kept with the character, so later jobs cost no extra call and an edit costs one line.
+// What the creator types as a memo, direction or caution is sent as written.
+// ---------------------------------------------------------------------------
+
+// lines per translation call, and translated lines kept per character
+const INPUT_LINES = 90;
+const INPUT_KEEP = 500;
+const INPUT_HEADS = { 정체: 'Identity', 외모: 'Looks', 시점: 'Timepoint', 성격: 'Personality', 말투: 'Speech', 호칭: 'Forms of address', 관계: 'Relationships', 트리거: 'Triggers', '좋아함·싫어함': 'Likes and dislikes', '능력·약점': 'Abilities and weaknesses', '장소·용어': 'Places and terms', '흔한 오해': 'Common misreadings', '원작 장면': 'Scenes from the work', '내 설정': 'Creator\'s own settings', 기타: 'Other' };
+const INPUT_MARK = /\x02([^\x02\x03\n]*)\x03?/g;
+
+/** Marks every line that has Korean in it. The marks never leave callLLM and hashText ignores them. */
+function toInput(text) {
+    return String(text ?? '').split('\n').map(l => (/[가-힣]/.test(l) ? `\x02${l}\x03` : l)).join('\n');
+}
+
+/** Headings keep the Korean word: the writing rules point to it. */
+const inputHead = (l) => (INPUT_HEADS[l] ? `${INPUT_HEADS[l]} (${l})` : '');
+
+const inputKey = (l) => `${hashText(l)}${l.length}`;
+
+/** "3| text" lines → { 3: text }. */
+function parseInputLines(raw) {
+    return Object.fromEntries([...pickTag(raw, 'lines').matchAll(/^\s*(\d+)\s*\|[ \t]*(.+)$/gm)].map(m => [Number(m[1]), m[2].trim()]));
+}
+
+// two requests at once must not translate the same lines twice
+let inputQueue = Promise.resolve();
+
+/** The texts with every marked line in English. A line the AI left out goes as it is. */
+function englishInput(texts) {
+    const job = inputQueue.then(() => englishInputNow(texts));
+    inputQueue = job.catch(() => {});
+    return job;
+}
+
+async function englishInputNow(texts) {
+    const lines = [...new Set(texts.flatMap(t => [...t.matchAll(INPUT_MARK)].map(m => m[1])))].filter(l => l && !inputHead(l));
+    const char = getCurrentCharacter();
+    const cd = char ? await loadCharData(char) : {};
+    const have = { ...(cd.inputEn || {}) };
+    const need = lines.filter(l => !have[inputKey(l)]);
+    for (let at = 0; at < need.length; at += INPUT_LINES) {
+        const part = need.slice(at, at + INPUT_LINES);
+        const raw = stripReasoning(await withTimer('🌐 사실표를 AI에 넣을 영어로 바꾸는 중…', callLLM({
+            system: ['Translate these notes about a fictional character into English for another AI. One output line per input line, same number. Keep every detail, strength and hedge; add nothing, merge nothing, explain nothing.',
+                englishTextRule(cd, 'every line'),
+                'A Korean speech term keeps the Korean word in parentheses: informal speech (반말). A line that is only names or a quote is copied as it is.',
+                'Output: <lines>, then "number| text" lines, then </lines>'].join('\n'),
+            prompt: part.map((l, i) => `${i + 1}| ${l}`).join('\n'), profileId: getSettings().evalProfile, maxTokens: 9000,
+        })));
+        if (stopRequested) throw new Error('중단됨');
+        const got = parseInputLines(raw);
+        const fresh = {};
+        part.forEach((l, i) => { if (got[i + 1] && !koreanLines(got[i + 1]).length) fresh[inputKey(l)] = got[i + 1]; });
+        Object.assign(have, fresh);
+        if (char && Object.keys(fresh).length) {
+            const saved = await loadCharData(char);
+            saved.inputEn = Object.fromEntries(Object.entries({ ...(saved.inputEn || {}), ...fresh }).slice(-INPUT_KEEP));
+            await saveCharData(char, saved, { hand: ['inputEn'] });
+        }
+    }
+    return texts.map(t => t.replace(INPUT_MARK, (_, l) => inputHead(l) || have[inputKey(l)] || l));
+}
+// ---------------------------------------------------------------------------
 // Test prompt (테스트 전용 프롬): switch preset / connection profile while the bot answers tests
 // ---------------------------------------------------------------------------
 
@@ -1232,6 +1298,7 @@ async function fillPresetSelect(sel, value) {
 const EMPTY_ANSWER_MSG = 'AI가 빈 답을 보냈어요. 안전 필터에 걸렸거나 생각(Reasoning)에 토큰을 다 썼을 수 있어요. 설정(톱니 버튼)에서 평가용 연결을 다른 모델로 바꾸거나 최대 토큰을 늘린 뒤 다시 해 주세요.';
 
 async function callLLM({ system, prompt, profileId = '', maxTokens = 600 }) {
+    if (/\x02/.test(`${system}${prompt}`)) [system, prompt] = await englishInput([String(system ?? ''), String(prompt ?? '')]); // v4.27.0
     let budget = Math.min(maxTokens, tokenCeilings.get(profileId) ?? Infinity);
     let lastErr = null;
     let emptyRetried = false;
@@ -8954,7 +9021,7 @@ function renderBuildFacts() {
       <section class="bt-card bt-build-facts">
         <div class="bt-diet-head"><h4>${ico('list-check')} 사실표</h4><span class="bt-diet-tok">넣을 줄 <b>${st.on}</b> / ${st.all}</span></div>
         ${v.stale ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} 자료가 바뀌었어요. 이 사실표로 써도 되고, <b>다시 정리하기</b>를 누르면 새 자료로 만들어요.</p>` : ''}
-        <p class="bt-note">틀린 줄은 고치거나 지우고, 넣을 줄만 체크해요. 고친 내용은 바로 저장돼요.${st.fan ? ` <b>팬덤 해석 ${st.fan}줄</b>은 기본으로 빠져 있어요(지금 ${st.fanOn}줄 넣음). 넣으면 Description에도 팬덤 해석이라고 밝혀요.` : ''}${st.known ? ` <b>AI가 앎</b> ${st.known}줄은 Description에서 한 줄로 줄여요.` : ''}${rows.some(r => r.scene) ? ` <b>${SCENE_SEC}</b>은 상황 → 반응 → 실제 대사예요. 이 캐릭터를 잘 보여 주는 것만 남겨 주세요. 말투와 행동을 여기서 배워요.` : ''}</p>
+        <p class="bt-note">틀린 줄은 고치거나 지우고, 넣을 줄만 체크해요. 고친 내용은 바로 저장돼요. AI에는 <b>영어</b>로 바꿔서 보내요(처음과 고쳤을 때만 AI 1번 더).${st.fan ? ` <b>팬덤 해석 ${st.fan}줄</b>은 기본으로 빠져 있어요(지금 ${st.fanOn}줄 넣음). 넣으면 Description에도 팬덤 해석이라고 밝혀요.` : ''}${st.known ? ` <b>AI가 앎</b> ${st.known}줄은 Description에서 한 줄로 줄여요.` : ''}${rows.some(r => r.scene) ? ` <b>${SCENE_SEC}</b>은 상황 → 반응 → 실제 대사예요. 이 캐릭터를 잘 보여 주는 것만 남겨 주세요. 말투와 행동을 여기서 배워요.` : ''}</p>
         ${familiarNote(v.facts)}
         <div class="bt-fact-legend">${Object.values(FACT_SRC).map(x => `<span class="bt-fact-src">${x.label}</span>`).join('')}<span class="bt-fact-known">AI가 앎</span></div>
         <div class="bt-fact-list">${body || emptyState('list-check', '사실이 하나도 없어요. 줄을 추가하거나 다시 정리해 주세요.')}${spareHtml}</div>
@@ -9132,6 +9199,7 @@ async function runWrite() {
     startBuildProgress('Description 쓰는 중', ['Description 쓰기'], 'build_write');
     setBuildStep(0);
     try {
+        await englishDirection(char, cd);
         let fmtText = ''; let refName = ''; let refTok = 0; let skeleton = []; let tplTok = 1400;
         if (kind.kind === 'tpl') {
             const t = BUILD_TEMPLATES[kind.id];
@@ -9598,9 +9666,9 @@ function factsForWriter(rows) {
     let sec = '';
     for (const r of arr(rows)) {
         if (!r.on || !String(r.text || '').trim()) continue;
-        if (r.sec !== sec) { sec = r.sec; out.push(`## ${sec}`); }
+        if (r.sec !== sec) { sec = r.sec; out.push(`## ${toInput(sec)}`); }
         const pre = { canon: '', official: '(official) ', fan: '(FAN INTERPRETATION — the creator chose to include it; present it as fan interpretation, not canon) ', guess: '(inferred) ', ai: '(recalled by the AI, not in the material) ', mine: '(creator\'s own setting — follow it, it overrides canon) ' }[r.src] || '';
-        out.push(`- ${pre}${r.text}${r.known ? ' [KNOWN]' : ''}`);
+        out.push(`- ${pre}${toInput(r.text)}${r.known ? ' [KNOWN]' : ''}`);
     }
     return out.join('\n');
 }
@@ -9763,19 +9831,61 @@ function familiarNote(x) {
 
 const DIR_FIELDS = [['core', '핵심', 'what drives them'], ['tension', '긴장', 'tension with {{user}}'], ['scenes', '이런 장면', 'ordinary scenes'], ['balance', '반대쪽 면', 'the side that keeps it human']];
 
+// v4.27.0: the creator reads and edits Korean; prompts get English. en holds the English, enFrom the Korean it was made from
+const DIR_KEYS = ['title', ...DIR_FIELDS.map(([k]) => k)];
+
+/** Adds the English of the <en_xx> blocks. Text that is still Korean does not count. */
+function takeDirEnglish(d, raw) {
+    for (const k of DIR_KEYS) {
+        const t = k === 'scenes' ? tagLines(raw, `en_${k}`).join('\n') : pickTag(raw, `en_${k}`).replace(/\s+/g, ' ');
+        if (!d[k] || !t || koreanLines(t).length) continue;
+        d.en = { ...d.en, [k]: t };
+        d.enFrom = { ...d.enFrom, [k]: d[k] };
+    }
+    return d;
+}
+
+const dirIsEnglish = (d, k) => !!d.en?.[k] && d.enFrom?.[k] === d[k];
+const dirText = (d, k) => (dirIsEnglish(d, k) ? d.en[k] : d[k]);
+
 function parseDirections(raw) {
-    return [...String(raw || '').matchAll(/<dir>([\s\S]*?)<\/dir>/gi)].map(m => ({
+    return [...String(raw || '').matchAll(/<dir>([\s\S]*?)<\/dir>/gi)].map(m => takeDirEnglish({
         title: truncate(pickTag(m[1], 'title').replace(/\s+/g, ' '), 60),
         ...Object.fromEntries(DIR_FIELDS.map(([k]) => [k, k === 'scenes' ? tagLines(m[1], k).join('\n') : pickTag(m[1], k)])),
         basis: tagLines(m[1], 'basis').join('\n'),
-    })).filter(d => d.title && d.core).slice(0, 3);
+    }, m[1])).filter(d => d.title && d.core).slice(0, 3);
 }
 
 /** The direction the creator picked, as a prompt block ('' when none is picked). */
 function chosenDirectionBlock(cd) {
     const d = arr(cd?.caehDir?.list)[cd?.caehDir?.pick ?? -1];
     if (!d) return '';
-    return `CHOSEN CHARACTER READING (the creator picked it — let it decide what to emphasize, which scenes to show and where the friction is). It is an angle, not a new fact and not the only side: the balance line must stay visible too.\n- ${d.title}\n${DIR_FIELDS.filter(([k]) => d[k]).map(([k, , en]) => `- ${en}: ${truncate(d[k], 900).replace(/\n/g, ' / ')}`).join('\n')}`;
+    return `CHOSEN CHARACTER READING (the creator picked it — let it decide what to emphasize, which scenes to show and where the friction is). It is an angle, not a new fact and not the only side: the balance line must stay visible too.\n- ${toInput(dirText(d, 'title'))}\n${DIR_FIELDS.filter(([k]) => d[k]).map(([k, , en]) => `- ${en}: ${toInput(truncate(dirText(d, k), 1200).replace(/\n/g, ' / '))}`).join('\n')}`;
+}
+
+/** Before a job uses the picked direction: one call puts what was edited (or made before v4.27.0) into English. Changes cd too. */
+async function englishDirection(char, cd) {
+    const d = arr(cd?.caehDir?.list)[cd?.caehDir?.pick ?? -1];
+    const need = d ? DIR_KEYS.filter(k => d[k] && !dirIsEnglish(d, k)) : [];
+    if (!need.length) return;
+    const plain = need.filter(k => !/[가-힣]/.test(d[k])); // already typed in English
+    for (const k of plain) { d.en = { ...d.en, [k]: d[k] }; d.enFrom = { ...d.enFrom, [k]: d[k] }; }
+    const ask = need.filter(k => !plain.includes(k));
+    if (ask.length) {
+        const raw = await requestTagged({
+            system: ['Translate these notes about a roleplay character into English. Keep the meaning, strength and every detail; add nothing.', englishTextRule(cd, 'every block'),
+                `Output only these blocks, "- " lines stay lines: ${ask.map(k => `<en_${k}></en_${k}>`).join(' ')}`].join('\n'),
+            prompt: ask.map(k => `<${k}>\n${k === 'scenes' ? d[k].split('\n').map(x => `- ${x}`).join('\n') : d[k]}\n</${k}>`).join('\n'),
+            maxTokens: 4000, lastTag: `en_${ask.at(-1)}`, label: '🎭 봇 만들기 · 고른 캐해 방향을 영어로 바꾸는 중…',
+        });
+        if (stopRequested) throw new Error('중단됨');
+        takeDirEnglish(d, raw);
+    }
+    const saved = await loadCharData(char); // only the English is added: the creator may have edited something meanwhile
+    const same = arr(saved.caehDir?.list)[saved.caehDir?.pick ?? -1];
+    for (const x of [same, dirView?.avatar === char.avatar ? arr(dirView.dir.list)[cd.caehDir.pick] : null]) if (x && x.title === d.title) { x.en = d.en; x.enFrom = d.enFrom; }
+    if (same) await saveCharData(char, saved, { hand: ['caehDir'] });
+    renderDirection();
 }
 
 let dirView = null; // { avatar, dir: { list, pick, time } }
@@ -9798,6 +9908,13 @@ async function saveDirection() {
     await saveCharData(char, cd, { hand: ['caehDir'] });
 }
 
+/** What really goes into the prompt, for a look. */
+function dirEnglishHtml(d) {
+    const old = DIR_KEYS.filter(k => d[k] && !dirIsEnglish(d, k));
+    const rows = DIR_KEYS.filter(k => dirIsEnglish(d, k)).map(k => (k === 'scenes' ? d.en[k].split('\n').map(x => `- ${x}`).join('\n') : d.en[k]));
+    return `<details class="bt-disclosure bt-disclosure-sm"><summary><span>AI에 들어가는 영어</span>${ico('chevron-down')}</summary>${rows.length ? `<pre class="bt-paste">${escapeHtml(rows.join('\n'))}</pre>` : ''}${old.length ? '<p class="bt-note">고쳤거나 전에 만든 부분은 다음에 쓸 때 영어로 바꿔요(AI 1번).</p>' : ''}</details>`;
+}
+
 function renderDirection() {
     const el = $id('build_dir');
     if (!el || buildProgress?.where === 'build_dir') return;
@@ -9809,12 +9926,13 @@ function renderDirection() {
     el.innerHTML = `
       <section class="bt-card bt-dirs">
         <div class="bt-diet-head"><h4>${ico('masks-theater')} 캐해 방향</h4><span class="bt-diet-tok">${none ? '안 고름' : '<b>고름</b>'}</span></div>
-        <p class="bt-note">같은 사실을 세 가지로 읽은 거예요. 마음에 드는 걸 고르면 Description 쓰기·고치기가 그 방향으로 가요. 글은 직접 고쳐도 되고, 안 골라도 돼요.</p>
+        <p class="bt-note">같은 사실을 세 가지로 읽은 거예요. 마음에 드는 걸 고르면 Description 쓰기·고치기가 그 방향으로 가요. 글은 직접 고쳐도 되고, 안 골라도 돼요. AI에는 <b>영어</b>로 바꾼 글이 들어가요(이름·고유명사 제외).</p>
         ${stale ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} 이 방향을 만든 뒤 사실표가 바뀌었어요. 어긋난 내용이 없는지 보고, 있으면 고치거나 <b>다른 방향 3개</b>를 눌러 주세요.</p>` : ''}
         <div class="bt-stack" role="radiogroup" aria-label="캐해 방향">
           ${d.list.map((x, i) => `<article class="bt-dir${d.pick === i ? ' on' : ''}">
             <label class="bt-dir-pick"><input type="radio" name="bt_dir" value="${i}"${d.pick === i ? ' checked' : ''}><b>${escapeHtml(x.title)}</b></label>
             ${DIR_FIELDS.map(([k, label]) => `<label class="bt-dir-f"><span>${label}</span><textarea class="bt-input" rows="${k === 'scenes' ? 4 : 2}" data-i="${i}" data-k="${k}">${escapeHtml(x[k])}</textarea></label>`).join('')}
+            <div class="bt-dir-en">${dirEnglishHtml(x)}</div>
             ${x.basis ? `<details class="bt-disclosure bt-disclosure-sm"><summary><span>근거로 쓴 사실</span>${ico('chevron-down')}</summary>${renderList(x.basis.split('\n'))}</details>` : ''}
           </article>`).join('')}
           <label class="bt-dir-pick"><input type="radio" name="bt_dir" value="-1"${none ? ' checked' : ''}><span>방향 없이 쓰기</span></label>
@@ -9822,7 +9940,13 @@ function renderDirection() {
         <div class="bt-actions bt-actions-end"><button type="button" class="bt-btn bt-btn-sm" id="bt_dir_again">${ico('rotate-right')}<span>다른 방향 3개</span></button></div>
       </section>`;
     el.querySelectorAll('input[name="bt_dir"]').forEach(r => r.addEventListener('change', () => { d.pick = Number(r.value); renderDirection(); saveDirection(); }));
-    el.querySelectorAll('textarea[data-k]').forEach(t => t.addEventListener('change', () => { d.list[Number(t.dataset.i)][t.dataset.k] = t.value.trim(); saveDirection(); }));
+    el.querySelectorAll('textarea[data-k]').forEach(t => t.addEventListener('change', () => {
+        const x = d.list[Number(t.dataset.i)];
+        x[t.dataset.k] = t.value.trim();
+        const box = t.closest('.bt-dir').querySelector('.bt-dir-en');
+        if (box) box.innerHTML = dirEnglishHtml(x);
+        saveDirection();
+    }));
     $id('dir_again').addEventListener('click', () => runDirections());
 }
 
@@ -9846,16 +9970,18 @@ async function runDirections() {
         const system = withCustom([
             'You help the creator of a fan-made roleplay bot find an interesting and TRUE reading of an existing character.',
             'Propose exactly 3 readings of the SAME facts. They must disagree about what matters most in this person: different want, different friction with {{user}}, different everyday scenes. Three wordings of one idea is a failure, and so is the first reading everybody would write.',
-            'Every reading must rest on lines of the fact sheet: name them in <basis>. Do not add events, relationships, trauma or habits the sheet lacks. No fan memes unless the sheet has them.',
+            'Every reading must rest on lines of the fact sheet: name them in <basis>, in Korean. Do not add events, relationships, trauma or habits the sheet lacks. No fan memes unless the sheet has them.',
             'core: what the character wants, and what they do instead of admitting it. tension: what about {{user}} gets under their skin, what {{user}} has to earn, what stays unresolved. scenes: 3 ORDINARY moments (a meal, a late reply, a small favor), each "when X → does Y, not the expected Z". balance: the side that contradicts this reading and keeps the person whole: what brings it out and how it looks when it does.',
             'Specific and playable, no adjective lists, no summary of growth. Never decide {{user}}\'s feelings, words or actions. Keep faults at canon strength: do not make the character nicer. When a fault is scheming, selfish or evasive, show the method, not just anger.',
-            BUILD_DEPTH_RULE, funStyleBlock(), caehGuide(cd), botTypeGuide(cd), macroNameRule(),
-            'Write in natural, plain Korean. Output format (no markdown fences), three times:',
-            '<dir>', '<title>short name of the reading</title>', '<core>1-2 sentences</core>', '<tension>1-2 sentences</tension>', '<scenes>', '- one line each', '</scenes>', '<balance>1 sentence</balance>', '<basis>', '- the fact lines it rests on', '</basis>', '</dir>',
+            BUILD_DEPTH_RULE, funStyleBlock(), caehGuide(cd), botTypeGuide(cd),
+            'Write each reading in natural, plain Korean for the creator, then the same reading in English in the <en_...> blocks: same meaning, same details, same number of scenes.',
+            englishTextRule(cd, 'every <en_...> block'),
+            'Output format (no markdown fences), three times:',
+            '<dir>', '<title>short name of the reading</title>', '<core>1-2 sentences</core>', '<tension>1-2 sentences</tension>', '<scenes>', '- one line each', '</scenes>', '<balance>1 sentence</balance>', '<basis>', '- the fact lines it rests on, 2-4 (in Korean)', '</basis>', ...DIR_KEYS.map(k => `<en_${k}>${k === 'scenes' ? '\n- one line each\n' : ''}</en_${k}>`), '</dir>',
         ].filter(Boolean).join('\n'), 'diet');
         const prompt = [`[Character: ${char.name}]`, timePointBlock(cd), `[Fact sheet — checked by the creator]\n${facts}`,
             old.length ? `[Readings already shown — propose different ones]\n${old.map(x => `- ${x.title}: ${x.core}`).join('\n')}` : '', 'Now write the 3 readings.'].filter(Boolean).join('\n\n');
-        const raw = await requestTagged({ system, prompt, maxTokens: 5000, isCut: (x) => parseDirections(stripReasoning(String(x || ''))).length < 3, label: '🎭 봇 만들기 · 캐해 방향 찾는 중…' });
+        const raw = await requestTagged({ system, prompt, maxTokens: 7000, isCut: (x) => parseDirections(stripReasoning(String(x || ''))).length < 3, label: '🎭 봇 만들기 · 캐해 방향 찾는 중…' });
         if (stopRequested) throw new Error('중단됨');
         const list = parseDirections(raw);
         if (!list.length) throw new Error('캐해 방향 결과가 비어 있어요');
@@ -10408,6 +10534,7 @@ async function runLoreMaker() {
     startBuildProgress('로어북 만드는 중', ['항목 쓰기', '키워드 시험하기'], 'blore_run', 'blore_prog');
     setBuildStep(0);
     try {
+        await englishDirection(char, cd);
         const world = await resolveCharWorld(char).catch(() => '');
         const have = world ? Object.values((await loadWorld(world).catch(() => null))?.entries || {}).map(e => e.comment || arr(e.key).slice(0, 3).join(', ')).filter(Boolean) : [];
         const prompt = [
@@ -10416,7 +10543,7 @@ async function runLoreMaker() {
             timePointBlock(cd),
             cd.authorNote ? `[Creator's note — overrides canon]\n${truncate(cd.authorNote, 3000)}` : '',
             sheet.trim() ? `[Fact sheet — checked by the creator]\n${sheet}` : '',
-            facts.some(r => !r.on && !r.scene) ? `[Lines the creator rejected — never use]\n${facts.filter(r => !r.on && !r.scene).map(r => `- ${r.text}`).join('\n')}` : '',
+            facts.some(r => !r.on && !r.scene) ? `[Lines the creator rejected — never use]\n${facts.filter(r => !r.on && !r.scene).map(r => `- ${toInput(r.text)}`).join('\n')}` : '',
             refText ? `${sheet.trim() ? '[Reference material — use it for the people, places, terms and events the fact sheet leaves out. The sheet wins when they differ. Wikis mix in fan jokes and memes: leave those out]' : '[Reference material]'}\n${truncate(refText, sheet.trim() ? 8000 : 15000)}` : '',
             desc ? `[Description of this bot — do not repeat what it already says in full]\n${truncate(desc, 9000)}` : '',
             have.length ? `[Topics already in the linked lorebook — skip them]\n${truncate(have.map(x => `- ${x}`).join('\n'), 3000)}` : '',
@@ -11027,6 +11154,7 @@ async function runReplyPicks() {
     setBuildStep(0);
     try {
         const cd = await loadCharData(char);
+        await englishDirection(char, cd);
         const lines = trialLines();
         const system = withCustom([
             `You play ${char.name} so that the creator of a roleplay bot can show you which version of ${char.name} is right.`,
@@ -11228,6 +11356,7 @@ async function runTrial(where, { replay = false } = {}) {
     startBuildProgress('장면 시험하는 중', replay ? ['고친 글로 답장 받기'] : canon ? ['원작 자료에서 실제 대사 찾기', '대사를 가리고 연기시키기', '진짜 대사와 비교하고 고치기'] : ['봇에게 말을 걸고 답장 받기', '답장을 읽고 Description 고치기'], build ? 'build_trial' : 'restyle_trial', box);
     try {
         const cd = await loadCharData(char);
+        await englishDirection(char, cd);
         if (canon && !replay) {
             if (!String(cd.refText || '').trim()) throw new Error('원작 자료가 비어 있어요. 준비 탭의 원작 자료에 대사가 있는 글을 넣어 주세요');
             scenes = await findCanonScenes(char, cd, text);
@@ -16789,7 +16918,7 @@ function looksLikeOtherCharacter(fields, char) {
 
 function hashText(t) {
     let h = 2166136261;
-    const s = String(t);
+    const s = String(t).replace(/[\x02\x03]/g, ''); // the marks of toInput are not content
     for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
     return (h >>> 0).toString(36);
 }

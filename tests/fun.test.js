@@ -3,9 +3,9 @@
 const assert = require('assert');
 const { load } = require('./harness');
 
-const STUBS = `const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);
+const STUBS = `const toInput = (t) => t; const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);
 const getSettings = () => globalThis.__btFun; const ctx = () => ({ chat: [] }); const CRIT_VERDICT = { pass: 1, partial: 1, fail: 1, na: 1 };`;
-const get = () => load(['truncate', 'hashText', 'pickTag', 'tagLines', 'funStyleBlock', 'MARK_KIND', 'resolveMark', 'funReplies', 'deviceLines', 'applyCreatorMarks', 'CRIT_FUN_GROUP', 'DIR_FIELDS', 'parseDirections', 'chosenDirectionBlock', 'familiarity'], STUBS);
+const get = () => load(['truncate', 'hashText', 'pickTag', 'tagLines', 'funStyleBlock', 'MARK_KIND', 'resolveMark', 'funReplies', 'deviceLines', 'applyCreatorMarks', 'CRIT_FUN_GROUP', 'DIR_FIELDS', 'koreanLines', 'DIR_KEYS', 'takeDirEnglish', 'dirIsEnglish', 'dirText', 'englishDirection', 'parseDirections', 'chosenDirectionBlock', 'familiarity'], STUBS);
 
 test('기준 스타일: 재미 장치는 늘, 실제 답장은 글 쓰는 작업에만, 예전 스타일도 그대로 동작', async () => {
     const f = await get();
@@ -56,6 +56,29 @@ test('캐해 방향: 읽기, 고른 것만 지시로, 안 고르면 없음', asy
     assert.ok(b.includes('- 나') && b.includes('밥 먹을 때 / 답장이 늦을 때') && !b.includes('- 가'));
     assert.strictEqual(f.familiarity('<familiar>Low — 잘 모름</familiar>'), 'low');
     assert.strictEqual(f.familiarity(''), '');
+});
+
+test('v4.27.0 캐해 방향: 보이는 글은 한국어, 보내는 글은 영어, 고친 부분만 쓸 때 영어로', async () => {
+    globalThis.__dirAsk = [];
+    const f = await load(['truncate', 'pickTag', 'tagLines', 'DIR_FIELDS', 'koreanLines', 'DIR_KEYS', 'takeDirEnglish', 'dirIsEnglish', 'dirText', 'englishDirection', 'parseDirections', 'chosenDirectionBlock'], `
+        const arr = (v) => (Array.isArray(v) ? v : []); let stopRequested = false; let dirView = null; const toInput = (t) => t; const renderDirection = () => {}; const englishTextRule = () => '';
+        const loadCharData = async () => structuredClone(globalThis.__dirDb); const saveCharData = async (c, d) => { globalThis.__dirDb = d; };
+        const requestTagged = async (o) => { globalThis.__dirAsk.push(o); return '<en_core>Wants to be asked twice.</en_core>'; };`);
+    const raw = '<dir><title>들키기 싫은 사람</title><core>걱정을 숨긴다</core><tension>먼저 묻는다</tension><scenes>\n- 밥 먹을 때\n</scenes><balance>웃는다</balance><basis>- 사실</basis><en_title>Hates being caught</en_title><en_core>Hides worry from 한가람.</en_core><en_tension>Asks first.</en_tension><en_scenes>\n- At dinner\n</en_scenes><en_balance>Laughs.</en_balance></dir>';
+    const list = f.parseDirections(raw);
+    assert.deepStrictEqual([list[0].core, list[0].scenes], ['걱정을 숨긴다', '밥 먹을 때']);
+    const cd = { caehDir: { list, pick: 0 } };
+    assert.ok(!/걱정|들키기|밥/.test(f.chosenDirectionBlock(cd)) && f.chosenDirectionBlock(cd).includes('Hides worry from 한가람.'));
+    globalThis.__dirDb = structuredClone(cd);
+    await f.englishDirection({ avatar: 'a' }, cd);
+    assert.strictEqual(globalThis.__dirAsk.length, 0, '영어가 있으면 안 부름');
+    list[0].core = '두 번 물어봐 주길 바란다';
+    globalThis.__dirDb = structuredClone(cd);
+    await f.englishDirection({ avatar: 'a' }, cd);
+    assert.ok(globalThis.__dirAsk.length === 1 && !globalThis.__dirAsk[0].prompt.includes('<tension>'));
+    assert.ok(f.chosenDirectionBlock(cd).includes('Wants to be asked twice.'));
+    assert.strictEqual(globalThis.__dirDb.caehDir.list[0].core, '두 번 물어봐 주길 바란다', '보이는 글은 한국어 그대로');
+    assert.ok(f.chosenDirectionBlock(globalThis.__dirDb).includes('Wants to be asked twice.'));
 });
 
 test('재미 장치 한 줄로 정리', async () => {

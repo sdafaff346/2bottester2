@@ -128,6 +128,7 @@ async function fillPresetSelect(sel, value) {
 const EMPTY_ANSWER_MSG = 'AI가 빈 답을 보냈어요. 안전 필터에 걸렸거나 생각(Reasoning)에 토큰을 다 썼을 수 있어요. 설정(톱니 버튼)에서 평가용 연결을 다른 모델로 바꾸거나 최대 토큰을 늘린 뒤 다시 해 주세요.';
 
 async function callLLM({ system, prompt, profileId = '', maxTokens = 600 }) {
+    if (/\x02/.test(`${system}${prompt}`)) [system, prompt] = await englishInput([String(system ?? ''), String(prompt ?? '')]); // v4.27.0
     let budget = Math.min(maxTokens, tokenCeilings.get(profileId) ?? Infinity);
     let lastErr = null;
     let emptyRetried = false;
