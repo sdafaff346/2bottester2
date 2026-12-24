@@ -4,7 +4,7 @@ const assert = require('assert');
 const { load } = require('./harness');
 
 const NAMES = ['truncate', 'hashText', 'CRIT_VERDICT', 'CRIT_GROUPS_CANON', 'CRIT_FUN_GROUP', 'critHash', 'critScore', 'quoteKey',
-    'applySubQuestions', 'applyCanonBasis', 'criteriaToResult', 'criteriaEvalSystem', 'mergeCritAnswers', 'critWobble',
+    'fixedBasis', 'applySubQuestions', 'applyCanonBasis', 'criteriaToResult', 'criteriaEvalSystem', 'mergeCritAnswers', 'critWobble',
     'critMethod', 'isStrictMethod', 'CRIT_VOICE_GROUP', 'FUN_LEVEL', 'FUN_FAULT_SHARE', 'FUN_DULL_DROP', 'FUN_UNSURE_CAP', 'FUN_LOW', 'FUN_LOW_TOTAL', 'FUN_GOOD', 'FUN_TOTAL_SHARE', 'FUN_WORDS', 'combineTotal', 'funScore', 'dropFunTalk', 'VOICE_CAP_ROOM', 'VOICE_GAP_MIN', 'critOverall', 'botReplyTexts',
     'quoteInReplies', 'verifyPasses', 'applyPassRulings', 'voiceGap', 'comparablePrev', 'critRunDiff'];
 const STUBS = `const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);
@@ -140,6 +140,16 @@ test('v4.16.0: 원작 근거 없는 통과도 점수에서 빠짐', async () => 
     assert.deepStrictEqual([r.verdict, r.canon_was], ['na', 'pass']);
 });
 
+test('v4.25.0: 근거가 정해진 기준은 AI가 뭐라 하든 점수에서 안 빠지고, 카드는 근거가 아님', async () => {
+    const f = await get();
+    const items = [{ ...ITEMS[0], src: 'canon', basis: 'reference', quote: '그는 자신을 “나”라고 부른다.' }, { ...ITEMS[1], src: 'custom' }];
+    const r = f.applyCanonBasis(items, { criteria: [{ id: 'c1', verdict: 'fail', canon_basis: 'none', cause: '원인' }, { id: 'c2', verdict: 'pass', canon_basis: 'none' }] }, REF).criteria;
+    assert.deepStrictEqual(r.map(c => [c.verdict, c.canon_basis]), [['fail', 'reference'], ['pass', 'creator']]);
+    assert.strictEqual(r[0].canon_quote, '그는 자신을 “나”라고 부른다.');
+    const t = f.criteriaEvalSystem({}, { useChat: true, canonRef: true });
+    assert.ok(!t.includes('or the card itself') && t.includes('never proof'));
+});
+
 test('v4.16.0: 말투 검증과 20점 이상 차이 날 때만 알림 (가장 최근 검증 기준)', async () => {
     const f = await get();
     const cd = { voiceResults: { ja_ko: [{ time: 5, result: { speech: [{ score: 50 }, { score: 60 }] } }], en: [{ time: 1, result: { speech: [{ score: 99 }] } }] } };
@@ -153,7 +163,7 @@ test('v4.16.0: 예전 방식 점수와는 비교하지 않음', async () => {
     const now = h(2, f.critMethod(true, true));
     assert.strictEqual(f.comparablePrev([now, h(1, 'subq')], now)[0], null);
     assert.match(f.comparablePrev([now, h(1, 'subq')], now)[1], /채점 방식이 달라서/);
-    assert.strictEqual(f.comparablePrev([now, h(1, 'strict2-subq-passcheck')], now)[0].time, 1);
+    assert.strictEqual(f.comparablePrev([now, h(1, 'strict2-src-subq-passcheck')], now)[0].time, 1);
     assert.strictEqual(f.comparablePrev([now, h(1, f.critMethod(true, false))], now)[0], null); // its pass re-check was off or failed
     const run = (method) => ({ crit: { c1: 'pass' }, sheet: 's', method });
     assert.strictEqual(f.critRunDiff(run('subq'), [run('strict-subq')], {}), null);

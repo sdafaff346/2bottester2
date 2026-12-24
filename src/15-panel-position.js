@@ -267,7 +267,7 @@ function updateRefCount() {
     const len = ($id('reftext')?.value || '').length;
     const max = getSettings().refMaxChars;
     const el = $id('refcount');
-    if (el) el.textContent = len ? `${len.toLocaleString()}자${len > max ? ` · 평가에는 앞 ${max.toLocaleString()}자만 사용` : ''}` : '';
+    if (el) el.textContent = len ? `${len.toLocaleString()}자${len > max ? ` · 길어서 기준표나 사실표를 만들 때 AI가 끝까지 나눠 읽어요` : ''}` : '';
     if (curPage === 'source') renderNextStep();
 }
 

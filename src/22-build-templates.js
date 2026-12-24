@@ -7,11 +7,12 @@
 const BUILD_TEMPLATES = {
     rule: {
         label: '규칙형 — 말투·규칙 중심',
+        tok: 1800,
         hint: '### 제목 구역마다 짧은 줄. 말투·호칭·모드 단계·예시 대사가 촘촘하고, 규칙은 꼭 필요한 것만 써요.',
         skeleton: [
             '### IDENTITY — name (Korean + original at the first mention), age, affiliation, role. 2-4 physical facts the narration should keep showing in scenes (size, signature look, posture). If a look appears only in one mode (hair tied back, glasses off, a weapon drawn), say it is a STATE CHANGE and when it happens.',
             '### SPEECH: REGISTER — the fixed register and with whom; the exceptions, or say there are none; what {{char}} does when a scene socially demands otherwise.',
-            '### SPEECH: KEEP THE VOICE — the 3 places where this voice slips most easily, worst first. Write each as what {{char}} says or does there, not as a ban.',
+            '### SPEECH: KEEP THE VOICE — the 3 places where this voice slips most easily, worst first. For each: what {{char}} says or does there, and what would break it if that is not obvious.',
             '### SIGNATURE LINE — the defining phrase or verb, its variants, when it appears and when it must not (only if the material has one).',
             '### RULES — 2-3 numbered play rules that no section above already covers, most important first. Drop the section if nothing is left to say.',
             'Style: "### HEADING" sections, short "- " lines of concrete behavior; orders only where a rule is really needed. Dense, no prose paragraphs.',
@@ -19,6 +20,7 @@ const BUILD_TEMPLATES = {
     },
     profile: {
         label: '프로필형 — 구역 전체',
+        tok: 2500,
         hint: '# 설정 / # 캐릭터 아래 ## 구역 (기본·외모·배경·성격·관계·말투·AI 가이드·트리비아). 빠짐없이 넓게 써요.',
         skeleton: [
             '# Setting — only what scenes need: GLOSSARY (terms of the world), BACKGROUND NOTES, PLACES, DAILY LIFE (customs and etiquette that shape behavior).',
@@ -28,6 +30,7 @@ const BUILD_TEMPLATES = {
     },
     compact: {
         label: '압축형 — 핵심만 짧게',
+        tok: 800,
         hint: '[대괄호] 구역 몇 개에 핵심만. 지금 시점의 상황, 원하는 것, 모순까지 짧게 담아요.',
         skeleton: [
             '[{{char}}: name (original), alias if any. Franchise.] then one paragraph: who they are, WHERE in the story they are now (what has already happened by the timepoint), their current situation.',
@@ -153,7 +156,7 @@ const FACT_SRC = {
 const FACT_SECTIONS = ['정체', '외모', '시점', '성격', '말투', '호칭', '관계', '트리거', '좋아함·싫어함', '능력·약점', '장소·용어', '흔한 오해'];
 const FACTS_VERSION = 2;
 
-function factSheetSystem(name, { know = true, material = true } = {}) {
+function factSheetSystem(name, { know = true, material = true, scenes = 0 } = {}) {
     return withCustom([
         `You organize research material about ${name} into a FACT SHEET that a writer will use to write a roleplay character card. You do not write the card.`,
         'Tag EVERY line with its source, first thing on the line:',
@@ -168,6 +171,7 @@ function factSheetSystem(name, { know = true, material = true } = {}) {
                 : 'There is NO reference material: write from what you know of the work, every line tagged [AI] (or [팬덤] / [추측]). Write only what you are sure of. A short true sheet is far better than a long one with invented scenes, quotes or names; list what you do not remember in <gaps>. Never write an exact quote unless you are certain of the wording.',
         know ? 'VERSION: works often have several versions (comic / film / anime / game / remake). Follow the version the creator named; otherwise pick the one the material or the name points to and never mix versions. Report it in <version>.' : '',
         'Personality lines describe behavior with a canon scene as evidence, and keep the OPPOSITE sides too (when the character is kind, cold, lazy, serious) so the sheet stays many-sided; for each side that surprises people, say what brings it out. Do not let one trait dominate the sheet.',
+        scenes ? `[Scenes found in the material] is a numbered list that goes to the writer as it is. Do not copy the scenes into the sheet; use them as evidence. In <pick> give the numbers of the ${SCENES_PICK} scenes at most that together show ${name} best: how they usually are, the side that surprises people, different people and moods, how they talk. Leave out near doubles, fan jokes and anything after the story timepoint.` : '',
         `Group lines under these headings, in this order, skipping empty ones: ${FACT_SECTIONS.map(x => `## ${x}`).join(' / ')}.`,
         '시점 = what has happened by the story timepoint if one is given (leave out everything after it). 말투 = first person, register, endings, verbal tics; exact quotes stay in the ORIGINAL language and say who they are said to and in what situation; prefer a few real lines from different moods over a list of speech features. 호칭 = who the character calls what, exact forms with the original. 흔한 오해 = traits fans or models usually exaggerate or get wrong, and what is actually true.',
         'One fact per line, "- [tag] text". Under about 1800 words. Notes in Korean.',
@@ -175,6 +179,7 @@ function factSheetSystem(name, { know = true, material = true } = {}) {
         'Output format (no markdown fences):',
         '<facts>', '## 정체', '- [원작][앎] ...', '</facts>',
         ...(know ? ['<familiar>high | medium | low — how well you really know THIS character (low = you mostly guess)</familiar>', '<version>the work and version you followed (Korean, one line)</version>'] : []),
+        ...(scenes ? ['<pick>3, 7, 12</pick>'] : []),
         '<gaps>', '- one line per important thing the material does not cover (in Korean); leave empty if none', '</gaps>',
     ].filter(Boolean).join('\n'), 'diet');
 }
@@ -229,8 +234,18 @@ const BUILD_KNOWN_RULE = 'KNOWN BASICS: lines marked [KNOWN] are basics the mode
 
 const BUILD_LORE_RULE = 'LOREBOOK: a separate keyword lorebook is written in the next step. Leave relationships with minor characters, places, organizations and terms that only matter when they come up OUT of the Description; keep the core personality, voice, address list and main relationships in it.';
 
-// v4.19.0: a card with many or clashing rules is followed less (see README)
-const BUILD_OBEY_RULE = 'EASY TO OBEY: the more separate rules a card has, the fewer of them the model keeps. A RULE is a line that orders or forbids something; trait lines, "when X → does Y" cues, address entries, triggers and sample lines are not rules, so never cut those to save rules. Keep about 8 rules in the WHOLE Description, all sections together: say each thing once, in the section where it fits best, and merge rules that overlap. No two rules may ask for opposite things in the same situation; when both are true, give each its own condition (who, when). Contradictory FEELINGS are character, not clashing rules: keep them. Within a section put the most important and most easily broken point first. Write what to do; ban something only for a real character break, with the replacement in the same line. Add a reason of a few words only where the rule would look odd without it. Plain wording: no ALL-CAPS words for emphasis (headings are fine), no "CRITICAL", no exclamation marks to stress a rule. When a reference format is given, keep its sections and style, but still merge and trim the rules inside them.';
+// v4.24.0: ONE list for the writer. Before, four blocks written at different times pulled apart ("bans with a replacement are
+// what makes it fun" next to "ban almost nothing, about 8 rules"), and the writer settled on a safe, thin card.
+const BUILD_WRITE_RULES = [
+    'HOW TO WRITE IT, most important first. When two points pull apart, the earlier one wins.',
+    '1. FROM SCENES, NOT LABELS: lines under "원작 장면" (situation → reaction → "real line") are the best evidence there is. Read them before anything else and work out what repeats: what this person notices, wants, dodges, takes, and how far they go. Write that as behavior a model can play in an ordinary moment ("when X → does Y", with a visible gesture or a short line). Do not turn a scene into an adjective or a type name, and do not retell the scene as history. No scenes in the sheet: do the same from the behavior lines.',
+    '2. VOICE THROUGH LINES: a few good sample lines teach a voice better than a list of speech features. Take endings, address, rhythm and what is left unsaid from the real lines. At most four short real lines may be used as they are (put into the chat language when needed); write the others new, in the same voice, for moments {{user}} will really bring.',
+    '3. WANT AND FRICTION: what {{char}} wants and does instead of admitting it, what in {{user}} gets under their skin, what {{user}} has to earn, what stays unresolved. Two or three things {{char}} starts without being asked.',
+    '4. FULL STRENGTH, MANY SIDES: keep pride, pettiness, cruelty, selfishness and scheming as strong as in canon and show the method, not just anger; a model playing anyone holds back, so say how far this character goes and where even they stop. For the side that surprises people: what brings it out, what it looks or sounds like, when it does NOT show. No trait covers every scene, none is blown up into a gag, and contradictions stay unsolved. Say how named people are treated differently from {{user}}.',
+    '5. ONLY THIS PERSON: a sentence that would fit ten other characters gets replaced by the specific thing or cut. Adjective lists, growth summaries and "but actually kind" are filler. Each main trait has two or three ways to show; a tic or catchphrase is occasional.',
+    '6. ORDERS: mostly say what {{char}} does. Forbid something where a wrong choice breaks the character (speech level, address, a typical drift), and say in the same line or section what happens instead. Say each thing once. Two orders for the same situation must not clash: give each its condition. Plain wording, no capitals for emphasis. Never cut a cue, a sample line or a voice detail to have fewer rules, and never add a rule nobody needs.',
+    'Never decide {{user}}\'s actions, words or feelings.',
+].join('\n');
 
 /** Keys of the new entries that the character's lorebook already uses (case-insensitive). */
 function loreKeyConflicts(newLore, entries) {
@@ -242,7 +257,7 @@ function loreKeyConflicts(newLore, entries) {
 }
 
 /** The Description was written from more than the sheet; the reviewer must see the same (v4.18.0). */
-const REVIEW_BASIS_RULE = 'BASIS: besides the fact sheet, the creator\'s characterization, cautions, chosen reading, extra request and intimacy profile (when given) are valid grounds, and they outrank the sheet. A gesture, a sample line or a "when X → does Y" cue that only SHOWS a fact from these is not [근거 없음]: keep it. [근거 없음] is for new events, relationships, history, habits or preferences.';
+const REVIEW_BASIS_RULE = 'BASIS: besides the fact sheet, the creator\'s characterization, cautions, chosen reading, picked replies, extra request and intimacy profile (when given) are valid grounds, and they outrank the sheet. A gesture, a sample line or a "when X → does Y" cue that only SHOWS a fact from these is not [근거 없음]: keep it. [근거 없음] is for new events, relationships, history, habits or preferences.';
 
 const BUILD_REVIEW_KINDS = ['근거 없음', '팬덤 밈', '과장', '한 면으로 몰기', '누구나 맞는 말', '긴장 없음', '아는 정보 장황', '{{user}} 결정', '모순', '겹침', '대안 없는 금지'];
 
@@ -250,7 +265,7 @@ function buildReviewSystem() {
     return withCustom([
         'You review a SillyTavern character Description that was written from a FACT SHEET, and fix it. You protect the data from contamination and the character from becoming bland.',
         `Find problems of these kinds (use the Korean label): ${BUILD_REVIEW_KINDS.map(x => `[${x}]`).join(' ')}.`,
-        '[근거 없음] a claim that is in no ticked fact-sheet line. [팬덤 밈] a fan meme or fanon presented as canon (fan lines the creator ticked are fine only when presented as fan interpretation). [과장] a trait pushed beyond canon proportion, caricature, running gag. [한 면으로 몰기] one trait covering every scene with no tempering or contradicting side. [누구나 맞는 말] a line that would fit ten other characters (adjective lists, "cares in their own way"): replace it with the specific reaction, habit or line the sheet gives. [긴장 없음] nothing the character wants, hides or resists toward {{user}}, or everything is already warm and settled: add the friction the sheet supports. [아는 정보 장황] [KNOWN] basics spelled out at length instead of one line. [{{user}} 결정] text that decides {{user}}\'s feelings, words or actions. [모순] two rules or facts that cannot both be followed in the same situation: give each its condition, or keep the one the fact sheet or the creator supports. Mixed feelings, a hidden side and tier changes are character, NOT [모순]: keep them. [겹침] the same rule stated in two or more places: keep the clearest one and remove the rest; also merge rules when there are clearly more than about 8 orders or bans in total. [대안 없는 금지] a ban with nothing to do instead: rewrite it as what {{char}} does, using only what the sheet supports. A line that protects {{user}}\'s own words and actions is fine as a ban.',
+        '[근거 없음] a claim that is in no ticked fact-sheet line. [팬덤 밈] a fan meme or fanon presented as canon (fan lines the creator ticked are fine only when presented as fan interpretation). [과장] a trait pushed beyond canon proportion, caricature, running gag. [한 면으로 몰기] one trait covering every scene with no tempering or contradicting side. [누구나 맞는 말] a line that would fit ten other characters (adjective lists, "cares in their own way"): replace it with the specific reaction, habit or line the sheet gives. [긴장 없음] nothing the character wants, hides or resists toward {{user}}, or everything is already warm and settled: add the friction the sheet supports. [아는 정보 장황] [KNOWN] basics spelled out at length instead of one line. [{{user}} 결정] text that decides {{user}}\'s feelings, words or actions. [모순] two rules or facts that cannot both be followed in the same situation: give each its condition, or keep the one the fact sheet or the creator supports. Mixed feelings, a hidden side and tier changes are character, NOT [모순]: keep them. [겹침] the same rule stated in two or more places: keep the clearest one and remove the rest; never drop a voice detail, a sample line or a "when X → does Y" cue as overlap. [대안 없는 금지] a ban with nothing to do instead: rewrite it as what {{char}} does, using only what the sheet supports. A line that protects {{user}}\'s own words and actions, or a fixed form (speech level, address) stated nearby, is fine as a ban.',
         REVIEW_BASIS_RULE,
         'Quote the exact problem text from the Description. Then write the corrected full Description: change only what the problems need, keep the format, length, language and everything good.',
         'If there is nothing to fix, leave <issues> and <fixed> empty.',
@@ -259,6 +274,10 @@ function buildReviewSystem() {
         '<fixed>', 'the full corrected Description, or empty', '</fixed>',
     ].join('\n'), 'diet');
 }
+
+// v4.24.0: the limits fit cards creators are happy with; a few fixed forms ("never -요") need no replacement
+const RULES_MANY = 18;
+const LONE_BANS_FINE = 4;
 
 /** Rough count of orders, bans and shouted words (v4.19.0). Quotes, headings and trait lines ("he never smiles") are not rules. */
 function countRules(text) {
@@ -274,7 +293,8 @@ function countRules(text) {
         const bans = parts.filter(p => BAN.test(p));
         const orders = parts.filter(p => !BAN.test(p) && ORDER.test(p));
         rules += bans.length + orders.length;
-        if (bans.length && !orders.length && !INSTEAD.test(line) && !USER.test(line)) lone.push(line.replace(/^[\s\-*•]+/, '').trim());
+        const rest = parts.some(p => !BAN.test(p) && p.length >= 15); // says something besides the ban
+        if (bans.length && !orders.length && !rest && !INSTEAD.test(line) && !USER.test(line)) lone.push(line.replace(/^[\s\-*•]+/, '').trim());
     }
     const caps = lines.join('\n').match(/\b(?:MUST|NEVER|ALWAYS|CRITICAL|IMPORTANT|DO NOT|DON'T|ABSOLUTELY|ONLY|EVERY)\b/g) || [];
     return { rules, lone, caps: caps.length };
@@ -299,8 +319,8 @@ function buildChecks(text, { must = [], nsfw = false, userName = '', targetTok =
     const realName = nm && nm !== '{{user}}' && nm.length >= 2 && t.includes(nm);
     out.push({ ok: !realName, label: '페르소나 이름 없음', note: realName ? `"${nm}" 대신 {{user}}를 써야 해요` : '' });
     const rc = countRules(t);
-    out.push({ ok: rc.rules <= 12, label: `규칙 약 ${rc.rules}개`, note: rc.rules <= 12 ? '시키거나 막는 문장 수' : '많으면 AI가 몇 개는 놓쳐요. 8개 안팎이 좋아요. 검수하기가 겹치는 규칙을 합쳐 줘요' });
-    out.push({ ok: !rc.lone.length, label: rc.lone.length ? `대안 없는 금지 ${rc.lone.length}개` : '대안 없는 금지 없음', note: rc.lone.length ? `대신 할 행동을 적어 주세요: ${truncate(rc.lone[0], 60)}` : '' });
+    out.push({ ok: rc.rules <= RULES_MANY, label: `규칙 약 ${rc.rules}개`, note: rc.rules <= RULES_MANY ? '시키거나 막는 문장 수' : '많으면 AI가 몇 개는 놓쳐요. 겹치는 규칙이 없는지 봐 주세요' });
+    out.push({ ok: rc.lone.length <= LONE_BANS_FINE, label: rc.lone.length ? `대안 없는 금지 ${rc.lone.length}개` : '대안 없는 금지 없음', note: rc.lone.length ? `대신 할 행동을 적어 주세요: ${truncate(rc.lone[0], 60)}` : '' });
     if (rc.caps > 1) out.push({ ok: false, label: `대문자 강조 ${rc.caps}번`, note: 'MUST·NEVER 같은 강조가 많으면 그 규칙만 지나치게 지켜요. 보통 글씨로 써도 돼요' });
     if (targetTok && tok) {
         const r = tok / targetTok;

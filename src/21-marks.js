@@ -260,7 +260,7 @@ function initMarks() {
 // --- evaluation with the sheet ---
 
 function criteriaPromptBlock(items, subq = false) {
-    return items.map(x => `- [${x.id}] (${x.group}, weight ${x.weight}) ${x.check || x.text}${x.check ? ` — 한국어: ${x.text}` : ''}${x.pass_example ? `\n    pass e.g.: ${x.pass_example}` : ''}${x.fail_example ? `\n    fail e.g.: ${x.fail_example}` : ''}${subq && arr(x.qs).length ? `\n    sub-questions: ${x.qs.map((q, i) => `(${i + 1}) ${q}`).join(' ')}` : ''}`).join('\n');
+    return items.map(x => `- [${x.id}] (${x.group}, weight ${x.weight}) ${x.check || x.text}${x.check ? ` — 한국어: ${x.text}` : ''}${x.quote ? `\n    source: ${x.quote}` : ''}${x.pass_example ? `\n    pass e.g.: ${x.pass_example}` : ''}${x.fail_example ? `\n    fail e.g.: ${x.fail_example}` : ''}${subq && arr(x.qs).length ? `\n    sub-questions: ${x.qs.map((q, i) => `(${i + 1}) ${q}`).join(' ')}` : ''}`).join('\n');
 }
 
 /** Builds the system prompt for checklist grading. */
@@ -287,7 +287,7 @@ function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = fal
         'Be decisive. No hedging words (might, could, consider, 것 같다, 고려해 보세요). State the problem and the fix as facts and instructions.',
         'Do not say anywhere in "summary" or "strengths" whether the bot is fun, boring or immersive: that is judged separately. In "summary" name the biggest problem first.',
         'Do not grade anything outside the sheet. Do not invent canon beyond the reference.',
-        canonRef ? `CANON BASIS: for every criterion in the groups ${JSON.stringify(CRIT_GROUPS_CANON)}, add "canon_basis": "reference" when the [Reference material] or linked lorebook supports the criterion, "creator" when it comes from the creator's direction, the creator's note or the card itself, or "none" when nothing given here supports it and it only comes from your own memory of the work. With "reference", also add "canon_quote": one short sentence copied word for word from that material (at most 120 characters, no changes). Never deduct from your own memory alone: a "fail" or "partial" with canon_basis "none" will be turned into "na".` : '',
+        canonRef ? `CANON BASIS: for every criterion in the groups ${JSON.stringify(CRIT_GROUPS_CANON)}, add "canon_basis": "reference" when the [Reference material] or linked lorebook supports the criterion, "creator" when it comes from the creator's direction or the creator's note, or "none" when nothing given here supports it and it only comes from the card or your own memory of the work. The card is what is being graded, never proof. A criterion with a "source" line is already proven: judge it by that sentence. With "reference", also add "canon_quote": one short sentence copied word for word from that material (at most 120 characters, no changes). Never deduct from your own memory alone: a "fail" or "partial" with canon_basis "none" will be turned into "na".` : '',
         'Deliberate AU changes in the creator\'s note and the creator\'s direction are correct by definition.',
         useChat && timed ? 'SPOILER WATCH: the [Story timepoint] block says up to where the character lives. List in "spoilers" every BOT reply that mentions or knows an event of the reference that happens AFTER that point: "msg" = its [#N] number, "quote" = the exact words from that reply (copy them, short), "event" = one Korean line naming the later event. Only events the reference clearly places later; nothing found → []. The creator\'s note wins over the timepoint.' : '',
         loreRef ? 'The linked lorebook is part of the reference for this bot\'s world.' : '',
@@ -347,10 +347,16 @@ function applyCanonBasis(items, raw, refText) {
     if (!raw) return raw;
     const pool = quoteKey(refText);
     if (!pool) return raw;
-    const canon = new Set(items.filter(it => CRIT_GROUPS_CANON.includes(it.group)).map(it => String(it.id)));
+    const canon = new Map(items.filter(it => CRIT_GROUPS_CANON.includes(it.group)).map(it => [String(it.id), it]));
     const criteria = arr(raw.criteria).map(c => {
         if (!c || !canon.has(String(c.id))) return c;
         const next = { ...c };
+        const it = canon.get(String(c.id));
+        if (fixedBasis(it)) { // v4.25.0: settled once, so a criterion no longer drops in and out of the score between gradings
+            next.canon_basis = fixedBasis(it);
+            next.canon_quote = String(it.quote || '');
+            return next;
+        }
         const q = String(c.canon_quote || '').trim();
         next.canon_quote = q && quoteKey(q).length >= 4 && pool.includes(quoteKey(q)) ? truncate(q, 200) : '';
         const basis = ['reference', 'creator', 'none'].includes(c.canon_basis) ? c.canon_basis : '';
@@ -421,7 +427,7 @@ function mergeCritAnswers(a, b) {
  * It may only soften a verdict (fail → partial/na/pass, partial → pass/na), never add failures,
  * so it cannot become one more harsh pass.
  */
-async function recheckFails(items, raw, { char, charData, chatLog, profileId, marks = [] }) {
+async function recheckFails(items, raw, { char, charData, chatLog, profileId, marks = [], refBlock = '' }) {
     const graded = arr(raw?.criteria).filter(c => c && (c.verdict === 'fail' || c.verdict === 'partial') && !c.thin && !c.unproven && !arr(c.creator_mark).length);
     const byId = Object.fromEntries(items.map(it => [it.id, it]));
     const todo = graded.filter(c => byId[String(c.id)]);
@@ -442,13 +448,14 @@ async function recheckFails(items, raw, { char, charData, chatLog, profileId, ma
     ].join('\n'), 'eval');
     const block = todo.map(c => {
         const it = byId[String(c.id)];
-        return `- [${it.id}] ${it.check || it.text}${it.check ? ` (한국어: ${it.text})` : ''}\n    first verdict: ${c.verdict}${c.applies ? `\n    reviewer said it applies at: ${c.applies}` : ''}${c.evidence ? `\n    evidence${Number.isFinite(Number(c.evidence_msg)) && c.evidence_msg !== null ? ` (message #${c.evidence_msg})` : ''}: ${truncate(String(c.evidence), 300)}` : ''}${c.cause ? `\n    cause: ${truncate(String(c.cause), 300)}` : ''}`;
+        return `- [${it.id}] ${it.check || it.text}${it.check ? ` (한국어: ${it.text})` : ''}${it.quote ? `\n    source: ${it.quote}` : ''}\n    first verdict: ${c.verdict}${c.applies ? `\n    reviewer said it applies at: ${c.applies}` : ''}${c.evidence ? `\n    evidence${Number.isFinite(Number(c.evidence_msg)) && c.evidence_msg !== null ? ` (message #${c.evidence_msg})` : ''}: ${truncate(String(c.evidence), 300)}` : ''}${c.cause ? `\n    cause: ${truncate(String(c.cause), 300)}` : ''}`;
     }).join('\n');
     const prompt = [
         String(charData?.authorNote || '').trim() ? `[Creator's note — intentional AU / setting changes]\n${charData.authorNote}` : '',
         timePointBlock(charData),
         caehGuide(charData),
-        `[Character card (for context)]\n${truncate(collectCard(char), 5000)}`,
+        refBlock,
+        `[Character card (for context, not proof)]\n${truncate(collectCard(char), 5000)}`,
         `[Chat log]\n${chatLog}`,
         marksPromptBlock(marks),
         `[Deductions to re-check]\n${block}`,
@@ -567,7 +574,7 @@ function criteriaResultHtml(entry, prevEntry) {
               ${x.subq && !x.overturned && !arr(x.creator_mark).length ? `<p class="bt-note">${ico('list-check')} ${x.subq.runs === 2 ? `두 번 채점한 세부 질문 답 ${x.subq.total}개 중 ${x.subq.yes}개 통과` : `세부 질문 ${x.subq.total}개 중 ${x.subq.yes}개 통과`}${x.subq.total - x.subq.yes - x.subq.no ? ` · ${x.subq.total - x.subq.yes - x.subq.no}개 확인 못 함` : ''}</p>` : ''}
               ${x.applies ? `<p class="bt-crit-cause"><span>상황</span>${escapeHtml(x.applies)}</p>` : ''}
               ${x.evidence ? `<blockquote class="bt-quote">${escapeHtml(x.evidence)}</blockquote>${goto(x)}` : '<p class="bt-note">근거 없음</p>'}
-              ${x.canon_quote ? `<p class="bt-crit-cause"><span>원작</span>${escapeHtml(x.canon_quote)}</p>` : ''}
+              ${x.canon_quote ? `<p class="bt-crit-cause"><span>${x.canon_basis === 'creator' ? '내 설정' : '원작'}</span>${escapeHtml(x.canon_quote)}</p>` : ''}
               ${x.canon_was && x.verdict === 'na' ? `<p class="bt-note">${ico('book-open')} 원작 자료에서 근거를 찾지 못해서 점수에서 뺐어요 (AI 판정: ${escapeHtml(CRIT_VERDICT[x.canon_was]?.label || x.canon_was)}).</p>` : x.canon_basis === 'none' ? `<p class="bt-note">${ico('book-open')} 원작 자료에 이 기준의 근거 문장이 없어요.</p>` : ''}
               ${x.cause ? `<p class="bt-crit-cause"><span>원인</span>${escapeHtml(x.cause)}</p>` : ''}
               ${x.fix_note ? `<p class="bt-crit-cause"><span>고치기</span>${escapeHtml(x.fix_note)}</p>` : ''}

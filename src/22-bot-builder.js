@@ -86,11 +86,13 @@ function buildCardHtml() {
         <div class="bt-actions">
           <button type="button" id="bt_build_run" class="bt-btn bt-btn-primary bt-btn-wide">${ico('list-check')}<span>Description 만들기 시작</span></button>
         </div>
+        <p class="bt-note" id="bt_build_calls"></p>
         <p class="bt-note">누르면 먼저 사실표가 나와요. 확인하고 <b>이대로 Description 쓰기</b>를 누르면 글이 나와요.</p>
-        <p class="bt-note">① 사실표 확인 → ② 원하면 캐해 방향 고르기 → ③ Description 쓰기 → ④ 원하면 장면 시험(봇이 어떻게 대답하는지 미리 보기)·검수하기 → ⑤ 로어북 만들기. 단계마다 AI를 1번 불러요(장면 시험만 4번). 로어북은 Description이 이미 있으면 바로 만들 수 있어요. 자료가 그대로면 저장된 사실표를 바로 열어요. 첫 메시지·예시 대화·고급 정의는 만들지 않아요. 넣을 때 원래 Description은 백업돼서 <b>도구 → 적용 기록</b>에서 되돌릴 수 있어요.</p>
+        <p class="bt-note">① 사실표 확인 → ② 원하면 캐해 방향이나 어울리는 답장 고르기 → ③ Description 쓰기 → ④ 원하면 장면 시험(봇이 어떻게 대답하는지 미리 보기)·검수하기 → ⑤ 로어북 만들기. ②부터는 단계마다 AI를 1번 불러요(장면 시험만 4번 이상). 로어북은 Description이 이미 있으면 바로 만들 수 있어요. 자료가 그대로면 저장된 사실표를 바로 열어요. 첫 메시지·예시 대화·고급 정의는 만들지 않아요. 넣을 때 원래 Description은 백업돼서 <b>도구 → 적용 기록</b>에서 되돌릴 수 있어요.</p>
       </section>
       <div id="bt_build_facts" class="bt-result"></div>
       <div id="bt_build_dir" class="bt-result"></div>
+      <div id="bt_build_picks" class="bt-result"></div>
       <div id="bt_build_result" class="bt-result"></div>
       ${loreMakerHtml()}`;
 }
@@ -231,6 +233,7 @@ async function fillBuildUI() {
     }
     renderBuildFacts();
     await fillDirection(char);
+    await fillReplyPicks(char);
     renderBuildResult();
     await fillLoreMaker(char);
 }
@@ -264,8 +267,18 @@ async function refreshBuildSources({ reset = false } = {}) {
         const small = document.querySelector(`#bt_build_sources .bt-build-src-n[data-k="${cb.value}"]`);
         if (small) small.textContent = !n ? '· 없음' : cb.value === 'voice' ? (n > 1 ? `· ${n}명` : '') : `· ${n.toLocaleString()}자`;
     });
+    renderBuildCalls(cd, char);
     const note = $id('build_nsfwnote');
     if (note) note.textContent = buildNsfwProfiles(cd).length ? '· NSFW 프로필 사용' : '· 프로필 없이 자료로';
+}
+
+/** Next to the start button: how many AI calls the fact sheet takes. Parts read before cost nothing. */
+function renderBuildCalls(cd, char) {
+    const el = $id('build_calls');
+    if (!el) return;
+    const useRef = document.querySelector('#bt_build_sources input[value="ref"]')?.checked;
+    const n = char && useRef ? unreadParts(cd, char.name).length : 0;
+    el.innerHTML = n ? `AI를 <b>${n + 1}번</b> 불러요(원작 자료 읽기 ${n}번 + 사실표 1번). 읽은 내용은 저장돼서 다음부터는 1번이에요.` : 'AI를 <b>1번</b> 불러요. 자료가 그대로면 저장된 사실표를 바로 열어요.';
 }
 
 // --- progress / error (v4.14.1, v4.15.0: every 봇 만들기 job) ---
@@ -294,7 +307,7 @@ function endBuildProgress() {
     renderBuildProgress();
 }
 
-const BUILD_BTN_LABEL = { build_run: 'Description 만들기 시작', build_write: '이대로 Description 쓰기', build_review: '검수하기', build_dirmake: '캐해 방향 3개 보기', build_trial: '장면 시험 하기', restyle_trial: '장면 시험 하기', blore_run: '로어북 만들기', blore_verify: 'AI 지식 다시 확인' };
+const BUILD_BTN_LABEL = { build_run: 'Description 만들기 시작', build_write: '이대로 Description 쓰기', build_review: '검수하기', build_dirmake: '캐해 방향 3개 보기', build_pickmake: '어울리는 답장 고르기', build_trial: '장면 시험 하기', restyle_trial: '장면 시험 하기', blore_run: '로어북 만들기', blore_verify: 'AI 지식 다시 확인' };
 
 function renderBuildProgress() {
     const p = buildProgress;
@@ -358,7 +371,9 @@ async function gatherBuildMaterial(char, { save = true } = {}) {
     const cd = await loadCharData(char);
     const picked = [...document.querySelectorAll('#bt_build_sources input:checked')].map(x => x.value);
     const blocks = [];
-    if (picked.includes('ref') && String(cd.refText || '').trim()) blocks.push(`[Reference material about ${char.name} — main content source]\n${truncate(cd.refText, Number(s.refMaxChars) || 15000)}`);
+    const ref = picked.includes('ref') ? String(cd.refText || '').trim() : '';
+    const refBlock = ref ? `[Reference material about ${char.name}, read to the end — main content source]\n${ref}` : ''; // long material is swapped for its reading notes in runFacts
+    if (ref) blocks.push(refBlock);
     if (picked.includes('memo') && String(cd.authorNote || '').trim()) blocks.push(`[Creator's note — deliberate AU / setting changes; these override canon. Tag them [원작] but keep the AU wording]\n${cd.authorNote}`);
     if (picked.includes('voice')) {
         for (const { who, p } of buildVoiceProfiles(cd)) blocks.push(`[Speech & personality profile made earlier${who ? ` — ${who}` : ''}]\n${truncate(JSON.stringify(p), 5000)}`);
@@ -375,7 +390,7 @@ async function gatherBuildMaterial(char, { save = true } = {}) {
     if (work) blocks.push(`[Work and version, named by the creator]\n${work}`);
     const hasMaterial = material || know;
     if (timePointBlock(cd)) blocks.push(timePointBlock(cd));
-    return { s, cd, picked, blocks, hasMaterial, material, know, cur, useCur, caeh: picked.includes('caeh') ? caehGuide(cd) : '' };
+    return { s, cd, picked, blocks, ref, refBlock, hasMaterial, material, know, cur, useCur, caeh: picked.includes('caeh') ? caehGuide(cd) : '' };
 }
 
 // --- fact sheet (v4.15.0: sources, editing) ---
@@ -397,31 +412,36 @@ function renderBuildFacts() {
     const rows = arr(v.facts.rows);
     const st = factStats(rows);
     let sec = '';
-    const body = rows.map(r => {
+    const rowHtml = (r) => {
         const head = r.sec !== sec ? `<h5 class="bt-fact-sec">${escapeHtml((sec = r.sec))}</h5>` : '';
         const src = FACT_SRC[r.src] || FACT_SRC.guess;
         return `${head}<div class="bt-fact${r.on ? '' : ' off'} src-${escapeHtml(r.src)}" data-id="${r.id}">
             <label class="bt-fixcheck" title="Description에 넣기"><input type="checkbox" data-act="on" aria-label="이 줄 넣기"${r.on ? ' checked' : ''}><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span></label>
             <div class="bt-fact-main">
               <div class="bt-fact-tags"><span class="bt-fact-src">${src.label}</span>${r.known ? '<span class="bt-fact-known" title="AI가 이미 아는 기본 정보예요. Description에는 한 줄로 줄여요.">AI가 앎</span>' : ''}</div>
-              <textarea class="bt-input bt-fact-text" rows="2" data-act="text" aria-label="사실 내용">${escapeHtml(r.text)}</textarea>
+              <textarea class="bt-input bt-fact-text" rows="${r.scene ? 4 : 2}" data-act="text" aria-label="사실 내용">${escapeHtml(r.text)}</textarea>
             </div>
             <button type="button" class="bt-iconbtn bt-fact-del" data-act="del" aria-label="이 줄 지우기" title="이 줄 지우기">${ico('xmark')}</button>
         </div>`;
-    }).join('');
+    };
+    const spare = rows.filter(r => r.scene && !r.on); // scenes nobody ticked yet: out of the way, still there to pick
+    const body = rows.filter(r => !spare.includes(r)).map(rowHtml).join('');
+    sec = SCENE_SEC;
+    const spareHtml = spare.length ? `<details class="bt-disclosure bt-disclosure-sm"><summary><span>안 넣은 원작 장면 ${spare.length}개 보기</span>${ico('chevron-down')}</summary><div class="bt-fact-more">${spare.map(rowHtml).join('')}</div></details>` : '';
     el.innerHTML = `
       <section class="bt-card bt-build-facts">
         <div class="bt-diet-head"><h4>${ico('list-check')} 사실표</h4><span class="bt-diet-tok">넣을 줄 <b>${st.on}</b> / ${st.all}</span></div>
         ${v.stale ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} 자료가 바뀌었어요. 이 사실표로 써도 되고, <b>다시 정리하기</b>를 누르면 새 자료로 만들어요.</p>` : ''}
-        <p class="bt-note">틀린 줄은 고치거나 지우고, 넣을 줄만 체크해요. 고친 내용은 바로 저장돼요.${st.fan ? ` <b>팬덤 해석 ${st.fan}줄</b>은 기본으로 빠져 있어요(지금 ${st.fanOn}줄 넣음). 넣으면 Description에도 팬덤 해석이라고 밝혀요.` : ''}${st.known ? ` <b>AI가 앎</b> ${st.known}줄은 Description에서 한 줄로 줄여요.` : ''}</p>
+        <p class="bt-note">틀린 줄은 고치거나 지우고, 넣을 줄만 체크해요. 고친 내용은 바로 저장돼요.${st.fan ? ` <b>팬덤 해석 ${st.fan}줄</b>은 기본으로 빠져 있어요(지금 ${st.fanOn}줄 넣음). 넣으면 Description에도 팬덤 해석이라고 밝혀요.` : ''}${st.known ? ` <b>AI가 앎</b> ${st.known}줄은 Description에서 한 줄로 줄여요.` : ''}${rows.some(r => r.scene) ? ` <b>${SCENE_SEC}</b>은 상황 → 반응 → 실제 대사예요. 이 캐릭터를 잘 보여 주는 것만 남겨 주세요. 말투와 행동을 여기서 배워요.` : ''}</p>
         ${familiarNote(v.facts)}
         <div class="bt-fact-legend">${Object.values(FACT_SRC).map(x => `<span class="bt-fact-src">${x.label}</span>`).join('')}<span class="bt-fact-known">AI가 앎</span></div>
-        <div class="bt-fact-list">${body || emptyState('list-check', '사실이 하나도 없어요. 줄을 추가하거나 다시 정리해 주세요.')}</div>
+        <div class="bt-fact-list">${body || emptyState('list-check', '사실이 하나도 없어요. 줄을 추가하거나 다시 정리해 주세요.')}${spareHtml}</div>
         <div class="bt-actions"><button type="button" class="bt-btn bt-btn-sm" id="bt_fact_add">${ico('plus')}<span>줄 추가 (내 설정)</span></button></div>
         ${arr(v.facts.gaps).length ? `<div class="bt-build-flag"><b>${ico('circle-info')} 자료에 없던 것</b>${renderList(v.facts.gaps)}</div>` : ''}
         <div class="bt-actions bt-actions-end">
           <button type="button" class="bt-btn bt-btn-sm" id="bt_fact_redo">${ico('rotate-right')}<span>다시 정리하기</span></button>
           <button type="button" class="bt-btn bt-btn-sm" id="bt_build_dirmake">${ico('masks-theater')}<span>캐해 방향 3개 보기</span></button>
+          <button type="button" class="bt-btn bt-btn-sm" id="bt_build_pickmake">${ico('comments')}<span>어울리는 답장 고르기</span></button>
           <button type="button" class="bt-btn bt-btn-sm bt-btn-primary" id="bt_build_write">${ico('pen-nib')}<span>이대로 Description 쓰기</span></button>
         </div>
       </section>`;
@@ -433,6 +453,7 @@ function renderBuildFacts() {
     });
     $id('fact_redo').addEventListener('click', () => runFacts({ force: true }));
     $id('build_dirmake').addEventListener('click', () => runDirections());
+    $id('build_pickmake').addEventListener('click', () => runReplyPicks());
     $id('build_write').addEventListener('click', runWrite);
     renderBuildProgress(); // keep the buttons locked while a job runs
 }
@@ -517,17 +538,23 @@ async function runFacts({ force = false } = {}) {
     running = true;
     stopRequested = false;
     updateRunState();
-    startBuildProgress('사실표 만드는 중', ['자료를 사실표로 정리'], 'build_run');
+    startBuildProgress('사실표 만드는 중', [...(m.ref ? ['원작 자료 끝까지 읽기'] : []), '자료를 사실표로 정리'], 'build_run');
     setBuildStep(0);
     try {
+        const { scenes, notes } = m.ref ? mergeReadings(await readSource(char, m.ref, (i, n) => setBuildStep(0, `${i + 1}/${n}`))) : { scenes: [], notes: [] };
+        if (m.ref) setBuildStep(1);
+        const long = splitSource(m.ref).length > 1;
+        const blocks = m.blocks.map(b => (long && b === m.refBlock ? `[Reading notes from the whole reference material about ${char.name} — main content source. Notes from different parts may repeat: merge them]\n${notes.map(x => `- ${x}`).join('\n')}` : b));
+        if (scenes.length) blocks.push(`[Scenes found in the material]\n${scenes.map((x, i) => `${i + 1}. ${sceneText(x)}`).join('\n')}`);
         const raw = await requestTagged({
-            system: factSheetSystem(char.name, { know: m.know, material: m.material }),
-            prompt: [`[Character: ${char.name}]`, ...m.blocks, 'Now write the fact sheet.'].join('\n\n'),
+            system: factSheetSystem(char.name, { know: m.know, material: m.material, scenes: scenes.length }),
+            prompt: [`[Character: ${char.name}]`, ...blocks, 'Now write the fact sheet.'].join('\n\n'),
             maxTokens: 7000, lastTag: 'gaps', label: '📋 봇 만들기 · 자료를 사실표로 정리하는 중…',
         });
         if (stopRequested) throw new Error('중단됨');
         const rows = parseFactRows(pickTag(raw, 'facts'));
         if (!rows.length) throw new Error('사실표 결과가 비어 있어요');
+        rows.push(...sceneRows(scenes, pickedScenes(raw, scenes.length, !timePointBlock(m.cd)), rows.length + 1));
         if (getCurrentCharacter()?.avatar !== char.avatar) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
         const facts = { v: FACTS_VERSION, key, rows, gaps: tagLines(raw, 'gaps'), familiar: familiarity(raw), version: truncate(pickTag(raw, 'version'), 120), time: Date.now(), edited: false };
         const cd2 = await loadCharData(char);
@@ -537,7 +564,7 @@ async function runFacts({ force = false } = {}) {
         endBuildProgress();
         renderBuildResult();
         renderBuildFacts();
-        setStatus(`✅ 사실표 ${rows.length}줄을 만들었어요 — 확인하고 “이대로 Description 쓰기”를 눌러요`);
+        setStatus(`✅ 사실표 ${rows.length - scenes.length}줄${scenes.length ? `, 원작 장면 ${scenes.length}개` : ''}를 만들었어요 — 확인하고 “이대로 Description 쓰기”를 눌러요`);
         scrollPanelTo($id('build_facts'));
     } catch (e) {
         buildFail(e, '사실표 만들기 실패', () => runFacts({ force: true }));
@@ -545,6 +572,7 @@ async function runFacts({ force = false } = {}) {
         endBuildProgress();
         running = false;
         updateRunState();
+        if (getCurrentCharacter()?.avatar === char.avatar) renderBuildCalls(await loadCharData(char), char); // parts read just now are free next time
     }
 }
 
@@ -559,6 +587,7 @@ async function runWrite() {
     if (!v || v.avatar !== char.avatar) { toastr.warning('먼저 “Description 만들기 시작”을 눌러 주세요'); return; }
     if (factSaveTimer) await saveFactsNow();
     await saveDirection(); // an edit left a moment ago must be in what the writer reads
+    await saveReplyPicks();
     const factText = factsForWriter(v.facts.rows);
     if (!factText.trim()) { toastr.warning('넣을 사실이 하나도 없어요. 사실표에서 넣을 줄을 체크해 주세요.'); return; }
     const m = await gatherBuildMaterial(char);
@@ -582,11 +611,12 @@ async function runWrite() {
     startBuildProgress('Description 쓰는 중', ['Description 쓰기'], 'build_write');
     setBuildStep(0);
     try {
-        let fmtText = ''; let refName = ''; let refTok = 0; let skeleton = [];
+        let fmtText = ''; let refName = ''; let refTok = 0; let skeleton = []; let tplTok = 1400;
         if (kind.kind === 'tpl') {
             const t = BUILD_TEMPLATES[kind.id];
             refName = `기본 틀: ${t.label.split(' — ')[0]}`;
             skeleton = t.skeleton;
+            tplTok = t.tok;
         } else if (kind.kind === 'my') {
             const t = myTemplates().find(x => x.id === kind.id);
             if (!t) throw new Error('저장한 틀을 찾을 수 없어요');
@@ -610,7 +640,7 @@ async function runWrite() {
         }[origin] || 'Proper nouns in Korean; for a Japanese or English-language work add the original in parentheses at the first mention.';
         const targetTok = refTok
             ? Math.round(refTok * ({ ref: 1, short: 0.6, long: 1.5 }[len] || 1))
-            : ({ ref: 1400, short: 800, long: 2200 }[len] || 1400) + (must.length + (nsfw ? 1 : 0)) * 120;
+            : Math.round(tplTok * ({ ref: 1, short: 0.6, long: 1.5 }[len] || 1)) + (must.length + (nsfw ? 1 : 0)) * 120;
         const lostNsfw = !nsfw && m.useCur && hasNsfwPaste(m.cur, cd);
         const nsfwProfiles = nsfw ? buildNsfwProfiles(cd) : [];
         const system = withCustom([
@@ -620,17 +650,14 @@ async function runWrite() {
                 : `FORMAT: follow this skeleton in order. Drop a section the material cannot support instead of padding it.\n${skeleton.map(x => `- ${x}`).join('\n')}`,
             must.length ? `REQUIRED SECTIONS — add each one in the same style as the rest of the format (as its own section, or inside the closest one if the format is very compact):\n${must.map(k => `- ${BUILD_MUST[k].rule}`).join('\n')}` : '',
             nsfw ? buildNsfwRule() : BUILD_NO_NSFW_RULE,
-            'CONTENT: ONLY from the [Fact sheet] — the creator checked every line in it. Lines marked (inferred) or (recalled by the AI) may be used; list each (inferred) one you used in <guessed>, and also each fan-interpretation line. Do not add facts that are not in the sheet, not even canon you know; if the format needs something the sheet lacks, list it in <missing> instead. The creator\'s own lines and notes override canon.',
-            BUILD_DEPTH_RULE,
-            BUILD_ALIVE_RULE,
-            BUILD_OBEY_RULE,
+            'CONTENT: ONLY from the [Fact sheet] — the creator checked every line in it. Lines marked (inferred) or (recalled by the AI) may be used; list each (inferred) one you used in <guessed>, and also each fan-interpretation line. Do not add facts that are not in the sheet, not even canon you know; if the format needs something the sheet lacks, list it in <missing> instead. Showing a pattern from the sheet in a new everyday moment, gesture or sample line is not a new fact: do that freely. The creator\'s own lines and notes override canon.',
+            BUILD_WRITE_RULES,
             chosenDirectionBlock(cd),
+            pickedRepliesBlock(cd),
             funStyleBlock({ samples: true }), // v4.17.0: the saved reference style now guides new bots too
             BUILD_KNOWN_RULE,
             lore ? BUILD_LORE_RULE : '',
             'If a story timepoint is given, the character knows only events up to it: leave later events out.',
-            'Write things the model can PLAY: how each trait shows up in a scene (a gesture, a line, a trigger), how the character talks with a few short example phrases, how they treat {{user}} by default. Prefer specific behavior over adjectives. Never decide {{user}}\'s actions, words or feelings.',
-            FUN_PRINCIPLES,
             m.caeh,
             botTypeGuide(cd),
             NO_SHIP_RULE,
@@ -661,7 +688,7 @@ async function runWrite() {
         const after = await countTokens(text).catch(() => 0);
         const checkOpts = { must, nsfw, targetTok, lostNsfw };
         const grounds = [
-            m.caeh, chosenDirectionBlock(cd), botTypeGuide(cd), timePointBlock(cd),
+            m.caeh, chosenDirectionBlock(cd), pickedRepliesBlock(cd), botTypeGuide(cd), timePointBlock(cd),
             req ? `[Creator's extra request]\n${req}` : '',
             ...nsfwProfiles.map(({ who, p }) => `[Intimacy profile${who ? ` — ${who}` : ''}]\n${truncate(nsfwProfileText(p), 3000)}`),
         ].filter(Boolean).join('\n\n');
@@ -835,6 +862,7 @@ function bindBuildUI() {
         cd.workTitle = work;
         await saveCharData(char, cd, { hand: ['workTitle'] });
     });
+    document.querySelector('#bt_build_sources input[value="ref"]')?.addEventListener('change', async () => { const char = getCurrentCharacter(); if (char) renderBuildCalls(await loadCharData(char), char); });
     bindLoreMaker();
     bindFactList();
 }

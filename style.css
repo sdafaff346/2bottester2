@@ -1823,6 +1823,10 @@
 #bt_panel .src-ai .bt-fact-src, #bt_panel .bt-fact-legend .bt-fact-src:nth-child(6) { color: var(--bt-warn); border-style: dashed; }
 #bt_panel .bt-marks-summary .dull { color: var(--bt-warn); font-weight: 650; }
 #bt_panel .bt-dir, #bt_panel .bt-blore-item { display: grid; gap: 8px; min-width: 0; padding: 12px; border-radius: 10px; background: var(--bt-surface); border: 1px solid var(--bt-line); }
+#bt_panel .bt-pick { display: grid; gap: 8px; min-width: 0; }
+#bt_panel .bt-pick + .bt-pick { margin-top: 10px; padding-top: 16px; border-top: 1px solid var(--bt-line); }
+#bt_panel .bt-pick-line { display: flex; gap: 8px; align-items: baseline; margin: 0; font-weight: 650; overflow-wrap: anywhere; }
+#bt_panel .bt-fact-more { display: grid; gap: 6px; margin-top: 8px; }
 #bt_panel .bt-dir.on { border-color: var(--bt-accent); }
 #bt_panel .bt-dir-pick { display: flex; gap: 8px; align-items: center; min-height: 32px; font-size: 14px; cursor: pointer; }
 #bt_panel .bt-dir-pick input { flex: none; margin: 0; }

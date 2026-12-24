@@ -59,7 +59,7 @@ function trialJudgeSystem(cd, long = false, canon = false) {
         'Judge against the facts and the creator\'s direction, not your own taste. A quiet, curt or cold reply can be exactly right. If a reply is good, leave what caused it alone. Do not invent problems: no real problem means empty <issues> and <fixed>.',
         'FIX: for each problem find the line of the Description that caused it (vague, missing, buried, too mild) and change or add only that: write what brings the reaction out, how strong it is, what it looks or sounds like, and when it does not show. Do not write rules for these three scenes only; the fix must help in other scenes too. Do not add events, relationships or habits without grounds. Directives say what to do; "Never…" only for a real character break, with what to do instead. Length may grow by at most 20%. Keep the format, the language and everything that already works.',
         REVIEW_BASIS_RULE,
-        BUILD_DEPTH_RULE, funStyleBlock(), caehGuide(cd), chosenDirectionBlock(cd), botTypeGuide(cd), NO_SHIP_RULE, macroNameRule(),
+        BUILD_DEPTH_RULE, funStyleBlock(), caehGuide(cd), chosenDirectionBlock(cd), pickedRepliesBlock(cd), botTypeGuide(cd), NO_SHIP_RULE, macroNameRule(),
         'Output format (no markdown fences, Korean in the notes):',
         ...(canon ? ['<verdicts>', '#1 [verdict] "the sentence that decided it" → why, one short sentence', '</verdicts>'] : []),
         '<issues>', '- [label] "short quote from the reply" → what you changed in the Description', '</issues>',

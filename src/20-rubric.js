@@ -63,37 +63,49 @@ function critScore(items, verdicts, filter = () => true) {
 
 async function generateCriteria(char, cd, { silent = false } = {}) {
     const s = getSettings();
-    const loreRef = s.loreAsReference ? await loreReferenceText(char, 5000).catch(() => '') : '';
+    const loreRef = s.loreAsReference ? await loreReferenceText(char, 8000).catch(() => '') : '';
+    const creator = creatorBasisText(cd);
+    if (!String(cd.refText || '').trim() && !loreRef && !creator) throw new Error('기준으로 삼을 자료가 없어요. 원작 자료, 로어북, 캐해 방향, 제작자 메모 중 하나를 넣어 주세요');
+    if (sheetReads(cd, char.name)) { // long material: read it to the end once, 봇 만들기 uses the same readings
+        await readSource(char, String(cd.refText).trim());
+        cd.sourceRead = (await loadCharData(char)).sourceRead;
+    }
+    const ref = gradingRef(cd, char.name);
     const kind = botKind(cd);
     const system = withCustom([
         'You write the EVALUATION CRITERIA for a fan-made roleplay bot of an existing character. A reviewer will later read a chat transcript and mark each criterion pass / partial / fail.',
-        'Write 6-12 criteria that are SPECIFIC to this character: each one must be something a generic bot would get wrong. Cover, in this order of importance: how they speak (first-person pronoun, how they address specific people, speech level toward seniors/juniors/{{user}}, sentence endings, dialect, verbal tics), personality as visible behavior (what they do when praised, angry, embarrassed, challenged), values and lines they would never cross, key relationships, and canon facts that come up in play.',
+        `Write exactly ${CORE_MAX} criteria (${CORE_MIN} at least when the material is thin): the few things that decide whether this is really ${char.name}. Each one must be something a generic bot would get wrong. At least two about speech, at least two about personality as behavior, one about how a named person or {{user}} is treated; at most one plain fact. No two criteria may test the same thing.`,
+        'EVERY criterion needs "quote": one sentence or line copied word for word (at most 120 characters) from the reference, the lorebook or the creator\'s own words given here, which shows that this is true. Look for the quote first and write the criterion from it. It must be about this character, and it must really say what the criterion asks; do not stretch one line into a habit. Prefer what the original work shows over fan jokes, even when a wiki repeats them.',
+        'You do NOT get the character card: it is what will be graded, so it can never be the answer key.',
+        'Cover, in this order of importance: how they speak (first-person pronoun, how they address specific people, speech level toward seniors/juniors/{{user}}, sentence endings, dialect, verbal tics), personality as visible behavior (what they do when praised, angry, embarrassed, challenged), values and lines they would never cross, key relationships, and canon facts that come up in play.',
         'Each criterion must be checkable from dialogue and actions in a transcript. No vague words like "in character", "natural", "faithful". Name the concrete behavior.',
         'If a behavior depends on the situation (first meeting vs. close friends, seniors vs. juniors, calm vs. angry, public vs. private), state the condition explicitly at the start of both "text" and "check" (e.g. "초면인 상대에게는…" / "When {{user}} is a stranger, …"), and where canon shows it, write what changes once the condition is different (e.g. how they talk to someone they are close to). Never write a situational habit as an always-on rule, because the creator may start chats where the relationship is already different.',
-        'Priority of sources: the creator\'s intended characterization and cautions > creator\'s note (AU changes) > reference material (canon) > the current card. A criterion must never contradict the creator\'s direction.',
+        'Priority of sources: the creator\'s intended characterization and cautions > creator\'s note (AU changes) > reference material (canon). A criterion must never contradict the creator\'s direction.',
         'Weight: 3 = breaks the character if wrong, 2 = clearly noticeable, 1 = nice detail.',
         `Groups: one of ${JSON.stringify(CRIT_GROUPS_CANON)}.`,
         NO_SHIP_RULE,
         caehGuide(cd),
         botTypeGuide(cd),
         'Human-readable fields ("text", "pass_example", "fail_example") in natural Korean; example lines stay in the language the character speaks in the chat. "check" is one precise English sentence for the reviewer model.',
-        'JSON only: {"criteria": [{"group": "", "weight": 1|2|3, "text": "<짧은 한국어 기준>", "check": "<English>", "pass_example": "<짧은 예>", "fail_example": "<짧은 예>"}]}',
+        'JSON only: {"criteria": [{"group": "", "weight": 1|2|3, "quote": "<copied word for word>", "text": "<짧은 한국어 기준>", "check": "<English>", "pass_example": "<짧은 예>", "fail_example": "<짧은 예>"}]}',
         s.subQuestions ? 'Also give every criterion "questions": 2-4 short yes/no questions in English that together decide it. Each must be answerable from a transcript, "yes" must always mean the bot did it right, and a criterion\'s condition stays inside each question (e.g. "When {{user}} is a stranger, does she use formal speech?").' : '',
     ].filter(Boolean).join('\n'), 'eval');
     const prompt = [
-        String(cd.refText || '').trim() ? `[Reference material]\n${truncate(cd.refText, 12000)}` : '',
+        `[Character: ${char.name}]`,
+        ref ? `[Reference material]\n${ref}` : '',
         loreRef ? `[Linked lorebooks]\n${loreRef}` : '',
         String(cd.authorNote || '').trim() ? `[Creator's note — intentional AU changes]\n${cd.authorNote}` : '',
         timePointBlock(cd) ? `${timePointBlock(cd)}\nWrite the criteria for the character as they are at this point (relationships, what they know, how they act then).` : '',
-        `[Character card]\n${truncate(collectCard(char), 8000)}`,
+        arr(cd.buildPicks?.list).some(x => x.options?.[x.pick]) || cd.buildPicks?.note ? `[The creator's own picks — replies marked right for this character, and what they said about them]\n${creatorBasisText({ buildPicks: cd.buildPicks })}` : '',
         'Now output the JSON.',
     ].filter(Boolean).join('\n\n');
     const data = await requestJson({ system, prompt, profileId: s.evalProfile, maxTokens: 6000, label: '📋 평가 기준표 만드는 중…' });
-    const made = (Array.isArray(data?.criteria) ? data.criteria : []).filter(c => c && String(c.text || '').trim()).slice(0, 14)
+    const made = coreCriteria(data?.criteria, { canon: [String(cd.refText || ''), ref, loreRef].join('\n'), creator })
         .map((c, i) => ({
             id: `c${Date.now().toString(36)}${i}`, src: 'canon', on: true,
             group: CRIT_GROUPS_CANON.includes(c.group) ? c.group : '성격·가치관',
             weight: [1, 2, 3].includes(Number(c.weight)) ? Number(c.weight) : 2,
+            basis: c.basis, quote: c.quote,
             text: String(c.text).trim(), check: String(c.check || '').trim(),
             pass_example: String(c.pass_example || '').trim(), fail_example: String(c.fail_example || '').trim(),
             ...(s.subQuestions && arr(c.questions).map(q => String(q || '').trim()).filter(Boolean).length >= 2 ? { qs: arr(c.questions).map(q => String(q || '').trim()).filter(Boolean).slice(0, 4) } : {}),
@@ -101,7 +113,7 @@ async function generateCriteria(char, cd, { silent = false } = {}) {
     if (!made.length) throw new Error('기준을 만들지 못했어요');
     const keep = arr(cd.criteria?.items).filter(x => x.src === 'custom');
     const uni = universalCriteria(kind, !!String(cd.timePoint || '').trim()).map(u => ({ ...u, ...arr(cd.criteria?.items).find(x => x.id === u.id && x.src === 'play') }));
-    cd.criteria = { items: [...made, ...uni, ...keep], time: Date.now(), kind, rev: CRIT_SHEET_REV, timeKey: String(cd.timePoint || '').trim() };
+    cd.criteria = { items: [...made, ...uni, ...keep], time: Date.now(), kind, rev: CRIT_SHEET_REV, timeKey: String(cd.timePoint || '').trim(), refKey: hashText(String(cd.refText || '').trim()) };
     await saveCharData(char, cd);
     if (!silent) toastr.success(`평가 기준표를 만들었어요 (캐릭터 기준 ${made.length}개 + 공통 ${uni.length}개)`);
     renderCriteriaCard(cd);
@@ -113,12 +125,13 @@ async function generateCriteria(char, cd, { silent = false } = {}) {
 // v4.4.1 changed how character criteria are written (conditions spelled out, e.g. "with strangers…").
 // Sheets made before that carry no rev, so the criteria card suggests remaking them.
 // v4.6.1 (rev 3): canon criteria carry yes/no sub-questions.
-const CRIT_SHEET_REV = 3;
+// v4.25.0 (rev 4): 5-7 core criteria, each with its source sentence, never written from the card.
+const CRIT_SHEET_REV = 4;
 
 function criteriaCardHtml() {
     return `
       <section class="bt-card" id="bt_crit_card">
-        ${cardHead('Criteria', '평가 기준표', '평가는 이 표로만 채점해요. 기준마다 <b>통과 · 부분 · 실패</b>를 매기고, 실패하면 원인과 고칠 문장을 꼭 줘요. 같은 표로 채점해서 점수가 덜 흔들려요.')}
+        ${cardHead('Criteria', '평가 기준표', '평가는 이 표로만 채점해요. 기준마다 <b>통과 · 부분 · 실패</b>를 매기고, 실패하면 원인과 고칠 문장을 꼭 줘요. 캐릭터 기준은 꼭 필요한 5~7개만 만들고, 기준마다 원작이나 내가 적은 글의 근거 문장을 붙여요. 봇 카드는 정답으로 쓰지 않아요.')}
         <div id="bt_crit_list" class="bt-crit-list"></div>
         <div class="bt-crit-add">
           <select id="bt_crit_add_group" class="bt-input">${[...CRIT_GROUPS_CANON, '행동·반응 패턴', CRIT_FUN_GROUP].map(g => `<option>${g}</option>`).join('')}</select>
@@ -128,6 +141,7 @@ function criteriaCardHtml() {
         <div class="bt-actions">
           <button type="button" id="bt_crit_make" class="bt-btn bt-btn-primary bt-btn-wide">${ico('list-check')}<span>자료로 기준표 만들기</span></button>
         </div>
+        <p class="bt-note" id="bt_crit_calls"></p>
         <p class="bt-note">기준표가 없으면 처음 평가할 때 자동으로 만들어요. 기준을 바꾸면 그 뒤 평가부터 새 기준으로 채점해요(이전 결과와 점수 비교는 같은 기준끼리만 정확해요).</p>
       </section>`;
 }
@@ -139,6 +153,8 @@ async function renderCriteriaCard(cdIn) {
     const cd = cdIn || (char ? await loadCharData(char) : emptyCharData());
     const items = cd.criteria?.items || [];
     $id('crit_make').querySelector('span').textContent = items.some(x => x.src === 'canon') ? '자료로 기준표 다시 만들기' : '자료로 기준표 만들기';
+    const reads = char ? sheetReads(cd, char.name) : 0;
+    $id('crit_calls').innerHTML = reads ? `자료가 길어서 처음 한 번은 끝까지 읽어요. AI를 <b>${reads + 1}번</b> 불러요(자료 읽기 ${reads}번 + 기준표 1번). 읽은 내용은 봇 만들기에서도 다시 써요.` : 'AI를 <b>1번</b> 불러요.';
     if (!items.length) { el.innerHTML = '<p class="bt-note">아직 기준표가 없어요. 원작 자료를 넣고 <b>자료로 기준표 만들기</b>를 누르거나, 그냥 평가하면 자동으로 만들어요.</p>'; return; }
     const groups = [...new Set(items.map(x => x.group))];
     const canon = items.some(x => x.src === 'canon');
@@ -147,6 +163,8 @@ async function renderCriteriaCard(cdIn) {
     const why = canon ? [
         rev < 2 ? '예전 방식(v4.4.1 전)으로 만든 기준표일 수 있어요. “초면엔 존댓말”처럼 조건 없이 적힌 기준 때문에 대화에서 정한 상황과 다르게 감점될 수 있어요.' : '',
         rev === 2 && getSettings().subQuestions ? '세부 질문 채점(v4.6.1) 전에 만든 기준표예요. 다시 만들면 기준마다 예/아니요 질문으로 채점해서 판정이 덜 흔들려요. 그 전까지는 예전 방식으로 채점해요.' : '',
+        rev < 4 ? 'v4.25.0 전에 만든 기준표예요. 그때는 봇 카드에 적힌 내용도 정답으로 썼고 긴 자료는 앞부분만 읽었어요. 다시 만들면 근거 문장이 있는 핵심 기준 5~7개로 바뀌어요. 점수는 전보다 낮게 나올 수 있고, 예전 점수와는 비교하지 않아요.' : '',
+        cd.criteria?.refKey && cd.criteria.refKey !== hashText(String(cd.refText || '').trim()) ? '기준표를 만든 뒤에 원작 자료가 바뀌었어요.' : '',
         String(cd.criteria?.timeKey ?? '') !== timeNow ? `원작 시점이 바뀌었어요(기준표를 만들 때: ${escapeHtml(cd.criteria?.timeKey || '없음')} → 지금: ${escapeHtml(timeNow || '없음')}).` : '',
     ].filter(Boolean) : [];
     const stale = why.length > 0;
@@ -170,6 +188,7 @@ async function renderCriteriaCard(cdIn) {
             <div class="bt-crit-main">
               <input class="bt-crit-text" type="text" value="${escapeHtml(x.text)}">
               ${x.pass_example || x.fail_example ? `<small>${x.pass_example ? `${ico('check')} ${escapeHtml(x.pass_example)}` : ''}${x.fail_example ? ` &nbsp;${ico('xmark')} ${escapeHtml(x.fail_example)}` : ''}</small>` : ''}
+              ${x.src !== 'canon' || rev < 4 ? '' : x.quote ? `<small>${ico(x.basis === 'creator' ? 'pen' : 'book-open')} ${x.basis === 'creator' ? '내가 정한 것' : '원작 근거'}: ${escapeHtml(x.quote)}</small>` : x.basis ? `<small>${ico('pen')} 직접 고친 기준</small>` : `<small>${ico('circle-info')} 근거 문장을 못 찾았어요. 맞는 기준인지 봐 주세요.</small>`}
             </div>
             <select class="bt-crit-weight" title="중요도">${[3, 2, 1].map(w => `<option value="${w}" ${Number(x.weight) === w ? 'selected' : ''}>${'★'.repeat(w)}</option>`).join('')}</select>
             ${x.src === 'play' ? '<span class="bt-tag bt-crit-src">공통</span>' : `<button type="button" class="bt-iconbtn bt-crit-del" title="지우기">${ico('trash-can')}</button>`}
@@ -202,6 +221,7 @@ async function renderCriteriaCard(cdIn) {
         const d = await loadCharData(ch);
         if (!d.criteria) return;
         d.criteria.rev = CRIT_SHEET_REV;
+        d.criteria.refKey = hashText(String(d.refText || '').trim());
         d.criteria.timeKey = String(d.timePoint || '').trim();
         await saveCharData(ch, d);
         renderCriteriaCard(d);
@@ -211,7 +231,7 @@ async function renderCriteriaCard(cdIn) {
         row.querySelector('.bt-crit-on input').addEventListener('change', (e) => { row.classList.toggle('off', !e.target.checked); save(list => { const it = list.find(x => x.id === id); if (it) it.on = e.target.checked; }); });
         row.querySelector('.bt-crit-text').addEventListener('change', (e) => save(list => {
             const it = list.find(x => x.id === id);
-            if (it && it.text !== e.target.value.trim()) { it.text = e.target.value.trim(); it.check = ''; delete it.qs; }
+            if (it && it.text !== e.target.value.trim()) { it.text = e.target.value.trim(); it.check = ''; delete it.qs; if (it.src === 'canon') { it.basis = 'creator'; it.quote = ''; } }
         }));
         row.querySelector('.bt-crit-weight').addEventListener('change', (e) => save(list => { const it = list.find(x => x.id === id); if (it) it.weight = Number(e.target.value); }));
         row.querySelector('.bt-crit-del')?.addEventListener('click', () => save(list => { const i = list.findIndex(x => x.id === id); if (i >= 0) list.splice(i, 1); }).then(() => renderCriteriaCard()));

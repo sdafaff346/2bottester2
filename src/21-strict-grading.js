@@ -6,7 +6,7 @@
 // ---------------------------------------------------------------------------
 
 /** Results with another method are never compared: the same chat scores lower here than before v4.16.0, and lower with the pass re-check than without. */
-const critMethod = (subq, passChecked, funRead) => `strict2${subq ? '-subq' : ''}${passChecked ? '-passcheck' : ''}${funRead ? '-fun' : ''}`;
+const critMethod = (subq, passChecked, funRead) => `strict2-src${subq ? '-subq' : ''}${passChecked ? '-passcheck' : ''}${funRead ? '-fun' : ''}`;
 const isStrictMethod = (m) => String(m || '').startsWith('strict2');
 
 const CRIT_VOICE_GROUP = '말투·어휘';
@@ -83,7 +83,7 @@ function applyPassRulings(raw, rechecks, replies, goodMsgs = new Set()) {
 }
 
 /** Second look at every character / fun pass by a reviewer whose only job is to catch undeserved passes. */
-async function recheckPasses(items, raw, { char, charData, chatLog, replies, profileId, marks = [], voiceBlock = '' }) {
+async function recheckPasses(items, raw, { char, charData, chatLog, replies, profileId, marks = [], voiceBlock = '', refBlock = '' }) {
     const byId = Object.fromEntries(items.map(it => [String(it.id), it]));
     const todo = arr(raw?.criteria).filter(c => c && byId[String(c.id)] && (c.verdict === 'pass' || c.unproven) && !c.overturned
         && (CRIT_GROUPS_CANON.includes(byId[String(c.id)].group) || byId[String(c.id)].group === CRIT_FUN_GROUP));
@@ -106,15 +106,15 @@ async function recheckPasses(items, raw, { char, charData, chatLog, replies, pro
     ].filter(Boolean).join('\n'), 'eval');
     const block = todo.map(c => {
         const it = byId[String(c.id)];
-        return `- [${it.id}] (${it.group}) ${it.check || it.text}${it.check ? ` (한국어: ${it.text})` : ''}\n    ${c.unproven ? 'first reviewer said pass but gave no real quote' : `evidence for the pass: ${truncate(String(c.evidence || '(none)'), 200)}`}`;
+        return `- [${it.id}] (${it.group}) ${it.check || it.text}${it.check ? ` (한국어: ${it.text})` : ''}${it.quote ? `\n    source: ${it.quote}` : ''}\n    ${c.unproven ? 'first reviewer said pass but gave no real quote' : `evidence for the pass: ${truncate(String(c.evidence || '(none)'), 200)}`}`;
     }).join('\n');
     const prompt = [
         String(charData?.authorNote || '').trim() ? `[Creator's note — intentional AU / setting changes]\n${charData.authorNote}` : '',
         timePointBlock(charData),
         caehGuide(charData),
-        String(charData?.refText || '').trim() ? `[Reference material]\n${truncate(charData.refText, 8000)}` : '',
+        refBlock,
         voiceBlock,
-        `[Character card (for context)]\n${truncate(collectCard(char), 5000)}`,
+        `[Character card (for context, not proof)]\n${truncate(collectCard(char), 5000)}`,
         `[Chat log]\n${chatLog}`,
         marksPromptBlock(marks),
         `[Passes to re-check]\n${block}`,

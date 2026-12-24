@@ -37,7 +37,7 @@ const defaultSettings = Object.freeze({
     panelHeight: null,       // user-resized height (desktop only)
     language: '한국어',
     testLangs: [],          // v4.13.0: languages for 언어별 테스트 (ko, ja, en_us, en_gb, zh); empty = one test in 'language'
-    refMaxChars: 15000,
+    refMaxChars: 15000,     // per grading call; longer material is graded from its reading notes (20-grading-source.js)
     evalMessages: 20,
     includeLorebook: true,
     evalMaxTokens: 16000,

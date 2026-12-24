@@ -407,7 +407,7 @@ async function runLoreMaker() {
             timePointBlock(cd),
             cd.authorNote ? `[Creator's note — overrides canon]\n${truncate(cd.authorNote, 3000)}` : '',
             sheet.trim() ? `[Fact sheet — checked by the creator]\n${sheet}` : '',
-            facts.some(r => !r.on) ? `[Lines the creator rejected — never use]\n${facts.filter(r => !r.on).map(r => `- ${r.text}`).join('\n')}` : '',
+            facts.some(r => !r.on && !r.scene) ? `[Lines the creator rejected — never use]\n${facts.filter(r => !r.on && !r.scene).map(r => `- ${r.text}`).join('\n')}` : '',
             refText ? `${sheet.trim() ? '[Reference material — use it for the people, places, terms and events the fact sheet leaves out. The sheet wins when they differ. Wikis mix in fan jokes and memes: leave those out]' : '[Reference material]'}\n${truncate(refText, Number(s.refMaxChars) || 15000)}` : '',
             desc ? `[Description of this bot — do not repeat what it already says in full]\n${truncate(desc, 9000)}` : '',
             have.length ? `[Topics already in the linked lorebook — skip them]\n${truncate(have.map(x => `- ${x}`).join('\n'), 3000)}` : '',

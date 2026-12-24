@@ -226,7 +226,7 @@ async function runWholeCheck() {
         if (!shown.length) throw new Error('검사할 카드 내용이 없어요');
         const items = critItems(cd).filter(x => x.src === 'canon' || x.src === 'custom');
         const prompt = [
-            String(cd.refText || '').trim() ? `[Reference material]\n${truncate(cd.refText, 8000)}` : '[No reference material — judge canon only from the creator\'s direction and the card]',
+            String(cd.refText || '').trim() ? `[Reference material]\n${gradingRef(cd, char.name)}` : '[No reference material — judge canon only from the creator\'s direction; the card is not proof]',
             String(cd.authorNote || '').trim() ? `[Creator's note — intentional AU changes]\n${cd.authorNote}` : '',
             items.length ? `[Criteria sheet for this character]\n${items.map(x => `- ${x.text}`).join('\n')}` : '',
             timePointBlock(cd),

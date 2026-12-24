@@ -277,9 +277,14 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
     ].filter(Boolean).join('\n');
 
     const voiceBlock = voiceEvalBlock(charData, chatLog, useChat ? testLang : '');
-    const prompt = [
-        charData.refText?.trim() ? `[Reference material: ${char.name}]\n${truncate(charData.refText, Number(s.refMaxChars) || 15000)}` : '[No reference material — use the lorebook below as the reference]',
+    // every step (grading, both re-checks) reads this same block
+    const refBlockNow = () => [
+        charData.refText?.trim() ? `[Reference material: ${char.name}]\n${gradingRef(charData, char.name)}` : '[No reference material — use the lorebook below as the reference]',
         loreRef ? `[Linked lorebooks — this bot\'s world settings]\n${loreRef}` : '',
+    ].filter(Boolean).join('\n\n');
+    let refBlock = refBlockNow();
+    const promptNow = () => [
+        refBlock,
         charData.authorNote ? `[Creator's note — intentional AU / setting changes (do not deduct)]\n${charData.authorNote}` : '',
         nsfwEvalBlock(charData),
         `[Character card]\n${collectCard(char)}`,
@@ -290,19 +295,22 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
         'Now output the JSON evaluation.',
     ].filter(Boolean).join('\n\n');
 
+    let prompt = promptNow();
     try {
         let result;
         try {
             if (s.evalMode !== 'classic') {
                 if (!critItems(charData).some(x => x.src === 'canon' || x.src === 'custom')) {
-                    await generateCriteria(char, charData, { silent: true }); // fills charData.criteria
+                    await generateCriteria(char, charData, { silent: true }); // fills charData.criteria, and reads long material to the end
+                    refBlock = refBlockNow();
+                    prompt = promptNow();
                     toastr.info('평가 기준표를 처음 만들었어요. 준비 탭 → 평가 기준표에서 확인하고 고칠 수 있어요.', '봇 테스터', { timeOut: 9000 });
                 }
                 const items = critItems(charData);
                 const subq = !!(s.subQuestions && useChat && items.some(x => arr(x.qs).length));
                 const timeBlock = timePointBlock(charData);
                 const sheetPrompt = prompt.replace('Now output the JSON evaluation.', `${timeBlock ? `${timeBlock}\n\n` : ''}[CRITERIA SHEET — grade every item, nothing else]\n${criteriaPromptBlock(items, subq)}\n\nNow output the JSON.`);
-                const canonPool = [String(charData.refText || ''), String(loreRef || '')].join('\n').trim();
+                const canonPool = [String(charData.refText || ''), refBlock.startsWith('[No reference') ? '' : refBlock, String(loreRef || '')].join('\n').trim();
                 const critSystem = withCustom(criteriaEvalSystem(charData, { useChat, loreRef, marks, subq, canonRef: !!canonPool, timed: !!timeBlock }), 'eval');
                 let raw = await requestJsonComplete({ system: critSystem, prompt: sheetPrompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📋 기준표로 채점 중…' });
                 const spoilRaw = arr(raw?.spoilers);
@@ -326,12 +334,12 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                 if (useChat) raw = verifyPasses(items, raw, replies);
                 raw = applyCreatorMarks(items, raw, marks);
                 if (useChat && s.failRecheck) {
-                    try { raw = await recheckFails(items, raw, { char, charData, chatLog, profileId: s.evalProfile, marks }); }
+                    try { raw = await recheckFails(items, raw, { char, charData, chatLog, profileId: s.evalProfile, marks, refBlock }); }
                     catch (e3) { if (e3.message === '중단됨') throw e3; console.warn(LOG, 'fail re-check failed, keeping the grading as is', e3); }
                 }
                 let passCheck = s.passRecheck ? 'done' : 'off';
                 if (useChat && s.passRecheck) {
-                    try { raw = await recheckPasses(items, raw, { char, charData, chatLog, replies, profileId: s.evalProfile, marks, voiceBlock }); }
+                    try { raw = await recheckPasses(items, raw, { char, charData, chatLog, replies, profileId: s.evalProfile, marks, voiceBlock, refBlock }); }
                     catch (e4) { if (e4.message === '중단됨') throw e4; passCheck = 'failed'; console.warn(LOG, 'pass re-check failed, keeping the grading as is', e4); }
                 }
                 if (useChat && (s.failRecheck || s.passRecheck)) {

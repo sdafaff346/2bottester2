@@ -5,7 +5,7 @@ const { load } = require('./harness');
 
 const NAMES = ['stripReasoning', 'parseJsonLoose', 'parseJsonArrayLoose', 'truncate', 'hashText', 'BUILD_TEMPLATES', 'BUILD_MUST', 'buildRefKind', 'myTemplates', 'pickedMust', 'buildNsfwOn',
     'buildNsfwProfiles', 'buildVoiceProfiles', 'hasNsfwPaste', 'buildNsfwRule', 'buildFactsKey', 'buildChecks', 'factSheetSystem',
-    'FACT_SRC', 'FACT_SECTIONS', 'parseFactRows', 'factsForWriter', 'BUILD_DEPTH_RULE', 'BUILD_KNOWN_RULE', 'loreKeyConflicts', 'BUILD_REVIEW_KINDS', 'REVIEW_BASIS_RULE?', 'buildReviewSystem', 'countRules?', 'BUILD_OBEY_RULE?'];
+    'FACT_SRC', 'FACT_SECTIONS', 'parseFactRows', 'factsForWriter', 'BUILD_DEPTH_RULE', 'BUILD_KNOWN_RULE', 'loreKeyConflicts', 'BUILD_REVIEW_KINDS', 'REVIEW_BASIS_RULE?', 'buildReviewSystem', 'countRules?', 'BUILD_WRITE_RULES?', 'RULES_MANY?', 'LONE_BANS_FINE?', 'SCENE_SEC?', 'SCENES_PICK?'];
 const STUBS = `const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);
 const getSettings = () => globalThis.__btBuild.settings;
 const NSFW_LEVELS = { soft: { rule: 'SOFT-RULE' }, medium: { rule: 'MEDIUM-RULE' }, explicit: { rule: 'EXPLICIT-RULE' } };
@@ -97,17 +97,26 @@ test('규칙 점검: 시키는 말과 막는 말만 세고, 성격 묘사·대�
     }
     for (const t of ['- 존댓말 대신 반말을 써라.', '- 길게 설명하지 마라. 짧게 끊어 말해라.', '- Never gasp; write a slow blink.', '- Never write {{user}}\'s lines.', '- {{user}}의 행동을 정하지 마라.'])
         assert.strictEqual(n(t).lone.length, 0, t);
-    const many = f.buildChecks(Array(13).fill('- 짧게 말해라.').join('\n'), {});
-    assert.ok(many.some(c => !c.ok && c.label === '규칙 약 13개'));
+    const many = f.buildChecks(Array(19).fill('- 짧게 말해라.').join('\n'), {});
+    assert.ok(many.some(c => !c.ok && c.label === '규칙 약 19개'));
     assert.ok(f.buildChecks('- You MUST stay calm. NEVER shout.', {}).some(c => !c.ok && c.label.startsWith('대문자 강조')));
     assert.ok(f.buildChecks('', {}).every(c => c.ok));
+});
+
+test('v4.24.0 자동 점검: 말투가 촘촘한 카드의 고정 규칙 몇 개는 문제로 안 봄, 설명이 붙은 금지도 괜찮음', async () => {
+    const f = await get();
+    const card = ['- 존댓말을 쓰지 마라.', '- Never coin a new nickname.', '- 반말 금지', '- Never describe the hair tied in a normal scene. When it is tied, the act itself tells the reader the mode changed.'].join('\n');
+    assert.strictEqual(f.countRules(card).lone.length, 3);
+    assert.ok(f.buildChecks(card, {}).every(c => c.ok));
+    assert.ok(f.buildChecks(Array(6).fill('- 반말 금지').join('\n'), {}).some(c => !c.ok && c.label.startsWith('대안 없는 금지')));
 });
 
 test('틀: 규칙을 적게 시키고 피할 모습을 이름으로 적게 하지 않음', async () => {
     const f = await get();
     const all = JSON.stringify(f.BUILD_TEMPLATES) + JSON.stringify(f.BUILD_MUST);
     assert.ok(!/PROHIBITIONS|5-9|4-6 numbered|Not a \.\.\./.test(all));
-    assert.match(f.BUILD_OBEY_RULE, /about 8 rules/);
+    assert.match(f.BUILD_WRITE_RULES, /FROM SCENES, NOT LABELS/);
+    for (const t of Object.values(f.BUILD_TEMPLATES)) assert.ok(t.tok >= 800, '틀마다 길이 목표가 있음');
     for (const k of ['모순', '겹침', '대안 없는 금지']) assert.ok([...f.BUILD_REVIEW_KINDS].includes(k), k);
     assert.match(f.buildReviewSystem(), /NOT \[모순\]/); // a character's contradictions must survive the review
 });

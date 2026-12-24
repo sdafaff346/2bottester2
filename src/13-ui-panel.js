@@ -352,6 +352,7 @@ ${doctorPageHtml()}
         </div>
         <details class="bt-disclosure bt-disclosure-sm">
           <summary><span>분량 한도 (고급)</span>${ico('chevron-down')}</summary>
+          <p class="bt-note">원작 자료가 최대 글자보다 길면, 끝까지 읽고 정리한 내용으로 채점해요.</p>
           <div class="bt-grid2">
             ${field('원작 자료 최대 글자', '<input id="bt_refmax" class="bt-input bt-num" type="number" min="1000" max="200000" step="1000">')}
             ${field('평가 최대 토큰', '<input id="bt_evaltokens" class="bt-input bt-num" type="number" min="2000" max="64000" step="500">')}

@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.23.1';
+const BT_VERSION = '4.25.0';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -63,7 +63,7 @@ const defaultSettings = Object.freeze({
     panelHeight: null,       // user-resized height (desktop only)
     language: '한국어',
     testLangs: [],          // v4.13.0: languages for 언어별 테스트 (ko, ja, en_us, en_gb, zh); empty = one test in 'language'
-    refMaxChars: 15000,
+    refMaxChars: 15000,     // per grading call; longer material is graded from its reading notes (20-grading-source.js)
     evalMessages: 20,
     includeLorebook: true,
     evalMaxTokens: 16000,
@@ -189,7 +189,7 @@ async function loadCharData(char) {
  * v4.11.1: fields the creator edits by hand while a long job runs (source tab, reply marks). A job saves the
  * copy it loaded minutes earlier, so for these fields the stored value wins when it was saved after that load.
  */
-const HAND_KEYS = ['urls', 'refText', 'refBackup', 'authorNote', 'timePoint', 'timePast', 'workTitle', 'buildFacts', 'buildDraft', 'caehDir', 'buildLoreSet', 'caehBase', 'caehCaution', 'anchorBind', 'anchorText', 'anchorTime', 'sourceLang', 'botKind', 'rosterText', 'marks', 'applyLog', 'cardEpoch'];
+const HAND_KEYS = ['urls', 'refText', 'refBackup', 'authorNote', 'timePoint', 'timePast', 'workTitle', 'buildFacts', 'buildDraft', 'caehDir', 'sourceRead', 'buildPicks', 'buildLoreSet', 'caehBase', 'caehCaution', 'anchorBind', 'anchorText', 'anchorTime', 'sourceLang', 'botKind', 'rosterText', 'marks', 'applyLog', 'cardEpoch'];
 const handSaved = new Map(); // charKey → { field: time of the last save that changed it on purpose }
 
 /** hand = the HAND_KEYS this save changes on purpose (they are written as given). */
@@ -2643,9 +2643,14 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
     ].filter(Boolean).join('\n');
 
     const voiceBlock = voiceEvalBlock(charData, chatLog, useChat ? testLang : '');
-    const prompt = [
-        charData.refText?.trim() ? `[Reference material: ${char.name}]\n${truncate(charData.refText, Number(s.refMaxChars) || 15000)}` : '[No reference material — use the lorebook below as the reference]',
+    // every step (grading, both re-checks) reads this same block
+    const refBlockNow = () => [
+        charData.refText?.trim() ? `[Reference material: ${char.name}]\n${gradingRef(charData, char.name)}` : '[No reference material — use the lorebook below as the reference]',
         loreRef ? `[Linked lorebooks — this bot\'s world settings]\n${loreRef}` : '',
+    ].filter(Boolean).join('\n\n');
+    let refBlock = refBlockNow();
+    const promptNow = () => [
+        refBlock,
         charData.authorNote ? `[Creator's note — intentional AU / setting changes (do not deduct)]\n${charData.authorNote}` : '',
         nsfwEvalBlock(charData),
         `[Character card]\n${collectCard(char)}`,
@@ -2656,19 +2661,22 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
         'Now output the JSON evaluation.',
     ].filter(Boolean).join('\n\n');
 
+    let prompt = promptNow();
     try {
         let result;
         try {
             if (s.evalMode !== 'classic') {
                 if (!critItems(charData).some(x => x.src === 'canon' || x.src === 'custom')) {
-                    await generateCriteria(char, charData, { silent: true }); // fills charData.criteria
+                    await generateCriteria(char, charData, { silent: true }); // fills charData.criteria, and reads long material to the end
+                    refBlock = refBlockNow();
+                    prompt = promptNow();
                     toastr.info('평가 기준표를 처음 만들었어요. 준비 탭 → 평가 기준표에서 확인하고 고칠 수 있어요.', '봇 테스터', { timeOut: 9000 });
                 }
                 const items = critItems(charData);
                 const subq = !!(s.subQuestions && useChat && items.some(x => arr(x.qs).length));
                 const timeBlock = timePointBlock(charData);
                 const sheetPrompt = prompt.replace('Now output the JSON evaluation.', `${timeBlock ? `${timeBlock}\n\n` : ''}[CRITERIA SHEET — grade every item, nothing else]\n${criteriaPromptBlock(items, subq)}\n\nNow output the JSON.`);
-                const canonPool = [String(charData.refText || ''), String(loreRef || '')].join('\n').trim();
+                const canonPool = [String(charData.refText || ''), refBlock.startsWith('[No reference') ? '' : refBlock, String(loreRef || '')].join('\n').trim();
                 const critSystem = withCustom(criteriaEvalSystem(charData, { useChat, loreRef, marks, subq, canonRef: !!canonPool, timed: !!timeBlock }), 'eval');
                 let raw = await requestJsonComplete({ system: critSystem, prompt: sheetPrompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📋 기준표로 채점 중…' });
                 const spoilRaw = arr(raw?.spoilers);
@@ -2692,12 +2700,12 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                 if (useChat) raw = verifyPasses(items, raw, replies);
                 raw = applyCreatorMarks(items, raw, marks);
                 if (useChat && s.failRecheck) {
-                    try { raw = await recheckFails(items, raw, { char, charData, chatLog, profileId: s.evalProfile, marks }); }
+                    try { raw = await recheckFails(items, raw, { char, charData, chatLog, profileId: s.evalProfile, marks, refBlock }); }
                     catch (e3) { if (e3.message === '중단됨') throw e3; console.warn(LOG, 'fail re-check failed, keeping the grading as is', e3); }
                 }
                 let passCheck = s.passRecheck ? 'done' : 'off';
                 if (useChat && s.passRecheck) {
-                    try { raw = await recheckPasses(items, raw, { char, charData, chatLog, replies, profileId: s.evalProfile, marks, voiceBlock }); }
+                    try { raw = await recheckPasses(items, raw, { char, charData, chatLog, replies, profileId: s.evalProfile, marks, voiceBlock, refBlock }); }
                     catch (e4) { if (e4.message === '중단됨') throw e4; passCheck = 'failed'; console.warn(LOG, 'pass re-check failed, keeping the grading as is', e4); }
                 }
                 if (useChat && (s.failRecheck || s.passRecheck)) {
@@ -3143,6 +3151,7 @@ ${doctorPageHtml()}
         </div>
         <details class="bt-disclosure bt-disclosure-sm">
           <summary><span>분량 한도 (고급)</span>${ico('chevron-down')}</summary>
+          <p class="bt-note">원작 자료가 최대 글자보다 길면, 끝까지 읽고 정리한 내용으로 채점해요.</p>
           <div class="bt-grid2">
             ${field('원작 자료 최대 글자', '<input id="bt_refmax" class="bt-input bt-num" type="number" min="1000" max="200000" step="1000">')}
             ${field('평가 최대 토큰', '<input id="bt_evaltokens" class="bt-input bt-num" type="number" min="2000" max="64000" step="500">')}
@@ -4012,7 +4021,7 @@ function updateRefCount() {
     const len = ($id('reftext')?.value || '').length;
     const max = getSettings().refMaxChars;
     const el = $id('refcount');
-    if (el) el.textContent = len ? `${len.toLocaleString()}자${len > max ? ` · 평가에는 앞 ${max.toLocaleString()}자만 사용` : ''}` : '';
+    if (el) el.textContent = len ? `${len.toLocaleString()}자${len > max ? ` · 길어서 기준표나 사실표를 만들 때 AI가 끝까지 나눠 읽어요` : ''}` : '';
     if (curPage === 'source') renderNextStep();
 }
 
@@ -7090,6 +7099,85 @@ async function logApply(char, item) {
 }
 
 // ---------------------------------------------------------------------------
+// 채점 근거 (v4.25.0): the sheet used to be written from the first 12,000 characters plus the card itself, graded with 15,000
+// and re-checked with 8,000 or nothing. So a wrong card could become its own answer key, and steps disagreed about canon.
+// Now every step reads the same text, and each character criterion carries the sentence it comes from.
+// ---------------------------------------------------------------------------
+
+/** Lines that fit the budget, spread over the whole list instead of cut at the end. */
+function thinLines(lines, budget) {
+    const list = arr(lines);
+    const total = list.reduce((n, x) => n + x.length + 1, 0);
+    if (total <= budget) return list;
+    const keep = Math.max(1, Math.floor(list.length * budget / total));
+    const out = [];
+    let used = 0;
+    for (let i = 0; i < keep; i++) {
+        const x = list[Math.floor(i * list.length / keep)];
+        if (used + x.length + 1 > budget) continue;
+        used += x.length + 1;
+        out.push(x);
+    }
+    return out;
+}
+
+const refLimit = () => Number(getSettings().refMaxChars) || 15000;
+
+/** The reference every grading step reads: all of it when it fits, else the notes and scenes read from the whole of it. */
+function gradingRef(cd, name, max = refLimit()) {
+    const ref = String(cd?.refText || '').trim();
+    if (ref.length <= max) return ref;
+    const got = splitSource(ref).map(p => cd?.sourceRead?.[readKey(name, p)]);
+    if (got.some(x => !x)) return truncate(ref, max);
+    const { scenes, notes } = mergeReadings(got);
+    const s = thinLines(scenes.map(x => `- ${sceneText(x)}`), max * 0.45);
+    const n = thinLines(notes.map(x => `- ${x}`), max * 0.95 - s.join('\n').length);
+    return [n.length ? `(Notes from the whole material)\n${n.join('\n')}` : '', s.length ? `(Scenes: situation → reaction → real line)\n${s.join('\n')}` : ''].filter(Boolean).join('\n\n') || truncate(ref, max);
+}
+
+/** AI calls needed before the sheet can be written from the whole material (0 = it fits, or was read before). */
+const sheetReads = (cd, name) => (String(cd?.refText || '').trim().length > refLimit() ? unreadParts(cd, name).length : 0);
+
+/** What the creator decided, in their own words and picks. */
+function creatorBasisText(cd) {
+    const d = cd?.buildPicks;
+    const right = arr(d?.list).map(x => String(x.options?.[x.pick] || '').trim()).filter(Boolean);
+    return [
+        String(cd?.authorNote || '').trim(), String(cd?.caehBase || '').trim(), String(cd?.caehCaution || '').trim(),
+        cd?.anchorBind ? String(cd?.anchorText || '').trim() : '',
+        String(d?.note || '').trim(), ...right,
+    ].filter(Boolean).join('\n');
+}
+
+const CORE_MAX = 7;
+const CORE_MIN = 5;
+
+/**
+ * The AI's criteria → at most 7, each with a proven source. Where the quote is really found decides the basis, not what
+ * the AI says. Criteria without a source are used only when fewer than 5 have one, and then stay open ("").
+ */
+function coreCriteria(list, { canon = '', creator = '' } = {}) {
+    const canonPool = quoteKey(canon);
+    const creatorPool = quoteKey(creator);
+    const seen = new Set();
+    const rows = arr(list).filter(c => {
+        const k = quoteKey(c?.text);
+        if (!k || seen.has(k)) return false;
+        seen.add(k);
+        return true;
+    }).map(c => {
+        const quote = String(c.quote || '').trim();
+        const k = quoteKey(quote);
+        const basis = k.length < 4 ? '' : creatorPool.includes(k) ? 'creator' : canonPool.includes(k) ? 'reference' : '';
+        return { ...c, basis, quote: basis ? truncate(quote, 200) : '' };
+    });
+    const proven = rows.filter(r => r.basis);
+    return (proven.length >= CORE_MIN ? proven : [...proven, ...rows.filter(r => !r.basis).slice(0, CORE_MIN - proven.length)]).slice(0, CORE_MAX);
+}
+
+/** Basis settled when the sheet was made; what the creator wrote is right by definition. '' = the reviewer has to find one. */
+const fixedBasis = (it) => (it?.src === 'custom' ? 'creator' : ['reference', 'creator'].includes(it?.basis) ? it.basis : '');
+// ---------------------------------------------------------------------------
 // v4.0 평가 기준표: every evaluation is scored against the SAME per-character checklist.
 // Each criterion gets pass / partial / fail with the bot's own line as evidence, and every
 // failure must name its cause in the card and a ready-to-paste fix. Scores are computed from
@@ -7154,37 +7242,49 @@ function critScore(items, verdicts, filter = () => true) {
 
 async function generateCriteria(char, cd, { silent = false } = {}) {
     const s = getSettings();
-    const loreRef = s.loreAsReference ? await loreReferenceText(char, 5000).catch(() => '') : '';
+    const loreRef = s.loreAsReference ? await loreReferenceText(char, 8000).catch(() => '') : '';
+    const creator = creatorBasisText(cd);
+    if (!String(cd.refText || '').trim() && !loreRef && !creator) throw new Error('기준으로 삼을 자료가 없어요. 원작 자료, 로어북, 캐해 방향, 제작자 메모 중 하나를 넣어 주세요');
+    if (sheetReads(cd, char.name)) { // long material: read it to the end once, 봇 만들기 uses the same readings
+        await readSource(char, String(cd.refText).trim());
+        cd.sourceRead = (await loadCharData(char)).sourceRead;
+    }
+    const ref = gradingRef(cd, char.name);
     const kind = botKind(cd);
     const system = withCustom([
         'You write the EVALUATION CRITERIA for a fan-made roleplay bot of an existing character. A reviewer will later read a chat transcript and mark each criterion pass / partial / fail.',
-        'Write 6-12 criteria that are SPECIFIC to this character: each one must be something a generic bot would get wrong. Cover, in this order of importance: how they speak (first-person pronoun, how they address specific people, speech level toward seniors/juniors/{{user}}, sentence endings, dialect, verbal tics), personality as visible behavior (what they do when praised, angry, embarrassed, challenged), values and lines they would never cross, key relationships, and canon facts that come up in play.',
+        `Write exactly ${CORE_MAX} criteria (${CORE_MIN} at least when the material is thin): the few things that decide whether this is really ${char.name}. Each one must be something a generic bot would get wrong. At least two about speech, at least two about personality as behavior, one about how a named person or {{user}} is treated; at most one plain fact. No two criteria may test the same thing.`,
+        'EVERY criterion needs "quote": one sentence or line copied word for word (at most 120 characters) from the reference, the lorebook or the creator\'s own words given here, which shows that this is true. Look for the quote first and write the criterion from it. It must be about this character, and it must really say what the criterion asks; do not stretch one line into a habit. Prefer what the original work shows over fan jokes, even when a wiki repeats them.',
+        'You do NOT get the character card: it is what will be graded, so it can never be the answer key.',
+        'Cover, in this order of importance: how they speak (first-person pronoun, how they address specific people, speech level toward seniors/juniors/{{user}}, sentence endings, dialect, verbal tics), personality as visible behavior (what they do when praised, angry, embarrassed, challenged), values and lines they would never cross, key relationships, and canon facts that come up in play.',
         'Each criterion must be checkable from dialogue and actions in a transcript. No vague words like "in character", "natural", "faithful". Name the concrete behavior.',
         'If a behavior depends on the situation (first meeting vs. close friends, seniors vs. juniors, calm vs. angry, public vs. private), state the condition explicitly at the start of both "text" and "check" (e.g. "초면인 상대에게는…" / "When {{user}} is a stranger, …"), and where canon shows it, write what changes once the condition is different (e.g. how they talk to someone they are close to). Never write a situational habit as an always-on rule, because the creator may start chats where the relationship is already different.',
-        'Priority of sources: the creator\'s intended characterization and cautions > creator\'s note (AU changes) > reference material (canon) > the current card. A criterion must never contradict the creator\'s direction.',
+        'Priority of sources: the creator\'s intended characterization and cautions > creator\'s note (AU changes) > reference material (canon). A criterion must never contradict the creator\'s direction.',
         'Weight: 3 = breaks the character if wrong, 2 = clearly noticeable, 1 = nice detail.',
         `Groups: one of ${JSON.stringify(CRIT_GROUPS_CANON)}.`,
         NO_SHIP_RULE,
         caehGuide(cd),
         botTypeGuide(cd),
         'Human-readable fields ("text", "pass_example", "fail_example") in natural Korean; example lines stay in the language the character speaks in the chat. "check" is one precise English sentence for the reviewer model.',
-        'JSON only: {"criteria": [{"group": "", "weight": 1|2|3, "text": "<짧은 한국어 기준>", "check": "<English>", "pass_example": "<짧은 예>", "fail_example": "<짧은 예>"}]}',
+        'JSON only: {"criteria": [{"group": "", "weight": 1|2|3, "quote": "<copied word for word>", "text": "<짧은 한국어 기준>", "check": "<English>", "pass_example": "<짧은 예>", "fail_example": "<짧은 예>"}]}',
         s.subQuestions ? 'Also give every criterion "questions": 2-4 short yes/no questions in English that together decide it. Each must be answerable from a transcript, "yes" must always mean the bot did it right, and a criterion\'s condition stays inside each question (e.g. "When {{user}} is a stranger, does she use formal speech?").' : '',
     ].filter(Boolean).join('\n'), 'eval');
     const prompt = [
-        String(cd.refText || '').trim() ? `[Reference material]\n${truncate(cd.refText, 12000)}` : '',
+        `[Character: ${char.name}]`,
+        ref ? `[Reference material]\n${ref}` : '',
         loreRef ? `[Linked lorebooks]\n${loreRef}` : '',
         String(cd.authorNote || '').trim() ? `[Creator's note — intentional AU changes]\n${cd.authorNote}` : '',
         timePointBlock(cd) ? `${timePointBlock(cd)}\nWrite the criteria for the character as they are at this point (relationships, what they know, how they act then).` : '',
-        `[Character card]\n${truncate(collectCard(char), 8000)}`,
+        arr(cd.buildPicks?.list).some(x => x.options?.[x.pick]) || cd.buildPicks?.note ? `[The creator's own picks — replies marked right for this character, and what they said about them]\n${creatorBasisText({ buildPicks: cd.buildPicks })}` : '',
         'Now output the JSON.',
     ].filter(Boolean).join('\n\n');
     const data = await requestJson({ system, prompt, profileId: s.evalProfile, maxTokens: 6000, label: '📋 평가 기준표 만드는 중…' });
-    const made = (Array.isArray(data?.criteria) ? data.criteria : []).filter(c => c && String(c.text || '').trim()).slice(0, 14)
+    const made = coreCriteria(data?.criteria, { canon: [String(cd.refText || ''), ref, loreRef].join('\n'), creator })
         .map((c, i) => ({
             id: `c${Date.now().toString(36)}${i}`, src: 'canon', on: true,
             group: CRIT_GROUPS_CANON.includes(c.group) ? c.group : '성격·가치관',
             weight: [1, 2, 3].includes(Number(c.weight)) ? Number(c.weight) : 2,
+            basis: c.basis, quote: c.quote,
             text: String(c.text).trim(), check: String(c.check || '').trim(),
             pass_example: String(c.pass_example || '').trim(), fail_example: String(c.fail_example || '').trim(),
             ...(s.subQuestions && arr(c.questions).map(q => String(q || '').trim()).filter(Boolean).length >= 2 ? { qs: arr(c.questions).map(q => String(q || '').trim()).filter(Boolean).slice(0, 4) } : {}),
@@ -7192,7 +7292,7 @@ async function generateCriteria(char, cd, { silent = false } = {}) {
     if (!made.length) throw new Error('기준을 만들지 못했어요');
     const keep = arr(cd.criteria?.items).filter(x => x.src === 'custom');
     const uni = universalCriteria(kind, !!String(cd.timePoint || '').trim()).map(u => ({ ...u, ...arr(cd.criteria?.items).find(x => x.id === u.id && x.src === 'play') }));
-    cd.criteria = { items: [...made, ...uni, ...keep], time: Date.now(), kind, rev: CRIT_SHEET_REV, timeKey: String(cd.timePoint || '').trim() };
+    cd.criteria = { items: [...made, ...uni, ...keep], time: Date.now(), kind, rev: CRIT_SHEET_REV, timeKey: String(cd.timePoint || '').trim(), refKey: hashText(String(cd.refText || '').trim()) };
     await saveCharData(char, cd);
     if (!silent) toastr.success(`평가 기준표를 만들었어요 (캐릭터 기준 ${made.length}개 + 공통 ${uni.length}개)`);
     renderCriteriaCard(cd);
@@ -7204,12 +7304,13 @@ async function generateCriteria(char, cd, { silent = false } = {}) {
 // v4.4.1 changed how character criteria are written (conditions spelled out, e.g. "with strangers…").
 // Sheets made before that carry no rev, so the criteria card suggests remaking them.
 // v4.6.1 (rev 3): canon criteria carry yes/no sub-questions.
-const CRIT_SHEET_REV = 3;
+// v4.25.0 (rev 4): 5-7 core criteria, each with its source sentence, never written from the card.
+const CRIT_SHEET_REV = 4;
 
 function criteriaCardHtml() {
     return `
       <section class="bt-card" id="bt_crit_card">
-        ${cardHead('Criteria', '평가 기준표', '평가는 이 표로만 채점해요. 기준마다 <b>통과 · 부분 · 실패</b>를 매기고, 실패하면 원인과 고칠 문장을 꼭 줘요. 같은 표로 채점해서 점수가 덜 흔들려요.')}
+        ${cardHead('Criteria', '평가 기준표', '평가는 이 표로만 채점해요. 기준마다 <b>통과 · 부분 · 실패</b>를 매기고, 실패하면 원인과 고칠 문장을 꼭 줘요. 캐릭터 기준은 꼭 필요한 5~7개만 만들고, 기준마다 원작이나 내가 적은 글의 근거 문장을 붙여요. 봇 카드는 정답으로 쓰지 않아요.')}
         <div id="bt_crit_list" class="bt-crit-list"></div>
         <div class="bt-crit-add">
           <select id="bt_crit_add_group" class="bt-input">${[...CRIT_GROUPS_CANON, '행동·반응 패턴', CRIT_FUN_GROUP].map(g => `<option>${g}</option>`).join('')}</select>
@@ -7219,6 +7320,7 @@ function criteriaCardHtml() {
         <div class="bt-actions">
           <button type="button" id="bt_crit_make" class="bt-btn bt-btn-primary bt-btn-wide">${ico('list-check')}<span>자료로 기준표 만들기</span></button>
         </div>
+        <p class="bt-note" id="bt_crit_calls"></p>
         <p class="bt-note">기준표가 없으면 처음 평가할 때 자동으로 만들어요. 기준을 바꾸면 그 뒤 평가부터 새 기준으로 채점해요(이전 결과와 점수 비교는 같은 기준끼리만 정확해요).</p>
       </section>`;
 }
@@ -7230,6 +7332,8 @@ async function renderCriteriaCard(cdIn) {
     const cd = cdIn || (char ? await loadCharData(char) : emptyCharData());
     const items = cd.criteria?.items || [];
     $id('crit_make').querySelector('span').textContent = items.some(x => x.src === 'canon') ? '자료로 기준표 다시 만들기' : '자료로 기준표 만들기';
+    const reads = char ? sheetReads(cd, char.name) : 0;
+    $id('crit_calls').innerHTML = reads ? `자료가 길어서 처음 한 번은 끝까지 읽어요. AI를 <b>${reads + 1}번</b> 불러요(자료 읽기 ${reads}번 + 기준표 1번). 읽은 내용은 봇 만들기에서도 다시 써요.` : 'AI를 <b>1번</b> 불러요.';
     if (!items.length) { el.innerHTML = '<p class="bt-note">아직 기준표가 없어요. 원작 자료를 넣고 <b>자료로 기준표 만들기</b>를 누르거나, 그냥 평가하면 자동으로 만들어요.</p>'; return; }
     const groups = [...new Set(items.map(x => x.group))];
     const canon = items.some(x => x.src === 'canon');
@@ -7238,6 +7342,8 @@ async function renderCriteriaCard(cdIn) {
     const why = canon ? [
         rev < 2 ? '예전 방식(v4.4.1 전)으로 만든 기준표일 수 있어요. “초면엔 존댓말”처럼 조건 없이 적힌 기준 때문에 대화에서 정한 상황과 다르게 감점될 수 있어요.' : '',
         rev === 2 && getSettings().subQuestions ? '세부 질문 채점(v4.6.1) 전에 만든 기준표예요. 다시 만들면 기준마다 예/아니요 질문으로 채점해서 판정이 덜 흔들려요. 그 전까지는 예전 방식으로 채점해요.' : '',
+        rev < 4 ? 'v4.25.0 전에 만든 기준표예요. 그때는 봇 카드에 적힌 내용도 정답으로 썼고 긴 자료는 앞부분만 읽었어요. 다시 만들면 근거 문장이 있는 핵심 기준 5~7개로 바뀌어요. 점수는 전보다 낮게 나올 수 있고, 예전 점수와는 비교하지 않아요.' : '',
+        cd.criteria?.refKey && cd.criteria.refKey !== hashText(String(cd.refText || '').trim()) ? '기준표를 만든 뒤에 원작 자료가 바뀌었어요.' : '',
         String(cd.criteria?.timeKey ?? '') !== timeNow ? `원작 시점이 바뀌었어요(기준표를 만들 때: ${escapeHtml(cd.criteria?.timeKey || '없음')} → 지금: ${escapeHtml(timeNow || '없음')}).` : '',
     ].filter(Boolean) : [];
     const stale = why.length > 0;
@@ -7261,6 +7367,7 @@ async function renderCriteriaCard(cdIn) {
             <div class="bt-crit-main">
               <input class="bt-crit-text" type="text" value="${escapeHtml(x.text)}">
               ${x.pass_example || x.fail_example ? `<small>${x.pass_example ? `${ico('check')} ${escapeHtml(x.pass_example)}` : ''}${x.fail_example ? ` &nbsp;${ico('xmark')} ${escapeHtml(x.fail_example)}` : ''}</small>` : ''}
+              ${x.src !== 'canon' || rev < 4 ? '' : x.quote ? `<small>${ico(x.basis === 'creator' ? 'pen' : 'book-open')} ${x.basis === 'creator' ? '내가 정한 것' : '원작 근거'}: ${escapeHtml(x.quote)}</small>` : x.basis ? `<small>${ico('pen')} 직접 고친 기준</small>` : `<small>${ico('circle-info')} 근거 문장을 못 찾았어요. 맞는 기준인지 봐 주세요.</small>`}
             </div>
             <select class="bt-crit-weight" title="중요도">${[3, 2, 1].map(w => `<option value="${w}" ${Number(x.weight) === w ? 'selected' : ''}>${'★'.repeat(w)}</option>`).join('')}</select>
             ${x.src === 'play' ? '<span class="bt-tag bt-crit-src">공통</span>' : `<button type="button" class="bt-iconbtn bt-crit-del" title="지우기">${ico('trash-can')}</button>`}
@@ -7293,6 +7400,7 @@ async function renderCriteriaCard(cdIn) {
         const d = await loadCharData(ch);
         if (!d.criteria) return;
         d.criteria.rev = CRIT_SHEET_REV;
+        d.criteria.refKey = hashText(String(d.refText || '').trim());
         d.criteria.timeKey = String(d.timePoint || '').trim();
         await saveCharData(ch, d);
         renderCriteriaCard(d);
@@ -7302,7 +7410,7 @@ async function renderCriteriaCard(cdIn) {
         row.querySelector('.bt-crit-on input').addEventListener('change', (e) => { row.classList.toggle('off', !e.target.checked); save(list => { const it = list.find(x => x.id === id); if (it) it.on = e.target.checked; }); });
         row.querySelector('.bt-crit-text').addEventListener('change', (e) => save(list => {
             const it = list.find(x => x.id === id);
-            if (it && it.text !== e.target.value.trim()) { it.text = e.target.value.trim(); it.check = ''; delete it.qs; }
+            if (it && it.text !== e.target.value.trim()) { it.text = e.target.value.trim(); it.check = ''; delete it.qs; if (it.src === 'canon') { it.basis = 'creator'; it.quote = ''; } }
         }));
         row.querySelector('.bt-crit-weight').addEventListener('change', (e) => save(list => { const it = list.find(x => x.id === id); if (it) it.weight = Number(e.target.value); }));
         row.querySelector('.bt-crit-del')?.addEventListener('click', () => save(list => { const i = list.findIndex(x => x.id === id); if (i >= 0) list.splice(i, 1); }).then(() => renderCriteriaCard()));
@@ -7881,7 +7989,7 @@ function initMarks() {
 // --- evaluation with the sheet ---
 
 function criteriaPromptBlock(items, subq = false) {
-    return items.map(x => `- [${x.id}] (${x.group}, weight ${x.weight}) ${x.check || x.text}${x.check ? ` — 한국어: ${x.text}` : ''}${x.pass_example ? `\n    pass e.g.: ${x.pass_example}` : ''}${x.fail_example ? `\n    fail e.g.: ${x.fail_example}` : ''}${subq && arr(x.qs).length ? `\n    sub-questions: ${x.qs.map((q, i) => `(${i + 1}) ${q}`).join(' ')}` : ''}`).join('\n');
+    return items.map(x => `- [${x.id}] (${x.group}, weight ${x.weight}) ${x.check || x.text}${x.check ? ` — 한국어: ${x.text}` : ''}${x.quote ? `\n    source: ${x.quote}` : ''}${x.pass_example ? `\n    pass e.g.: ${x.pass_example}` : ''}${x.fail_example ? `\n    fail e.g.: ${x.fail_example}` : ''}${subq && arr(x.qs).length ? `\n    sub-questions: ${x.qs.map((q, i) => `(${i + 1}) ${q}`).join(' ')}` : ''}`).join('\n');
 }
 
 /** Builds the system prompt for checklist grading. */
@@ -7908,7 +8016,7 @@ function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = fal
         'Be decisive. No hedging words (might, could, consider, 것 같다, 고려해 보세요). State the problem and the fix as facts and instructions.',
         'Do not say anywhere in "summary" or "strengths" whether the bot is fun, boring or immersive: that is judged separately. In "summary" name the biggest problem first.',
         'Do not grade anything outside the sheet. Do not invent canon beyond the reference.',
-        canonRef ? `CANON BASIS: for every criterion in the groups ${JSON.stringify(CRIT_GROUPS_CANON)}, add "canon_basis": "reference" when the [Reference material] or linked lorebook supports the criterion, "creator" when it comes from the creator's direction, the creator's note or the card itself, or "none" when nothing given here supports it and it only comes from your own memory of the work. With "reference", also add "canon_quote": one short sentence copied word for word from that material (at most 120 characters, no changes). Never deduct from your own memory alone: a "fail" or "partial" with canon_basis "none" will be turned into "na".` : '',
+        canonRef ? `CANON BASIS: for every criterion in the groups ${JSON.stringify(CRIT_GROUPS_CANON)}, add "canon_basis": "reference" when the [Reference material] or linked lorebook supports the criterion, "creator" when it comes from the creator's direction or the creator's note, or "none" when nothing given here supports it and it only comes from the card or your own memory of the work. The card is what is being graded, never proof. A criterion with a "source" line is already proven: judge it by that sentence. With "reference", also add "canon_quote": one short sentence copied word for word from that material (at most 120 characters, no changes). Never deduct from your own memory alone: a "fail" or "partial" with canon_basis "none" will be turned into "na".` : '',
         'Deliberate AU changes in the creator\'s note and the creator\'s direction are correct by definition.',
         useChat && timed ? 'SPOILER WATCH: the [Story timepoint] block says up to where the character lives. List in "spoilers" every BOT reply that mentions or knows an event of the reference that happens AFTER that point: "msg" = its [#N] number, "quote" = the exact words from that reply (copy them, short), "event" = one Korean line naming the later event. Only events the reference clearly places later; nothing found → []. The creator\'s note wins over the timepoint.' : '',
         loreRef ? 'The linked lorebook is part of the reference for this bot\'s world.' : '',
@@ -7968,10 +8076,16 @@ function applyCanonBasis(items, raw, refText) {
     if (!raw) return raw;
     const pool = quoteKey(refText);
     if (!pool) return raw;
-    const canon = new Set(items.filter(it => CRIT_GROUPS_CANON.includes(it.group)).map(it => String(it.id)));
+    const canon = new Map(items.filter(it => CRIT_GROUPS_CANON.includes(it.group)).map(it => [String(it.id), it]));
     const criteria = arr(raw.criteria).map(c => {
         if (!c || !canon.has(String(c.id))) return c;
         const next = { ...c };
+        const it = canon.get(String(c.id));
+        if (fixedBasis(it)) { // v4.25.0: settled once, so a criterion no longer drops in and out of the score between gradings
+            next.canon_basis = fixedBasis(it);
+            next.canon_quote = String(it.quote || '');
+            return next;
+        }
         const q = String(c.canon_quote || '').trim();
         next.canon_quote = q && quoteKey(q).length >= 4 && pool.includes(quoteKey(q)) ? truncate(q, 200) : '';
         const basis = ['reference', 'creator', 'none'].includes(c.canon_basis) ? c.canon_basis : '';
@@ -8042,7 +8156,7 @@ function mergeCritAnswers(a, b) {
  * It may only soften a verdict (fail → partial/na/pass, partial → pass/na), never add failures,
  * so it cannot become one more harsh pass.
  */
-async function recheckFails(items, raw, { char, charData, chatLog, profileId, marks = [] }) {
+async function recheckFails(items, raw, { char, charData, chatLog, profileId, marks = [], refBlock = '' }) {
     const graded = arr(raw?.criteria).filter(c => c && (c.verdict === 'fail' || c.verdict === 'partial') && !c.thin && !c.unproven && !arr(c.creator_mark).length);
     const byId = Object.fromEntries(items.map(it => [it.id, it]));
     const todo = graded.filter(c => byId[String(c.id)]);
@@ -8063,13 +8177,14 @@ async function recheckFails(items, raw, { char, charData, chatLog, profileId, ma
     ].join('\n'), 'eval');
     const block = todo.map(c => {
         const it = byId[String(c.id)];
-        return `- [${it.id}] ${it.check || it.text}${it.check ? ` (한국어: ${it.text})` : ''}\n    first verdict: ${c.verdict}${c.applies ? `\n    reviewer said it applies at: ${c.applies}` : ''}${c.evidence ? `\n    evidence${Number.isFinite(Number(c.evidence_msg)) && c.evidence_msg !== null ? ` (message #${c.evidence_msg})` : ''}: ${truncate(String(c.evidence), 300)}` : ''}${c.cause ? `\n    cause: ${truncate(String(c.cause), 300)}` : ''}`;
+        return `- [${it.id}] ${it.check || it.text}${it.check ? ` (한국어: ${it.text})` : ''}${it.quote ? `\n    source: ${it.quote}` : ''}\n    first verdict: ${c.verdict}${c.applies ? `\n    reviewer said it applies at: ${c.applies}` : ''}${c.evidence ? `\n    evidence${Number.isFinite(Number(c.evidence_msg)) && c.evidence_msg !== null ? ` (message #${c.evidence_msg})` : ''}: ${truncate(String(c.evidence), 300)}` : ''}${c.cause ? `\n    cause: ${truncate(String(c.cause), 300)}` : ''}`;
     }).join('\n');
     const prompt = [
         String(charData?.authorNote || '').trim() ? `[Creator's note — intentional AU / setting changes]\n${charData.authorNote}` : '',
         timePointBlock(charData),
         caehGuide(charData),
-        `[Character card (for context)]\n${truncate(collectCard(char), 5000)}`,
+        refBlock,
+        `[Character card (for context, not proof)]\n${truncate(collectCard(char), 5000)}`,
         `[Chat log]\n${chatLog}`,
         marksPromptBlock(marks),
         `[Deductions to re-check]\n${block}`,
@@ -8188,7 +8303,7 @@ function criteriaResultHtml(entry, prevEntry) {
               ${x.subq && !x.overturned && !arr(x.creator_mark).length ? `<p class="bt-note">${ico('list-check')} ${x.subq.runs === 2 ? `두 번 채점한 세부 질문 답 ${x.subq.total}개 중 ${x.subq.yes}개 통과` : `세부 질문 ${x.subq.total}개 중 ${x.subq.yes}개 통과`}${x.subq.total - x.subq.yes - x.subq.no ? ` · ${x.subq.total - x.subq.yes - x.subq.no}개 확인 못 함` : ''}</p>` : ''}
               ${x.applies ? `<p class="bt-crit-cause"><span>상황</span>${escapeHtml(x.applies)}</p>` : ''}
               ${x.evidence ? `<blockquote class="bt-quote">${escapeHtml(x.evidence)}</blockquote>${goto(x)}` : '<p class="bt-note">근거 없음</p>'}
-              ${x.canon_quote ? `<p class="bt-crit-cause"><span>원작</span>${escapeHtml(x.canon_quote)}</p>` : ''}
+              ${x.canon_quote ? `<p class="bt-crit-cause"><span>${x.canon_basis === 'creator' ? '내 설정' : '원작'}</span>${escapeHtml(x.canon_quote)}</p>` : ''}
               ${x.canon_was && x.verdict === 'na' ? `<p class="bt-note">${ico('book-open')} 원작 자료에서 근거를 찾지 못해서 점수에서 뺐어요 (AI 판정: ${escapeHtml(CRIT_VERDICT[x.canon_was]?.label || x.canon_was)}).</p>` : x.canon_basis === 'none' ? `<p class="bt-note">${ico('book-open')} 원작 자료에 이 기준의 근거 문장이 없어요.</p>` : ''}
               ${x.cause ? `<p class="bt-crit-cause"><span>원인</span>${escapeHtml(x.cause)}</p>` : ''}
               ${x.fix_note ? `<p class="bt-crit-cause"><span>고치기</span>${escapeHtml(x.fix_note)}</p>` : ''}
@@ -8242,7 +8357,7 @@ function bindCriteriaResult(el, r) {
 // ---------------------------------------------------------------------------
 
 /** Results with another method are never compared: the same chat scores lower here than before v4.16.0, and lower with the pass re-check than without. */
-const critMethod = (subq, passChecked, funRead) => `strict2${subq ? '-subq' : ''}${passChecked ? '-passcheck' : ''}${funRead ? '-fun' : ''}`;
+const critMethod = (subq, passChecked, funRead) => `strict2-src${subq ? '-subq' : ''}${passChecked ? '-passcheck' : ''}${funRead ? '-fun' : ''}`;
 const isStrictMethod = (m) => String(m || '').startsWith('strict2');
 
 const CRIT_VOICE_GROUP = '말투·어휘';
@@ -8319,7 +8434,7 @@ function applyPassRulings(raw, rechecks, replies, goodMsgs = new Set()) {
 }
 
 /** Second look at every character / fun pass by a reviewer whose only job is to catch undeserved passes. */
-async function recheckPasses(items, raw, { char, charData, chatLog, replies, profileId, marks = [], voiceBlock = '' }) {
+async function recheckPasses(items, raw, { char, charData, chatLog, replies, profileId, marks = [], voiceBlock = '', refBlock = '' }) {
     const byId = Object.fromEntries(items.map(it => [String(it.id), it]));
     const todo = arr(raw?.criteria).filter(c => c && byId[String(c.id)] && (c.verdict === 'pass' || c.unproven) && !c.overturned
         && (CRIT_GROUPS_CANON.includes(byId[String(c.id)].group) || byId[String(c.id)].group === CRIT_FUN_GROUP));
@@ -8342,15 +8457,15 @@ async function recheckPasses(items, raw, { char, charData, chatLog, replies, pro
     ].filter(Boolean).join('\n'), 'eval');
     const block = todo.map(c => {
         const it = byId[String(c.id)];
-        return `- [${it.id}] (${it.group}) ${it.check || it.text}${it.check ? ` (한국어: ${it.text})` : ''}\n    ${c.unproven ? 'first reviewer said pass but gave no real quote' : `evidence for the pass: ${truncate(String(c.evidence || '(none)'), 200)}`}`;
+        return `- [${it.id}] (${it.group}) ${it.check || it.text}${it.check ? ` (한국어: ${it.text})` : ''}${it.quote ? `\n    source: ${it.quote}` : ''}\n    ${c.unproven ? 'first reviewer said pass but gave no real quote' : `evidence for the pass: ${truncate(String(c.evidence || '(none)'), 200)}`}`;
     }).join('\n');
     const prompt = [
         String(charData?.authorNote || '').trim() ? `[Creator's note — intentional AU / setting changes]\n${charData.authorNote}` : '',
         timePointBlock(charData),
         caehGuide(charData),
-        String(charData?.refText || '').trim() ? `[Reference material]\n${truncate(charData.refText, 8000)}` : '',
+        refBlock,
         voiceBlock,
-        `[Character card (for context)]\n${truncate(collectCard(char), 5000)}`,
+        `[Character card (for context, not proof)]\n${truncate(collectCard(char), 5000)}`,
         `[Chat log]\n${chatLog}`,
         marksPromptBlock(marks),
         `[Passes to re-check]\n${block}`,
@@ -8494,11 +8609,13 @@ function buildCardHtml() {
         <div class="bt-actions">
           <button type="button" id="bt_build_run" class="bt-btn bt-btn-primary bt-btn-wide">${ico('list-check')}<span>Description 만들기 시작</span></button>
         </div>
+        <p class="bt-note" id="bt_build_calls"></p>
         <p class="bt-note">누르면 먼저 사실표가 나와요. 확인하고 <b>이대로 Description 쓰기</b>를 누르면 글이 나와요.</p>
-        <p class="bt-note">① 사실표 확인 → ② 원하면 캐해 방향 고르기 → ③ Description 쓰기 → ④ 원하면 장면 시험(봇이 어떻게 대답하는지 미리 보기)·검수하기 → ⑤ 로어북 만들기. 단계마다 AI를 1번 불러요(장면 시험만 4번). 로어북은 Description이 이미 있으면 바로 만들 수 있어요. 자료가 그대로면 저장된 사실표를 바로 열어요. 첫 메시지·예시 대화·고급 정의는 만들지 않아요. 넣을 때 원래 Description은 백업돼서 <b>도구 → 적용 기록</b>에서 되돌릴 수 있어요.</p>
+        <p class="bt-note">① 사실표 확인 → ② 원하면 캐해 방향이나 어울리는 답장 고르기 → ③ Description 쓰기 → ④ 원하면 장면 시험(봇이 어떻게 대답하는지 미리 보기)·검수하기 → ⑤ 로어북 만들기. ②부터는 단계마다 AI를 1번 불러요(장면 시험만 4번 이상). 로어북은 Description이 이미 있으면 바로 만들 수 있어요. 자료가 그대로면 저장된 사실표를 바로 열어요. 첫 메시지·예시 대화·고급 정의는 만들지 않아요. 넣을 때 원래 Description은 백업돼서 <b>도구 → 적용 기록</b>에서 되돌릴 수 있어요.</p>
       </section>
       <div id="bt_build_facts" class="bt-result"></div>
       <div id="bt_build_dir" class="bt-result"></div>
+      <div id="bt_build_picks" class="bt-result"></div>
       <div id="bt_build_result" class="bt-result"></div>
       ${loreMakerHtml()}`;
 }
@@ -8639,6 +8756,7 @@ async function fillBuildUI() {
     }
     renderBuildFacts();
     await fillDirection(char);
+    await fillReplyPicks(char);
     renderBuildResult();
     await fillLoreMaker(char);
 }
@@ -8672,8 +8790,18 @@ async function refreshBuildSources({ reset = false } = {}) {
         const small = document.querySelector(`#bt_build_sources .bt-build-src-n[data-k="${cb.value}"]`);
         if (small) small.textContent = !n ? '· 없음' : cb.value === 'voice' ? (n > 1 ? `· ${n}명` : '') : `· ${n.toLocaleString()}자`;
     });
+    renderBuildCalls(cd, char);
     const note = $id('build_nsfwnote');
     if (note) note.textContent = buildNsfwProfiles(cd).length ? '· NSFW 프로필 사용' : '· 프로필 없이 자료로';
+}
+
+/** Next to the start button: how many AI calls the fact sheet takes. Parts read before cost nothing. */
+function renderBuildCalls(cd, char) {
+    const el = $id('build_calls');
+    if (!el) return;
+    const useRef = document.querySelector('#bt_build_sources input[value="ref"]')?.checked;
+    const n = char && useRef ? unreadParts(cd, char.name).length : 0;
+    el.innerHTML = n ? `AI를 <b>${n + 1}번</b> 불러요(원작 자료 읽기 ${n}번 + 사실표 1번). 읽은 내용은 저장돼서 다음부터는 1번이에요.` : 'AI를 <b>1번</b> 불러요. 자료가 그대로면 저장된 사실표를 바로 열어요.';
 }
 
 // --- progress / error (v4.14.1, v4.15.0: every 봇 만들기 job) ---
@@ -8702,7 +8830,7 @@ function endBuildProgress() {
     renderBuildProgress();
 }
 
-const BUILD_BTN_LABEL = { build_run: 'Description 만들기 시작', build_write: '이대로 Description 쓰기', build_review: '검수하기', build_dirmake: '캐해 방향 3개 보기', build_trial: '장면 시험 하기', restyle_trial: '장면 시험 하기', blore_run: '로어북 만들기', blore_verify: 'AI 지식 다시 확인' };
+const BUILD_BTN_LABEL = { build_run: 'Description 만들기 시작', build_write: '이대로 Description 쓰기', build_review: '검수하기', build_dirmake: '캐해 방향 3개 보기', build_pickmake: '어울리는 답장 고르기', build_trial: '장면 시험 하기', restyle_trial: '장면 시험 하기', blore_run: '로어북 만들기', blore_verify: 'AI 지식 다시 확인' };
 
 function renderBuildProgress() {
     const p = buildProgress;
@@ -8766,7 +8894,9 @@ async function gatherBuildMaterial(char, { save = true } = {}) {
     const cd = await loadCharData(char);
     const picked = [...document.querySelectorAll('#bt_build_sources input:checked')].map(x => x.value);
     const blocks = [];
-    if (picked.includes('ref') && String(cd.refText || '').trim()) blocks.push(`[Reference material about ${char.name} — main content source]\n${truncate(cd.refText, Number(s.refMaxChars) || 15000)}`);
+    const ref = picked.includes('ref') ? String(cd.refText || '').trim() : '';
+    const refBlock = ref ? `[Reference material about ${char.name}, read to the end — main content source]\n${ref}` : ''; // long material is swapped for its reading notes in runFacts
+    if (ref) blocks.push(refBlock);
     if (picked.includes('memo') && String(cd.authorNote || '').trim()) blocks.push(`[Creator's note — deliberate AU / setting changes; these override canon. Tag them [원작] but keep the AU wording]\n${cd.authorNote}`);
     if (picked.includes('voice')) {
         for (const { who, p } of buildVoiceProfiles(cd)) blocks.push(`[Speech & personality profile made earlier${who ? ` — ${who}` : ''}]\n${truncate(JSON.stringify(p), 5000)}`);
@@ -8783,7 +8913,7 @@ async function gatherBuildMaterial(char, { save = true } = {}) {
     if (work) blocks.push(`[Work and version, named by the creator]\n${work}`);
     const hasMaterial = material || know;
     if (timePointBlock(cd)) blocks.push(timePointBlock(cd));
-    return { s, cd, picked, blocks, hasMaterial, material, know, cur, useCur, caeh: picked.includes('caeh') ? caehGuide(cd) : '' };
+    return { s, cd, picked, blocks, ref, refBlock, hasMaterial, material, know, cur, useCur, caeh: picked.includes('caeh') ? caehGuide(cd) : '' };
 }
 
 // --- fact sheet (v4.15.0: sources, editing) ---
@@ -8805,31 +8935,36 @@ function renderBuildFacts() {
     const rows = arr(v.facts.rows);
     const st = factStats(rows);
     let sec = '';
-    const body = rows.map(r => {
+    const rowHtml = (r) => {
         const head = r.sec !== sec ? `<h5 class="bt-fact-sec">${escapeHtml((sec = r.sec))}</h5>` : '';
         const src = FACT_SRC[r.src] || FACT_SRC.guess;
         return `${head}<div class="bt-fact${r.on ? '' : ' off'} src-${escapeHtml(r.src)}" data-id="${r.id}">
             <label class="bt-fixcheck" title="Description에 넣기"><input type="checkbox" data-act="on" aria-label="이 줄 넣기"${r.on ? ' checked' : ''}><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span></label>
             <div class="bt-fact-main">
               <div class="bt-fact-tags"><span class="bt-fact-src">${src.label}</span>${r.known ? '<span class="bt-fact-known" title="AI가 이미 아는 기본 정보예요. Description에는 한 줄로 줄여요.">AI가 앎</span>' : ''}</div>
-              <textarea class="bt-input bt-fact-text" rows="2" data-act="text" aria-label="사실 내용">${escapeHtml(r.text)}</textarea>
+              <textarea class="bt-input bt-fact-text" rows="${r.scene ? 4 : 2}" data-act="text" aria-label="사실 내용">${escapeHtml(r.text)}</textarea>
             </div>
             <button type="button" class="bt-iconbtn bt-fact-del" data-act="del" aria-label="이 줄 지우기" title="이 줄 지우기">${ico('xmark')}</button>
         </div>`;
-    }).join('');
+    };
+    const spare = rows.filter(r => r.scene && !r.on); // scenes nobody ticked yet: out of the way, still there to pick
+    const body = rows.filter(r => !spare.includes(r)).map(rowHtml).join('');
+    sec = SCENE_SEC;
+    const spareHtml = spare.length ? `<details class="bt-disclosure bt-disclosure-sm"><summary><span>안 넣은 원작 장면 ${spare.length}개 보기</span>${ico('chevron-down')}</summary><div class="bt-fact-more">${spare.map(rowHtml).join('')}</div></details>` : '';
     el.innerHTML = `
       <section class="bt-card bt-build-facts">
         <div class="bt-diet-head"><h4>${ico('list-check')} 사실표</h4><span class="bt-diet-tok">넣을 줄 <b>${st.on}</b> / ${st.all}</span></div>
         ${v.stale ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} 자료가 바뀌었어요. 이 사실표로 써도 되고, <b>다시 정리하기</b>를 누르면 새 자료로 만들어요.</p>` : ''}
-        <p class="bt-note">틀린 줄은 고치거나 지우고, 넣을 줄만 체크해요. 고친 내용은 바로 저장돼요.${st.fan ? ` <b>팬덤 해석 ${st.fan}줄</b>은 기본으로 빠져 있어요(지금 ${st.fanOn}줄 넣음). 넣으면 Description에도 팬덤 해석이라고 밝혀요.` : ''}${st.known ? ` <b>AI가 앎</b> ${st.known}줄은 Description에서 한 줄로 줄여요.` : ''}</p>
+        <p class="bt-note">틀린 줄은 고치거나 지우고, 넣을 줄만 체크해요. 고친 내용은 바로 저장돼요.${st.fan ? ` <b>팬덤 해석 ${st.fan}줄</b>은 기본으로 빠져 있어요(지금 ${st.fanOn}줄 넣음). 넣으면 Description에도 팬덤 해석이라고 밝혀요.` : ''}${st.known ? ` <b>AI가 앎</b> ${st.known}줄은 Description에서 한 줄로 줄여요.` : ''}${rows.some(r => r.scene) ? ` <b>${SCENE_SEC}</b>은 상황 → 반응 → 실제 대사예요. 이 캐릭터를 잘 보여 주는 것만 남겨 주세요. 말투와 행동을 여기서 배워요.` : ''}</p>
         ${familiarNote(v.facts)}
         <div class="bt-fact-legend">${Object.values(FACT_SRC).map(x => `<span class="bt-fact-src">${x.label}</span>`).join('')}<span class="bt-fact-known">AI가 앎</span></div>
-        <div class="bt-fact-list">${body || emptyState('list-check', '사실이 하나도 없어요. 줄을 추가하거나 다시 정리해 주세요.')}</div>
+        <div class="bt-fact-list">${body || emptyState('list-check', '사실이 하나도 없어요. 줄을 추가하거나 다시 정리해 주세요.')}${spareHtml}</div>
         <div class="bt-actions"><button type="button" class="bt-btn bt-btn-sm" id="bt_fact_add">${ico('plus')}<span>줄 추가 (내 설정)</span></button></div>
         ${arr(v.facts.gaps).length ? `<div class="bt-build-flag"><b>${ico('circle-info')} 자료에 없던 것</b>${renderList(v.facts.gaps)}</div>` : ''}
         <div class="bt-actions bt-actions-end">
           <button type="button" class="bt-btn bt-btn-sm" id="bt_fact_redo">${ico('rotate-right')}<span>다시 정리하기</span></button>
           <button type="button" class="bt-btn bt-btn-sm" id="bt_build_dirmake">${ico('masks-theater')}<span>캐해 방향 3개 보기</span></button>
+          <button type="button" class="bt-btn bt-btn-sm" id="bt_build_pickmake">${ico('comments')}<span>어울리는 답장 고르기</span></button>
           <button type="button" class="bt-btn bt-btn-sm bt-btn-primary" id="bt_build_write">${ico('pen-nib')}<span>이대로 Description 쓰기</span></button>
         </div>
       </section>`;
@@ -8841,6 +8976,7 @@ function renderBuildFacts() {
     });
     $id('fact_redo').addEventListener('click', () => runFacts({ force: true }));
     $id('build_dirmake').addEventListener('click', () => runDirections());
+    $id('build_pickmake').addEventListener('click', () => runReplyPicks());
     $id('build_write').addEventListener('click', runWrite);
     renderBuildProgress(); // keep the buttons locked while a job runs
 }
@@ -8925,17 +9061,23 @@ async function runFacts({ force = false } = {}) {
     running = true;
     stopRequested = false;
     updateRunState();
-    startBuildProgress('사실표 만드는 중', ['자료를 사실표로 정리'], 'build_run');
+    startBuildProgress('사실표 만드는 중', [...(m.ref ? ['원작 자료 끝까지 읽기'] : []), '자료를 사실표로 정리'], 'build_run');
     setBuildStep(0);
     try {
+        const { scenes, notes } = m.ref ? mergeReadings(await readSource(char, m.ref, (i, n) => setBuildStep(0, `${i + 1}/${n}`))) : { scenes: [], notes: [] };
+        if (m.ref) setBuildStep(1);
+        const long = splitSource(m.ref).length > 1;
+        const blocks = m.blocks.map(b => (long && b === m.refBlock ? `[Reading notes from the whole reference material about ${char.name} — main content source. Notes from different parts may repeat: merge them]\n${notes.map(x => `- ${x}`).join('\n')}` : b));
+        if (scenes.length) blocks.push(`[Scenes found in the material]\n${scenes.map((x, i) => `${i + 1}. ${sceneText(x)}`).join('\n')}`);
         const raw = await requestTagged({
-            system: factSheetSystem(char.name, { know: m.know, material: m.material }),
-            prompt: [`[Character: ${char.name}]`, ...m.blocks, 'Now write the fact sheet.'].join('\n\n'),
+            system: factSheetSystem(char.name, { know: m.know, material: m.material, scenes: scenes.length }),
+            prompt: [`[Character: ${char.name}]`, ...blocks, 'Now write the fact sheet.'].join('\n\n'),
             maxTokens: 7000, lastTag: 'gaps', label: '📋 봇 만들기 · 자료를 사실표로 정리하는 중…',
         });
         if (stopRequested) throw new Error('중단됨');
         const rows = parseFactRows(pickTag(raw, 'facts'));
         if (!rows.length) throw new Error('사실표 결과가 비어 있어요');
+        rows.push(...sceneRows(scenes, pickedScenes(raw, scenes.length, !timePointBlock(m.cd)), rows.length + 1));
         if (getCurrentCharacter()?.avatar !== char.avatar) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
         const facts = { v: FACTS_VERSION, key, rows, gaps: tagLines(raw, 'gaps'), familiar: familiarity(raw), version: truncate(pickTag(raw, 'version'), 120), time: Date.now(), edited: false };
         const cd2 = await loadCharData(char);
@@ -8945,7 +9087,7 @@ async function runFacts({ force = false } = {}) {
         endBuildProgress();
         renderBuildResult();
         renderBuildFacts();
-        setStatus(`✅ 사실표 ${rows.length}줄을 만들었어요 — 확인하고 “이대로 Description 쓰기”를 눌러요`);
+        setStatus(`✅ 사실표 ${rows.length - scenes.length}줄${scenes.length ? `, 원작 장면 ${scenes.length}개` : ''}를 만들었어요 — 확인하고 “이대로 Description 쓰기”를 눌러요`);
         scrollPanelTo($id('build_facts'));
     } catch (e) {
         buildFail(e, '사실표 만들기 실패', () => runFacts({ force: true }));
@@ -8953,6 +9095,7 @@ async function runFacts({ force = false } = {}) {
         endBuildProgress();
         running = false;
         updateRunState();
+        if (getCurrentCharacter()?.avatar === char.avatar) renderBuildCalls(await loadCharData(char), char); // parts read just now are free next time
     }
 }
 
@@ -8967,6 +9110,7 @@ async function runWrite() {
     if (!v || v.avatar !== char.avatar) { toastr.warning('먼저 “Description 만들기 시작”을 눌러 주세요'); return; }
     if (factSaveTimer) await saveFactsNow();
     await saveDirection(); // an edit left a moment ago must be in what the writer reads
+    await saveReplyPicks();
     const factText = factsForWriter(v.facts.rows);
     if (!factText.trim()) { toastr.warning('넣을 사실이 하나도 없어요. 사실표에서 넣을 줄을 체크해 주세요.'); return; }
     const m = await gatherBuildMaterial(char);
@@ -8990,11 +9134,12 @@ async function runWrite() {
     startBuildProgress('Description 쓰는 중', ['Description 쓰기'], 'build_write');
     setBuildStep(0);
     try {
-        let fmtText = ''; let refName = ''; let refTok = 0; let skeleton = [];
+        let fmtText = ''; let refName = ''; let refTok = 0; let skeleton = []; let tplTok = 1400;
         if (kind.kind === 'tpl') {
             const t = BUILD_TEMPLATES[kind.id];
             refName = `기본 틀: ${t.label.split(' — ')[0]}`;
             skeleton = t.skeleton;
+            tplTok = t.tok;
         } else if (kind.kind === 'my') {
             const t = myTemplates().find(x => x.id === kind.id);
             if (!t) throw new Error('저장한 틀을 찾을 수 없어요');
@@ -9018,7 +9163,7 @@ async function runWrite() {
         }[origin] || 'Proper nouns in Korean; for a Japanese or English-language work add the original in parentheses at the first mention.';
         const targetTok = refTok
             ? Math.round(refTok * ({ ref: 1, short: 0.6, long: 1.5 }[len] || 1))
-            : ({ ref: 1400, short: 800, long: 2200 }[len] || 1400) + (must.length + (nsfw ? 1 : 0)) * 120;
+            : Math.round(tplTok * ({ ref: 1, short: 0.6, long: 1.5 }[len] || 1)) + (must.length + (nsfw ? 1 : 0)) * 120;
         const lostNsfw = !nsfw && m.useCur && hasNsfwPaste(m.cur, cd);
         const nsfwProfiles = nsfw ? buildNsfwProfiles(cd) : [];
         const system = withCustom([
@@ -9028,17 +9173,14 @@ async function runWrite() {
                 : `FORMAT: follow this skeleton in order. Drop a section the material cannot support instead of padding it.\n${skeleton.map(x => `- ${x}`).join('\n')}`,
             must.length ? `REQUIRED SECTIONS — add each one in the same style as the rest of the format (as its own section, or inside the closest one if the format is very compact):\n${must.map(k => `- ${BUILD_MUST[k].rule}`).join('\n')}` : '',
             nsfw ? buildNsfwRule() : BUILD_NO_NSFW_RULE,
-            'CONTENT: ONLY from the [Fact sheet] — the creator checked every line in it. Lines marked (inferred) or (recalled by the AI) may be used; list each (inferred) one you used in <guessed>, and also each fan-interpretation line. Do not add facts that are not in the sheet, not even canon you know; if the format needs something the sheet lacks, list it in <missing> instead. The creator\'s own lines and notes override canon.',
-            BUILD_DEPTH_RULE,
-            BUILD_ALIVE_RULE,
-            BUILD_OBEY_RULE,
+            'CONTENT: ONLY from the [Fact sheet] — the creator checked every line in it. Lines marked (inferred) or (recalled by the AI) may be used; list each (inferred) one you used in <guessed>, and also each fan-interpretation line. Do not add facts that are not in the sheet, not even canon you know; if the format needs something the sheet lacks, list it in <missing> instead. Showing a pattern from the sheet in a new everyday moment, gesture or sample line is not a new fact: do that freely. The creator\'s own lines and notes override canon.',
+            BUILD_WRITE_RULES,
             chosenDirectionBlock(cd),
+            pickedRepliesBlock(cd),
             funStyleBlock({ samples: true }), // v4.17.0: the saved reference style now guides new bots too
             BUILD_KNOWN_RULE,
             lore ? BUILD_LORE_RULE : '',
             'If a story timepoint is given, the character knows only events up to it: leave later events out.',
-            'Write things the model can PLAY: how each trait shows up in a scene (a gesture, a line, a trigger), how the character talks with a few short example phrases, how they treat {{user}} by default. Prefer specific behavior over adjectives. Never decide {{user}}\'s actions, words or feelings.',
-            FUN_PRINCIPLES,
             m.caeh,
             botTypeGuide(cd),
             NO_SHIP_RULE,
@@ -9069,7 +9211,7 @@ async function runWrite() {
         const after = await countTokens(text).catch(() => 0);
         const checkOpts = { must, nsfw, targetTok, lostNsfw };
         const grounds = [
-            m.caeh, chosenDirectionBlock(cd), botTypeGuide(cd), timePointBlock(cd),
+            m.caeh, chosenDirectionBlock(cd), pickedRepliesBlock(cd), botTypeGuide(cd), timePointBlock(cd),
             req ? `[Creator's extra request]\n${req}` : '',
             ...nsfwProfiles.map(({ who, p }) => `[Intimacy profile${who ? ` — ${who}` : ''}]\n${truncate(nsfwProfileText(p), 3000)}`),
         ].filter(Boolean).join('\n\n');
@@ -9243,6 +9385,7 @@ function bindBuildUI() {
         cd.workTitle = work;
         await saveCharData(char, cd, { hand: ['workTitle'] });
     });
+    document.querySelector('#bt_build_sources input[value="ref"]')?.addEventListener('change', async () => { const char = getCurrentCharacter(); if (char) renderBuildCalls(await loadCharData(char), char); });
     bindLoreMaker();
     bindFactList();
 }
@@ -9255,11 +9398,12 @@ function bindBuildUI() {
 const BUILD_TEMPLATES = {
     rule: {
         label: '규칙형 — 말투·규칙 중심',
+        tok: 1800,
         hint: '### 제목 구역마다 짧은 줄. 말투·호칭·모드 단계·예시 대사가 촘촘하고, 규칙은 꼭 필요한 것만 써요.',
         skeleton: [
             '### IDENTITY — name (Korean + original at the first mention), age, affiliation, role. 2-4 physical facts the narration should keep showing in scenes (size, signature look, posture). If a look appears only in one mode (hair tied back, glasses off, a weapon drawn), say it is a STATE CHANGE and when it happens.',
             '### SPEECH: REGISTER — the fixed register and with whom; the exceptions, or say there are none; what {{char}} does when a scene socially demands otherwise.',
-            '### SPEECH: KEEP THE VOICE — the 3 places where this voice slips most easily, worst first. Write each as what {{char}} says or does there, not as a ban.',
+            '### SPEECH: KEEP THE VOICE — the 3 places where this voice slips most easily, worst first. For each: what {{char}} says or does there, and what would break it if that is not obvious.',
             '### SIGNATURE LINE — the defining phrase or verb, its variants, when it appears and when it must not (only if the material has one).',
             '### RULES — 2-3 numbered play rules that no section above already covers, most important first. Drop the section if nothing is left to say.',
             'Style: "### HEADING" sections, short "- " lines of concrete behavior; orders only where a rule is really needed. Dense, no prose paragraphs.',
@@ -9267,6 +9411,7 @@ const BUILD_TEMPLATES = {
     },
     profile: {
         label: '프로필형 — 구역 전체',
+        tok: 2500,
         hint: '# 설정 / # 캐릭터 아래 ## 구역 (기본·외모·배경·성격·관계·말투·AI 가이드·트리비아). 빠짐없이 넓게 써요.',
         skeleton: [
             '# Setting — only what scenes need: GLOSSARY (terms of the world), BACKGROUND NOTES, PLACES, DAILY LIFE (customs and etiquette that shape behavior).',
@@ -9276,6 +9421,7 @@ const BUILD_TEMPLATES = {
     },
     compact: {
         label: '압축형 — 핵심만 짧게',
+        tok: 800,
         hint: '[대괄호] 구역 몇 개에 핵심만. 지금 시점의 상황, 원하는 것, 모순까지 짧게 담아요.',
         skeleton: [
             '[{{char}}: name (original), alias if any. Franchise.] then one paragraph: who they are, WHERE in the story they are now (what has already happened by the timepoint), their current situation.',
@@ -9401,7 +9547,7 @@ const FACT_SRC = {
 const FACT_SECTIONS = ['정체', '외모', '시점', '성격', '말투', '호칭', '관계', '트리거', '좋아함·싫어함', '능력·약점', '장소·용어', '흔한 오해'];
 const FACTS_VERSION = 2;
 
-function factSheetSystem(name, { know = true, material = true } = {}) {
+function factSheetSystem(name, { know = true, material = true, scenes = 0 } = {}) {
     return withCustom([
         `You organize research material about ${name} into a FACT SHEET that a writer will use to write a roleplay character card. You do not write the card.`,
         'Tag EVERY line with its source, first thing on the line:',
@@ -9416,6 +9562,7 @@ function factSheetSystem(name, { know = true, material = true } = {}) {
                 : 'There is NO reference material: write from what you know of the work, every line tagged [AI] (or [팬덤] / [추측]). Write only what you are sure of. A short true sheet is far better than a long one with invented scenes, quotes or names; list what you do not remember in <gaps>. Never write an exact quote unless you are certain of the wording.',
         know ? 'VERSION: works often have several versions (comic / film / anime / game / remake). Follow the version the creator named; otherwise pick the one the material or the name points to and never mix versions. Report it in <version>.' : '',
         'Personality lines describe behavior with a canon scene as evidence, and keep the OPPOSITE sides too (when the character is kind, cold, lazy, serious) so the sheet stays many-sided; for each side that surprises people, say what brings it out. Do not let one trait dominate the sheet.',
+        scenes ? `[Scenes found in the material] is a numbered list that goes to the writer as it is. Do not copy the scenes into the sheet; use them as evidence. In <pick> give the numbers of the ${SCENES_PICK} scenes at most that together show ${name} best: how they usually are, the side that surprises people, different people and moods, how they talk. Leave out near doubles, fan jokes and anything after the story timepoint.` : '',
         `Group lines under these headings, in this order, skipping empty ones: ${FACT_SECTIONS.map(x => `## ${x}`).join(' / ')}.`,
         '시점 = what has happened by the story timepoint if one is given (leave out everything after it). 말투 = first person, register, endings, verbal tics; exact quotes stay in the ORIGINAL language and say who they are said to and in what situation; prefer a few real lines from different moods over a list of speech features. 호칭 = who the character calls what, exact forms with the original. 흔한 오해 = traits fans or models usually exaggerate or get wrong, and what is actually true.',
         'One fact per line, "- [tag] text". Under about 1800 words. Notes in Korean.',
@@ -9423,6 +9570,7 @@ function factSheetSystem(name, { know = true, material = true } = {}) {
         'Output format (no markdown fences):',
         '<facts>', '## 정체', '- [원작][앎] ...', '</facts>',
         ...(know ? ['<familiar>high | medium | low — how well you really know THIS character (low = you mostly guess)</familiar>', '<version>the work and version you followed (Korean, one line)</version>'] : []),
+        ...(scenes ? ['<pick>3, 7, 12</pick>'] : []),
         '<gaps>', '- one line per important thing the material does not cover (in Korean); leave empty if none', '</gaps>',
     ].filter(Boolean).join('\n'), 'diet');
 }
@@ -9477,8 +9625,18 @@ const BUILD_KNOWN_RULE = 'KNOWN BASICS: lines marked [KNOWN] are basics the mode
 
 const BUILD_LORE_RULE = 'LOREBOOK: a separate keyword lorebook is written in the next step. Leave relationships with minor characters, places, organizations and terms that only matter when they come up OUT of the Description; keep the core personality, voice, address list and main relationships in it.';
 
-// v4.19.0: a card with many or clashing rules is followed less (see README)
-const BUILD_OBEY_RULE = 'EASY TO OBEY: the more separate rules a card has, the fewer of them the model keeps. A RULE is a line that orders or forbids something; trait lines, "when X → does Y" cues, address entries, triggers and sample lines are not rules, so never cut those to save rules. Keep about 8 rules in the WHOLE Description, all sections together: say each thing once, in the section where it fits best, and merge rules that overlap. No two rules may ask for opposite things in the same situation; when both are true, give each its own condition (who, when). Contradictory FEELINGS are character, not clashing rules: keep them. Within a section put the most important and most easily broken point first. Write what to do; ban something only for a real character break, with the replacement in the same line. Add a reason of a few words only where the rule would look odd without it. Plain wording: no ALL-CAPS words for emphasis (headings are fine), no "CRITICAL", no exclamation marks to stress a rule. When a reference format is given, keep its sections and style, but still merge and trim the rules inside them.';
+// v4.24.0: ONE list for the writer. Before, four blocks written at different times pulled apart ("bans with a replacement are
+// what makes it fun" next to "ban almost nothing, about 8 rules"), and the writer settled on a safe, thin card.
+const BUILD_WRITE_RULES = [
+    'HOW TO WRITE IT, most important first. When two points pull apart, the earlier one wins.',
+    '1. FROM SCENES, NOT LABELS: lines under "원작 장면" (situation → reaction → "real line") are the best evidence there is. Read them before anything else and work out what repeats: what this person notices, wants, dodges, takes, and how far they go. Write that as behavior a model can play in an ordinary moment ("when X → does Y", with a visible gesture or a short line). Do not turn a scene into an adjective or a type name, and do not retell the scene as history. No scenes in the sheet: do the same from the behavior lines.',
+    '2. VOICE THROUGH LINES: a few good sample lines teach a voice better than a list of speech features. Take endings, address, rhythm and what is left unsaid from the real lines. At most four short real lines may be used as they are (put into the chat language when needed); write the others new, in the same voice, for moments {{user}} will really bring.',
+    '3. WANT AND FRICTION: what {{char}} wants and does instead of admitting it, what in {{user}} gets under their skin, what {{user}} has to earn, what stays unresolved. Two or three things {{char}} starts without being asked.',
+    '4. FULL STRENGTH, MANY SIDES: keep pride, pettiness, cruelty, selfishness and scheming as strong as in canon and show the method, not just anger; a model playing anyone holds back, so say how far this character goes and where even they stop. For the side that surprises people: what brings it out, what it looks or sounds like, when it does NOT show. No trait covers every scene, none is blown up into a gag, and contradictions stay unsolved. Say how named people are treated differently from {{user}}.',
+    '5. ONLY THIS PERSON: a sentence that would fit ten other characters gets replaced by the specific thing or cut. Adjective lists, growth summaries and "but actually kind" are filler. Each main trait has two or three ways to show; a tic or catchphrase is occasional.',
+    '6. ORDERS: mostly say what {{char}} does. Forbid something where a wrong choice breaks the character (speech level, address, a typical drift), and say in the same line or section what happens instead. Say each thing once. Two orders for the same situation must not clash: give each its condition. Plain wording, no capitals for emphasis. Never cut a cue, a sample line or a voice detail to have fewer rules, and never add a rule nobody needs.',
+    'Never decide {{user}}\'s actions, words or feelings.',
+].join('\n');
 
 /** Keys of the new entries that the character's lorebook already uses (case-insensitive). */
 function loreKeyConflicts(newLore, entries) {
@@ -9490,7 +9648,7 @@ function loreKeyConflicts(newLore, entries) {
 }
 
 /** The Description was written from more than the sheet; the reviewer must see the same (v4.18.0). */
-const REVIEW_BASIS_RULE = 'BASIS: besides the fact sheet, the creator\'s characterization, cautions, chosen reading, extra request and intimacy profile (when given) are valid grounds, and they outrank the sheet. A gesture, a sample line or a "when X → does Y" cue that only SHOWS a fact from these is not [근거 없음]: keep it. [근거 없음] is for new events, relationships, history, habits or preferences.';
+const REVIEW_BASIS_RULE = 'BASIS: besides the fact sheet, the creator\'s characterization, cautions, chosen reading, picked replies, extra request and intimacy profile (when given) are valid grounds, and they outrank the sheet. A gesture, a sample line or a "when X → does Y" cue that only SHOWS a fact from these is not [근거 없음]: keep it. [근거 없음] is for new events, relationships, history, habits or preferences.';
 
 const BUILD_REVIEW_KINDS = ['근거 없음', '팬덤 밈', '과장', '한 면으로 몰기', '누구나 맞는 말', '긴장 없음', '아는 정보 장황', '{{user}} 결정', '모순', '겹침', '대안 없는 금지'];
 
@@ -9498,7 +9656,7 @@ function buildReviewSystem() {
     return withCustom([
         'You review a SillyTavern character Description that was written from a FACT SHEET, and fix it. You protect the data from contamination and the character from becoming bland.',
         `Find problems of these kinds (use the Korean label): ${BUILD_REVIEW_KINDS.map(x => `[${x}]`).join(' ')}.`,
-        '[근거 없음] a claim that is in no ticked fact-sheet line. [팬덤 밈] a fan meme or fanon presented as canon (fan lines the creator ticked are fine only when presented as fan interpretation). [과장] a trait pushed beyond canon proportion, caricature, running gag. [한 면으로 몰기] one trait covering every scene with no tempering or contradicting side. [누구나 맞는 말] a line that would fit ten other characters (adjective lists, "cares in their own way"): replace it with the specific reaction, habit or line the sheet gives. [긴장 없음] nothing the character wants, hides or resists toward {{user}}, or everything is already warm and settled: add the friction the sheet supports. [아는 정보 장황] [KNOWN] basics spelled out at length instead of one line. [{{user}} 결정] text that decides {{user}}\'s feelings, words or actions. [모순] two rules or facts that cannot both be followed in the same situation: give each its condition, or keep the one the fact sheet or the creator supports. Mixed feelings, a hidden side and tier changes are character, NOT [모순]: keep them. [겹침] the same rule stated in two or more places: keep the clearest one and remove the rest; also merge rules when there are clearly more than about 8 orders or bans in total. [대안 없는 금지] a ban with nothing to do instead: rewrite it as what {{char}} does, using only what the sheet supports. A line that protects {{user}}\'s own words and actions is fine as a ban.',
+        '[근거 없음] a claim that is in no ticked fact-sheet line. [팬덤 밈] a fan meme or fanon presented as canon (fan lines the creator ticked are fine only when presented as fan interpretation). [과장] a trait pushed beyond canon proportion, caricature, running gag. [한 면으로 몰기] one trait covering every scene with no tempering or contradicting side. [누구나 맞는 말] a line that would fit ten other characters (adjective lists, "cares in their own way"): replace it with the specific reaction, habit or line the sheet gives. [긴장 없음] nothing the character wants, hides or resists toward {{user}}, or everything is already warm and settled: add the friction the sheet supports. [아는 정보 장황] [KNOWN] basics spelled out at length instead of one line. [{{user}} 결정] text that decides {{user}}\'s feelings, words or actions. [모순] two rules or facts that cannot both be followed in the same situation: give each its condition, or keep the one the fact sheet or the creator supports. Mixed feelings, a hidden side and tier changes are character, NOT [모순]: keep them. [겹침] the same rule stated in two or more places: keep the clearest one and remove the rest; never drop a voice detail, a sample line or a "when X → does Y" cue as overlap. [대안 없는 금지] a ban with nothing to do instead: rewrite it as what {{char}} does, using only what the sheet supports. A line that protects {{user}}\'s own words and actions, or a fixed form (speech level, address) stated nearby, is fine as a ban.',
         REVIEW_BASIS_RULE,
         'Quote the exact problem text from the Description. Then write the corrected full Description: change only what the problems need, keep the format, length, language and everything good.',
         'If there is nothing to fix, leave <issues> and <fixed> empty.',
@@ -9507,6 +9665,10 @@ function buildReviewSystem() {
         '<fixed>', 'the full corrected Description, or empty', '</fixed>',
     ].join('\n'), 'diet');
 }
+
+// v4.24.0: the limits fit cards creators are happy with; a few fixed forms ("never -요") need no replacement
+const RULES_MANY = 18;
+const LONE_BANS_FINE = 4;
 
 /** Rough count of orders, bans and shouted words (v4.19.0). Quotes, headings and trait lines ("he never smiles") are not rules. */
 function countRules(text) {
@@ -9522,7 +9684,8 @@ function countRules(text) {
         const bans = parts.filter(p => BAN.test(p));
         const orders = parts.filter(p => !BAN.test(p) && ORDER.test(p));
         rules += bans.length + orders.length;
-        if (bans.length && !orders.length && !INSTEAD.test(line) && !USER.test(line)) lone.push(line.replace(/^[\s\-*•]+/, '').trim());
+        const rest = parts.some(p => !BAN.test(p) && p.length >= 15); // says something besides the ban
+        if (bans.length && !orders.length && !rest && !INSTEAD.test(line) && !USER.test(line)) lone.push(line.replace(/^[\s\-*•]+/, '').trim());
     }
     const caps = lines.join('\n').match(/\b(?:MUST|NEVER|ALWAYS|CRITICAL|IMPORTANT|DO NOT|DON'T|ABSOLUTELY|ONLY|EVERY)\b/g) || [];
     return { rules, lone, caps: caps.length };
@@ -9547,8 +9710,8 @@ function buildChecks(text, { must = [], nsfw = false, userName = '', targetTok =
     const realName = nm && nm !== '{{user}}' && nm.length >= 2 && t.includes(nm);
     out.push({ ok: !realName, label: '페르소나 이름 없음', note: realName ? `"${nm}" 대신 {{user}}를 써야 해요` : '' });
     const rc = countRules(t);
-    out.push({ ok: rc.rules <= 12, label: `규칙 약 ${rc.rules}개`, note: rc.rules <= 12 ? '시키거나 막는 문장 수' : '많으면 AI가 몇 개는 놓쳐요. 8개 안팎이 좋아요. 검수하기가 겹치는 규칙을 합쳐 줘요' });
-    out.push({ ok: !rc.lone.length, label: rc.lone.length ? `대안 없는 금지 ${rc.lone.length}개` : '대안 없는 금지 없음', note: rc.lone.length ? `대신 할 행동을 적어 주세요: ${truncate(rc.lone[0], 60)}` : '' });
+    out.push({ ok: rc.rules <= RULES_MANY, label: `규칙 약 ${rc.rules}개`, note: rc.rules <= RULES_MANY ? '시키거나 막는 문장 수' : '많으면 AI가 몇 개는 놓쳐요. 겹치는 규칙이 없는지 봐 주세요' });
+    out.push({ ok: rc.lone.length <= LONE_BANS_FINE, label: rc.lone.length ? `대안 없는 금지 ${rc.lone.length}개` : '대안 없는 금지 없음', note: rc.lone.length ? `대신 할 행동을 적어 주세요: ${truncate(rc.lone[0], 60)}` : '' });
     if (rc.caps > 1) out.push({ ok: false, label: `대문자 강조 ${rc.caps}번`, note: 'MUST·NEVER 같은 강조가 많으면 그 규칙만 지나치게 지켜요. 보통 글씨로 써도 돼요' });
     if (targetTok && tok) {
         const r = tok / targetTok;
@@ -10204,7 +10367,7 @@ async function runLoreMaker() {
             timePointBlock(cd),
             cd.authorNote ? `[Creator's note — overrides canon]\n${truncate(cd.authorNote, 3000)}` : '',
             sheet.trim() ? `[Fact sheet — checked by the creator]\n${sheet}` : '',
-            facts.some(r => !r.on) ? `[Lines the creator rejected — never use]\n${facts.filter(r => !r.on).map(r => `- ${r.text}`).join('\n')}` : '',
+            facts.some(r => !r.on && !r.scene) ? `[Lines the creator rejected — never use]\n${facts.filter(r => !r.on && !r.scene).map(r => `- ${r.text}`).join('\n')}` : '',
             refText ? `${sheet.trim() ? '[Reference material — use it for the people, places, terms and events the fact sheet leaves out. The sheet wins when they differ. Wikis mix in fan jokes and memes: leave those out]' : '[Reference material]'}\n${truncate(refText, Number(s.refMaxChars) || 15000)}` : '',
             desc ? `[Description of this bot — do not repeat what it already says in full]\n${truncate(desc, 9000)}` : '',
             have.length ? `[Topics already in the linked lorebook — skip them]\n${truncate(have.map(x => `- ${x}`).join('\n'), 3000)}` : '',
@@ -10350,6 +10513,135 @@ async function applyLoreSet() {
     }
 }
 // ---------------------------------------------------------------------------
+// 어울리는 답장 고르기 (v4.24.0): before writing, the AI shows three different replies for the same moment and the creator
+// picks the one that is this character. A pick says more about 캐해 than a description of it, and it outranks the AI's reading.
+// In a small Japanese study, choosing among several replies showed a character's other side better than describing it (see README).
+// ---------------------------------------------------------------------------
+
+const PICK_OPTIONS = ['a', 'b', 'c'];
+let pickView = null; // { avatar, data: { list: [{ line, options, pick }], note, time } }
+
+function parseReplyPicks(raw, lines) {
+    const blocks = [...String(raw || '').matchAll(/<moment>([\s\S]*?)(?:<\/moment>|(?=<moment>)|$)/gi)].map(m => m[1]);
+    return lines.map((line, i) => ({ line, pick: -1, options: PICK_OPTIONS.map(k => truncate(pickTag(blocks[i] || '', k), 900)).filter(Boolean) })).filter(x => x.options.length >= 2);
+}
+
+/** What the creator picked, as a prompt block ('' when nothing was picked or written). */
+function pickedRepliesBlock(cd) {
+    const d = cd?.buildPicks;
+    const got = arr(d?.list).filter(x => String(x.options?.[x.pick] || '').trim());
+    const note = String(d?.note || '').trim();
+    if (!got.length && !note) return '';
+    return [
+        'REPLIES THE CREATOR PICKED as right for this character. This is the strongest guide to attitude, voice and how far the character goes, above your own reading and the chosen direction. Work out what the picked reply does that the others do not, and write THAT into the card so it also works in other moments. Do not write a rule for these moments only.',
+        ...got.map(x => `{{user}}: ${x.line}\n  RIGHT: ${x.options[x.pick].replace(/\s*\n\s*/g, ' ')}${x.options.filter((o, i) => i !== x.pick && o).map(o => `\n  not chosen: ${o.replace(/\s*\n\s*/g, ' ')}`).join('')}`),
+        note ? `The creator says what this character must be like: ${truncate(note, 800)}` : '',
+    ].filter(Boolean).join('\n');
+}
+
+async function fillReplyPicks(char) {
+    if (pickView?.avatar !== char?.avatar) {
+        const cd = char ? await loadCharData(char) : null;
+        if (getCurrentCharacter()?.avatar !== char?.avatar) return;
+        pickView = arr(cd?.buildPicks?.list).length ? { avatar: char.avatar, data: cd.buildPicks } : null;
+    }
+    renderReplyPicks();
+}
+
+async function saveReplyPicks() {
+    const v = pickView; // the one being saved, even if another character opens while this waits
+    if (!v) return;
+    const char = { avatar: v.avatar };
+    const cd = await loadCharData(char);
+    cd.buildPicks = v.data;
+    await saveCharData(char, cd, { hand: ['buildPicks'] });
+}
+
+function renderReplyPicks() {
+    const el = $id('build_picks');
+    if (!el || buildProgress?.where === 'build_picks') return;
+    const d = pickView?.avatar === getCurrentCharacter()?.avatar ? pickView?.data : null;
+    if (!d) { el.innerHTML = ''; return; }
+    const count = () => d.list.filter(x => x.pick >= 0).length;
+    el.innerHTML = `
+      <section class="bt-card bt-dirs">
+        <div class="bt-diet-head"><h4>${ico('comments')} 어울리는 답장 고르기</h4><span class="bt-diet-tok">고름 <b>${count()}</b> / ${d.list.length}</span></div>
+        <p class="bt-note">같은 말에 이 캐릭터라면 어떻게 답할지 골라 주세요. 고른 답장의 태도와 말투가 Description에 들어가요. 글은 직접 고쳐도 돼요.</p>
+        <div class="bt-stack">
+          ${d.list.map((x, i) => `<div class="bt-pick" role="radiogroup" aria-label="${escapeHtml(x.line)}">
+            <p class="bt-pick-line">${ico('user')} <span>${escapeHtml(x.line)}</span></p>
+            ${x.options.map((o, n) => `<div class="bt-dir${x.pick === n ? ' on' : ''}">
+              <label class="bt-dir-pick"><input type="radio" name="bt_pick_${i}" data-i="${i}" value="${n}"${x.pick === n ? ' checked' : ''}><b>답장 ${n + 1}</b></label>
+              <textarea class="bt-input" rows="4" data-i="${i}" data-n="${n}" aria-label="답장 ${n + 1} 글">${escapeHtml(o)}</textarea></div>`).join('')}
+            <label class="bt-dir-pick"><input type="radio" name="bt_pick_${i}" data-i="${i}" value="-1"${x.pick >= 0 ? '' : ' checked'}><span>셋 다 아니에요</span></label>
+          </div>`).join('')}
+        </div>
+        ${field('이 캐릭터라면 이래야 해요', `<textarea id="bt_pick_note" class="bt-input" rows="2" placeholder="예) 걱정해도 절대 티를 안 내고 딴소리를 해요">${escapeHtml(d.note || '')}</textarea>`, '선택')}
+        <div class="bt-actions bt-actions-end"><button type="button" class="bt-btn bt-btn-sm" id="bt_pick_again">${ico('rotate-right')}<span>다른 답장 보기</span></button></div>
+      </section>`;
+    el.querySelectorAll('input[type=radio]').forEach(r => r.addEventListener('change', () => {
+        d.list[Number(r.dataset.i)].pick = Number(r.value);
+        r.closest('.bt-pick').querySelectorAll('.bt-dir').forEach((c, n) => c.classList.toggle('on', n === Number(r.value)));
+        el.querySelector('.bt-diet-tok b').textContent = count();
+        saveReplyPicks();
+    }));
+    el.querySelectorAll('textarea[data-n]').forEach(t => t.addEventListener('change', () => { d.list[Number(t.dataset.i)].options[Number(t.dataset.n)] = t.value.trim(); saveReplyPicks(); }));
+    $id('pick_note').addEventListener('change', () => { d.note = $id('pick_note').value.trim(); saveReplyPicks(); });
+    $id('pick_again').addEventListener('click', () => runReplyPicks());
+}
+
+async function runReplyPicks() {
+    if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
+    const char = getCurrentCharacter();
+    const v = buildFactsView;
+    if (!char || !v || v.avatar !== char.avatar) { toastr.warning('먼저 “Description 만들기 시작”을 눌러 주세요'); return; }
+    if (factSaveTimer) await saveFactsNow();
+    await saveDirection();
+    const facts = factsForWriter(v.facts.rows);
+    if (!facts.trim()) { toastr.warning('사실표에서 넣을 줄을 체크해 주세요'); return; }
+    const old = pickView?.avatar === char.avatar ? pickView.data : null;
+    if (running) return; // a second tap got here first while this one was preparing
+    running = true;
+    stopRequested = false;
+    updateRunState();
+    startBuildProgress('답장 후보 쓰는 중', ['같은 말에 다르게 답해 보기'], 'build_pickmake', 'build_picks');
+    setBuildStep(0);
+    try {
+        const cd = await loadCharData(char);
+        const lines = trialLines();
+        const system = withCustom([
+            `You play ${char.name} so that the creator of a roleplay bot can show you which version of ${char.name} is right.`,
+            `For each {{user}} line write three replies. All three must be possible for this character by the fact sheet, and they must differ in what ${char.name} DOES with the moment: what is noticed, wanted, dodged, refused or taken, and how far it goes. Three wordings of one attitude is a failure. One of the three goes as far as this character really would, without softening.`,
+            `Read the lines under "${SCENE_SEC}" first: they show real behavior and real speech. Match that voice (endings, address, rhythm) without repeating those lines.`,
+            'Each reply: one short gesture or action and one or two spoken lines in "double quotes", no asterisks. No explained feelings, no profile facts recited, nothing decided for {{user}}. Write in the language of the {{user}} line.',
+            chosenDirectionBlock(cd), caehGuide(cd), botTypeGuide(cd), NO_SHIP_RULE,
+            'Output format (no markdown fences), one block per {{user}} line, in order:',
+            '<moment>', '<a>first reply</a>', '<b>second reply</b>', '<c>third reply</c>', '</moment>',
+        ].filter(Boolean).join('\n'), 'diet');
+        const prompt = [`[Character: ${char.name}]`, timePointBlock(cd), `[Fact sheet — checked by the creator]\n${facts}`,
+            old ? `[Replies shown before — write different ones]\n${old.list.flatMap(x => x.options).map(o => `- ${truncate(o.replace(/\s+/g, ' '), 160)}`).join('\n')}` : '',
+            old?.note ? `[The creator says]\n${old.note}` : '',
+            `[{{user}} lines]\n${lines.map((l, i) => `${i + 1}. ${l}`).join('\n')}`, 'Now write the replies.'].filter(Boolean).join('\n\n');
+        const raw = await requestTagged({ system, prompt, maxTokens: 5000, isCut: (x) => parseReplyPicks(stripReasoning(String(x || '')), lines).length < lines.length, label: '💬 봇 만들기 · 답장 후보 쓰는 중…' });
+        if (stopRequested) throw new Error('중단됨');
+        const list = parseReplyPicks(raw, lines);
+        if (!list.length) throw new Error('답장 후보가 비어 있어요');
+        if (getCurrentCharacter()?.avatar !== char.avatar) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
+        pickView = { avatar: char.avatar, data: { list, note: old?.note || '', time: Date.now() } };
+        await saveReplyPicks();
+        endBuildProgress();
+        renderReplyPicks();
+        setStatus('✅ 답장 후보를 썼어요 — 어울리는 것을 고르고 “이대로 Description 쓰기”를 눌러요');
+        scrollPanelTo($id('build_picks'));
+    } catch (e) {
+        buildFail(e, '답장 후보 쓰기 실패', runReplyPicks, 'build_picks', renderReplyPicks);
+    } finally {
+        endBuildProgress();
+        running = false;
+        updateRunState();
+    }
+}
+// ---------------------------------------------------------------------------
 // 장면 시험 (v4.18.0): plays a written Description in three ordinary scenes, reads the real replies, finds why they
 // came out flat, and fixes the Description. A card can look good on paper and still play dull; only replies show it.
 // Causes follow studies of why models fail to show a character's other side (see README).
@@ -10410,7 +10702,7 @@ function trialJudgeSystem(cd, long = false, canon = false) {
         'Judge against the facts and the creator\'s direction, not your own taste. A quiet, curt or cold reply can be exactly right. If a reply is good, leave what caused it alone. Do not invent problems: no real problem means empty <issues> and <fixed>.',
         'FIX: for each problem find the line of the Description that caused it (vague, missing, buried, too mild) and change or add only that: write what brings the reaction out, how strong it is, what it looks or sounds like, and when it does not show. Do not write rules for these three scenes only; the fix must help in other scenes too. Do not add events, relationships or habits without grounds. Directives say what to do; "Never…" only for a real character break, with what to do instead. Length may grow by at most 20%. Keep the format, the language and everything that already works.',
         REVIEW_BASIS_RULE,
-        BUILD_DEPTH_RULE, funStyleBlock(), caehGuide(cd), chosenDirectionBlock(cd), botTypeGuide(cd), NO_SHIP_RULE, macroNameRule(),
+        BUILD_DEPTH_RULE, funStyleBlock(), caehGuide(cd), chosenDirectionBlock(cd), pickedRepliesBlock(cd), botTypeGuide(cd), NO_SHIP_RULE, macroNameRule(),
         'Output format (no markdown fences, Korean in the notes):',
         ...(canon ? ['<verdicts>', '#1 [verdict] "the sentence that decided it" → why, one short sentence', '</verdicts>'] : []),
         '<issues>', '- [label] "short quote from the reply" → what you changed in the Description', '</issues>',
@@ -10578,6 +10870,127 @@ async function runTrial(where, { replay = false } = {}) {
         updateRunState();
         renderBuildProgress(); // unlock the buttons
     }
+}
+// ---------------------------------------------------------------------------
+// 원작 자료 끝까지 읽기 (v4.24.0): long material used to be cut to its first 15,000 characters and boiled down to
+// one-line facts, so the writer never saw how the character really behaves. Now every part is read once, and moments
+// are kept as "situation → reaction → real line". The readings are saved, so unchanged parts cost no AI call later.
+// Retrieved conversations and experiences help role-play, pasted raw text barely does (CoSER, see README).
+// ---------------------------------------------------------------------------
+
+// characters per AI call; longer material gets bigger parts instead of more calls
+const READ_PART = 24000;
+const READ_PARTS_MAX = 12;
+// part of the saved key: raise it when the reading prompt changes
+const READ_REV = 1;
+// scenes kept from the whole material, and how many are ticked at first
+const SCENES_KEEP = 40;
+const SCENES_PICK = 14;
+const SCENE_SEC = '원작 장면';
+
+/** Cuts a long text at line breaks into parts of about `size`. Nothing is dropped. */
+function splitSource(text, size = READ_PART, maxParts = READ_PARTS_MAX) {
+    const t = String(text || '').trim();
+    if (!t) return [];
+    const room = Math.max(size, Math.ceil(t.length / maxParts * 1.1));
+    const out = [];
+    let at = 0;
+    while (t.length - at > room) {
+        const nl = t.lastIndexOf('\n', at + room);
+        const end = nl > at + room * 0.85 ? nl + 1 : at + room;
+        out.push(t.slice(at, end));
+        at = end;
+    }
+    out.push(t.slice(at));
+    return out;
+}
+
+const readKey = (name, part) => hashText(`${READ_REV}|${name}|${part}`);
+
+/** Parts of the material that still need an AI call. */
+function unreadParts(cd, name) {
+    return splitSource(cd?.refText).filter(p => !cd?.sourceRead?.[readKey(name, p)]);
+}
+
+function sourceReadSystem(name, count) {
+    const most = Math.max(4, Math.ceil(SCENES_KEEP / count));
+    return withCustom([
+        `You read ONE part of the source material about ${name} for a writer who will never see it. Bring back two things: moments that show how ${name} behaves, and facts.`,
+        `SCENES: up to ${most} moments where ${name} reacts to someone or something. Pick the ones that would surprise a person who only knows the stereotype, plus the ones that show the usual manner. Spread them: different people, different moods, small everyday moments as well as big ones, and at least one where ${name} is not nice if there is one. A summary of an event counts too when it says what ${name} did or said. Skip greetings and moments anyone would act the same in.`,
+        `"situation" = what happened and who did it. "reaction" = what ${name} visibly does, how far it goes, what is dodged or left unsaid. Report behavior, never a label such as "shy", "cold" or "kind inside". "line" = what ${name} really says there, copied character for character from the material in its original language; leave it empty when the material quotes nothing. Never write a line from memory.`,
+        `NOTES: every fact in this part that matters for playing ${name} (identity, looks, speech, forms of address, relationships and how each person is treated, likes, limits, places and terms). One fact per line, starting with its source: [원작] shown in the work itself, [공식] databook, interview or official profile, [팬덤] fan reading, meme or running joke, even when a wiki states it. Keep exact forms of address and speech habits. Leave out cast lists, sales, merchandise, popularity polls and facts about other people that do not touch ${name}.`,
+        'Use only this part. If it has nothing about the character, leave both blocks empty.',
+        NO_SHIP_RULE,
+        'Write in Korean, except copied lines. Output format (no markdown fences):',
+        '<scene>', 'situation: ', 'reaction: ', 'line: ', '</scene>', '(one block per moment)', '<notes>', '- [원작] ...', '</notes>',
+    ].join('\n'), 'diet');
+}
+
+/** Scenes and notes of one part. A line that is not really in the material is dropped, the behavior stays. */
+function parseSourceRead(raw, part) {
+    const text = String(raw || '');
+    const pool = quoteKey(part);
+    const scenes = [];
+    for (const [, body] of text.matchAll(/<scene>([\s\S]*?)(?:<\/scene>|(?=<scene>|<notes>)|$)/gi)) {
+        const get = (k) => (body.match(new RegExp(`^[ \\t]*${k}[ \\t]*[:：][ \\t]*(.*)$`, 'im'))?.[1] || '').trim();
+        const line = get('line').replace(/^["“「『]+|["”」』]+$/g, '').trim();
+        const key = quoteKey(line);
+        const s = { situation: truncate(get('situation'), 400), reaction: truncate(get('reaction'), 400), line: key.length >= 2 && pool.includes(key) ? truncate(line, 300) : '' };
+        if (s.situation && (s.reaction || s.line)) scenes.push(s);
+    }
+    return { scenes, notes: tagLines(text, 'notes') };
+}
+
+const sceneText = (s) => [s.situation, s.reaction, s.line ? `"${s.line}"` : ''].filter(Boolean).join(' → ');
+
+/** Reads every part not read before and saves after each one, so a stopped or failed run goes on where it was. */
+async function readSource(char, ref, onStep) {
+    const parts = splitSource(ref);
+    const keys = parts.map(p => readKey(char.name, p));
+    let have = (await loadCharData(char)).sourceRead || {};
+    for (const [i, part] of parts.entries()) {
+        if (have[keys[i]]) continue;
+        if (stopRequested) throw new Error('중단됨');
+        onStep?.(i, parts.length);
+        const raw = await requestTagged({
+            system: sourceReadSystem(char.name, parts.length),
+            prompt: `[Character: ${char.name}]\n\n[Source material — part ${i + 1} of ${parts.length}]\n${part}\n\nNow write the scenes and the notes.`,
+            maxTokens: 7000, lastTag: 'notes', label: `📖 원작 자료 읽는 중 (${i + 1}/${parts.length})…`,
+        });
+        if (stopRequested) throw new Error('중단됨');
+        if (!/<(?:scene|notes)>/i.test(raw)) throw new Error('원작 자료를 읽은 결과가 비어 있어요. 다시 시도하면 읽은 데까지는 건너뛰어요');
+        const cd = await loadCharData(char);
+        have = { ...(cd.sourceRead || {}), [keys[i]]: parseSourceRead(raw, part) };
+        cd.sourceRead = Object.fromEntries(Object.entries(have).filter(([k]) => keys.includes(k))); // parts of older material go
+        await saveCharData(char, cd, { hand: ['sourceRead'] });
+    }
+    return keys.map(k => have[k]).filter(Boolean);
+}
+
+/** All parts together: scenes without doubles, evenly from every part, and the notes. */
+function mergeReadings(readings) {
+    const seen = new Set();
+    const lists = arr(readings).map(r => arr(r.scenes).filter(s => {
+        const k = quoteKey(s.line) || quoteKey(s.situation);
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+    }));
+    const each = Math.max(4, Math.ceil(SCENES_KEEP / Math.max(1, lists.length)));
+    return { scenes: lists.flatMap(l => l.slice(0, each)), notes: [...new Set(arr(readings).flatMap(r => arr(r.notes)))] };
+}
+
+/** The scene numbers the fact sheet picked; without a usable answer, scenes spread over the whole material. */
+function pickedScenes(raw, count, spread = true) {
+    const nums = [...new Set((pickTag(raw, 'pick').match(/\d+/g) || []).map(Number))].filter(n => n >= 1 && n <= count).slice(0, SCENES_PICK);
+    if (nums.length || !spread) return new Set(nums);
+    const n = Math.min(count, SCENES_PICK);
+    return new Set(Array.from({ length: n }, (_, i) => Math.floor(i * count / n) + 1));
+}
+
+/** Scenes as fact-sheet rows, so ticking, editing, the reviewer and the lorebook treat them like any other line. */
+function sceneRows(scenes, picked, firstId) {
+    return arr(scenes).map((s, i) => ({ id: firstId + i, sec: SCENE_SEC, src: 'canon', known: false, scene: true, text: sceneText(s), on: picked.has(i + 1) }));
 }
 // ---------------------------------------------------------------------------
 // 진단 탭 (v4.23.0): one part at a time, one result at a time, and more room on a phone
@@ -17072,7 +17485,7 @@ async function runWholeCheck() {
         if (!shown.length) throw new Error('검사할 카드 내용이 없어요');
         const items = critItems(cd).filter(x => x.src === 'canon' || x.src === 'custom');
         const prompt = [
-            String(cd.refText || '').trim() ? `[Reference material]\n${truncate(cd.refText, 8000)}` : '[No reference material — judge canon only from the creator\'s direction and the card]',
+            String(cd.refText || '').trim() ? `[Reference material]\n${gradingRef(cd, char.name)}` : '[No reference material — judge canon only from the creator\'s direction; the card is not proof]',
             String(cd.authorNote || '').trim() ? `[Creator's note — intentional AU changes]\n${cd.authorNote}` : '',
             items.length ? `[Criteria sheet for this character]\n${items.map(x => `- ${x.text}`).join('\n')}` : '',
             timePointBlock(cd),
