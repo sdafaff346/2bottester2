@@ -12,7 +12,7 @@ function familiarity(raw) {
 
 /** A warning when the AI itself says it does not know the character well; which version it followed. */
 function familiarNote(x) {
-    const ver = x?.version ? `<p class="bt-note">${ico('book-open')} AI가 따른 작품·판본: <b>${escapeHtml(x.version)}</b>. 다르면 위의 <b>작품·판본</b> 칸에 적고 다시 만들어 주세요.</p>` : '';
+    const ver = x?.version ? `<p class="bt-note">${ico('book-open')} AI가 따른 작품·판본: <b>${escapeHtml(x.version)}</b>. 다르면 <b>재료</b> 단계의 <b>작품·판본</b> 칸에 적고 다시 만들어 주세요.</p>` : '';
     if (x?.familiar === 'low') return `<p class="bt-apply-warn">${ico('triangle-exclamation')} AI가 이 캐릭터를 <b>잘 모른다</b>고 했어요. <b>AI 지식</b> 내용은 틀릴 수 있으니 원작 자료를 넣고 다시 만드는 게 좋아요.</p>${ver}`;
     if (x?.familiar === 'medium') return `<p class="bt-note">${ico('circle-info')} AI가 이 캐릭터를 <b>조금</b> 안다고 했어요. <b>AI 지식</b> 내용은 원작과 맞는지 확인해 주세요.</p>${ver}`;
     return ver;

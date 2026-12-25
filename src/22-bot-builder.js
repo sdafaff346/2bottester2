@@ -59,7 +59,7 @@ function buildCardHtml() {
     return `
       ${buildStepsHtml()}
       <section class="bt-card" id="bt_build_card">
-        ${cardHead('Build', 'Description 만들기', '사실표로 정리하고, 캐해를 고르고, 그대로 써요.')}
+        ${cardHead('Build', 'Description 만들기')}
         ${field('작품·판본', '<input id="bt_build_work" class="bt-input" type="text" maxlength="120" placeholder="예) 작품 이름 (원작 만화 / 애니 / 영화판)">')}
         ${field('틀', `<input id="bt_build_filter" class="bt-input bt-build-filter" type="search" placeholder="내 봇 이름으로 찾기">
             <select id="bt_build_ref" class="bt-input"></select>`, '형식만 따라 해요')}

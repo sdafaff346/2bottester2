@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.28.0';
+const BT_VERSION = '4.29.0';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -2646,8 +2646,9 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
     const loreRef = s.loreAsReference ? await loreReferenceText(char, 8000).catch(() => '') : '';
     if (!charData.refText?.trim() && !loreRef) {
         lastEvalError = '원작 자료가 없어요';
-        toastr.warning('원작 자료가 없어요. “원작 자료” 탭에서 링크를 불러오거나 내용을 붙여넣어 주세요. 연결된 로어북이 있으면 그것만으로도 평가할 수 있어요.');
+        toastr.warning('원작 자료가 없어요. 준비 탭의 “원작 자료”에서 링크를 불러오거나 내용을 붙여넣어 주세요. 연결된 로어북이 있으면 그것만으로도 평가할 수 있어요.');
         switchTab('source');
+        showPagePart('source', 'src');
         return;
     }
 
@@ -2957,7 +2958,7 @@ function comparablePrev(history, entry) {
             : methodOf(last) !== methodOf(entry) ? '채점 방식이 달라서'
             : rangeOf(last) !== rangeOf(entry) ? '평가한 메시지 범위가 달라서'
                 : '테스트 대화가 달라서';
-    return [null, `지난 결과와 ${why} 점수를 비교하지 않았어요. 같은 대화로 비교하려면 테스트 탭의 “같은 대본으로 테스트”를 켜 두세요.`];
+    return [null, `지난 결과와 ${why} 점수를 비교하지 않았어요. 같은 대화로 비교하려면 테스트 탭 세부 설정의 “같은 대본으로 테스트”를 켜 두세요.`];
 }
 
 function deltaHtml(now, before) {
@@ -2992,6 +2993,11 @@ function versionTitle(v) {
 
 function copyBtn(cls, idx) {
     return `<button type="button" class="bt-iconbtn ${cls}" data-idx="${idx}" title="복사">${ico('copy')}</button>`;
+}
+
+/** A block of a result that stays shut until it is wanted. */
+function foldCard(icon, title, meta, body, cls = '') {
+    return `<details class="bt-card bt-fold-card ${cls}"><summary>${ico(icon)}<span>${title}</span>${meta ? `<small>${meta}</small>` : ''}${ico('chevron-down')}</summary>${body}</details>`;
 }
 
 function emptyState(icon, text) {
@@ -3042,16 +3048,17 @@ function buildPanel() {
     </div>
 
     <div class="bt-page" data-page="source">
+      ${partsNavHtml('source')}
 ${guideCardHtml()}
       <section class="bt-card" id="bt_src_card">
-        ${cardHead('', '원작 자료', '위키 링크를 한 줄에 하나씩 넣고 불러오세요. 불러온 내용에서 성우·굿즈처럼 관련 없는 부분을 지우면 평가가 더 정확해져요. 캐릭터마다 따로 저장돼요.')}
+        ${cardHead('', '원작 자료', '위키 링크를 한 줄에 하나씩 넣어요.')}
         <textarea id="bt_urls" class="bt-input bt-mono" rows="3" aria-label="위키 링크" placeholder="https://namu.wiki/w/…&#10;https://dic.pixiv.net/a/…&#10;https://xxx.fandom.com/wiki/…"></textarea>
         <div class="bt-actions">
           <button type="button" id="bt_fetch" class="bt-btn bt-btn-primary">${ico('download')}<span>링크 불러오기</span></button>
           ${toggle('append', '기존 자료에 이어붙이기')}
         </div>
         <div class="bt-field-meta bt-src-meta"><span id="bt_refcount"></span></div>
-        <textarea id="bt_reftext" class="bt-input bt-reftext" rows="10" aria-label="원작 자료" placeholder="불러온 위키 내용이 여기에 들어와요.&#10;수집이 막힌 사이트는 직접 복사해서 붙여넣어도 돼요."></textarea>
+        <textarea id="bt_reftext" class="bt-input bt-reftext" rows="6" aria-label="원작 자료" placeholder="불러온 위키 내용이 여기에 들어와요.&#10;수집이 막힌 사이트는 직접 복사해서 붙여넣어도 돼요."></textarea>
         <div class="bt-actions bt-actions-end">
           <button type="button" id="bt_ref_undo" class="bt-btn" style="display:none">${ico('rotate-left')}<span>요약 되돌리기</span></button>
           <button type="button" id="bt_ref_diet" class="bt-btn" title="원작 자료를 성격·말투·관계 위주로 요약해서 평가 토큰을 줄여요">${ico('scissors')}<span>요약해서 줄이기</span></button>
@@ -3064,10 +3071,11 @@ ${guideCardHtml()}
       </section>
 
       <section class="bt-card bt-card-accent" id="bt_caeh_card">
-        ${cardHead('Direction', '캐해 방향', '여기 적은 내용이 원작·2차 캐해보다 우선이에요. 평가, 수정 제안, 토큰 다이어트, 스타일 고치기, 테스트 메시지가 모두 이걸 따라요. 캐릭터마다 따로 자동 저장돼요.')}
+        ${cardHead('Direction', '캐해 방향', '원작보다 우선이에요. 자동으로 저장돼요.')}
         ${field('원하는 캐해 (바탕)', '<textarea id="bt_caehbase" class="bt-input" rows="4" placeholder="예) 귀찮아하면서도 결국 챙겨주는 쪽&#10;{{user}}한테는 반말 + 장난, 진지해질 땐 말이 짧고 낮아짐&#10;원작보다 능글맞은 쪽으로 가져가고 싶음"></textarea>', '점수·제안의 기준')}
         ${field('주의사항', '<textarea id="bt_caehcaution" class="bt-input" rows="3" placeholder="예) 너무 다정하게 만들지 말 것&#10;원작 최종장 이후 설정은 쓰지 말 것&#10;말끝마다 ~ 붙이지 말 것"></textarea>', '절대 어기지 않을 것')}
         ${field('원작 언어', `<select id="bt_sourcelang" class="bt-input">${Object.entries(SOURCE_LANG).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>`, '고유명사 표기')}
+        <details class="bt-disclosure"><summary><span>하던 채팅 이어가기</span><small>선택</small>${ico('chevron-down')}</summary>
         ${field('이어가는 채팅 기준', '<textarea id="bt_anchor" class="bt-input" rows="5" placeholder="하던 채팅을 연 상태에서 아래 버튼을 누르면, 그 채팅에서 캐릭터가 실제로 어떤 말투·태도·거리감으로 굴러가는지 정리해 넣어요. 직접 적어도 돼요."></textarea>', '<span id="bt_anchor_meta"></span>')}
         <div class="bt-actions bt-actions-split">
           <button type="button" id="bt_anchor_grab" class="bt-btn">${ico('link')}<span>지금 채팅에서 가져오기</span></button>
@@ -3078,6 +3086,7 @@ ${guideCardHtml()}
           ${toggle('anchorbind', '수정 제안도 이 기준에 맞추기', '끄면 카드 성격은 자유롭게 바꿀 수 있어요. 하던 채팅은 작가 노트가 붙잡아 줘요.')}
         </div>
         <p class="bt-note"><b>작가 노트에 넣기</b>: 지금 열린 채팅의 Author's Note(채팅마다 따로 저장)에만 들어가요. 카드를 새 성격으로 고쳐도 이 채팅은 예전 말투·거리감으로 이어지고, 새 채팅은 고친 카드대로 시작해요.</p>
+        </details>
       </section>
 ${criteriaCardHtml()}
 ${botKindCardHtml()}
@@ -3086,19 +3095,19 @@ ${botKindCardHtml()}
         <textarea id="bt_authornote" class="bt-input" rows="3" placeholder="예) 현대 AU라서 마법은 안 씀&#10;원작 3부 이후 시점 / {{user}}와는 소꿉친구"></textarea>
         <p class="bt-note">입력칸에서 나가면 자동으로 저장돼요.</p>
       </section>
-      <h4 class="bt-more-label">봇 만들기</h4>
-${buildCardHtml()}
-      <h4 class="bt-more-label">더 보기</h4>
 ${legacyCardHtml()}
+${buildCardHtml()}
     </div>
 
     <div class="bt-page" data-page="test" style="display:none">
-      <section class="bt-card">
-        ${cardHead('Auto test', '자동 테스트', 'AI가 {{user}} 역할로 메시지를 보내고, 봇의 답변을 모아 원작과 비교해요.')}
-        <div class="bt-grid2">
+      ${partsNavHtml('test')}
+      <section class="bt-card" id="bt_test_card">
+        ${cardHead('Auto test', '자동 테스트', 'AI가 대신 대화하고, 끝나면 채점해요.')}
+        <div class="bt-grid2 bt-grid-tight">
           ${field('턴 수', '<input id="bt_turns" class="bt-input bt-num" type="number" min="1" max="50">')}
           ${field('테스트 유형', `<select id="bt_scenario" class="bt-input">${scenarioOptions}</select>`)}
         </div>
+        <details class="bt-disclosure" id="bt_test_more"><summary><span>세부 설정</span><small id="bt_test_moresum"></small>${ico('chevron-down')}</summary>
         ${field('유저 말투', `<select id="bt_userstyle" class="bt-input">${Object.entries(USER_STYLES).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join('')}</select>`, '테스트 메시지를 어떤 유저처럼 쓸지')}
         ${field('메시지 작성 방식', `<select id="bt_genmode" class="bt-input">
             <option value="batch">빠르게 — 한 번에 미리 작성</option>
@@ -3111,6 +3120,7 @@ ${legacyCardHtml()}
           ${toggle('autoeval', '끝나면 바로 평가')}
           ${toggle('benchscript', '같은 대본으로 테스트 (점수 비교용)', '고치기 전후를 같은 대화로 재서, 점수 변화가 진짜 카드 때문인지 알 수 있어요 (추천)')}
         </div>
+        </details>
         <div class="bt-actions">
           <button type="button" id="bt_run" class="bt-btn bt-btn-primary bt-btn-wide">${ico('play')}<span>테스트 시작</span></button>
           <button type="button" id="bt_stop" class="bt-btn bt-btn-danger" style="display:none">${ico('stop')}<span>중단</span></button>
@@ -3120,8 +3130,8 @@ ${legacyCardHtml()}
       </section>
       <div id="bt_lang_results_box" class="bt-result"></div>
 
-      <section class="bt-card">
-        ${cardHead('Evaluate only', '바로 평가하기', '이미 대화해 둔 채팅이 있다면 테스트 없이 평가할 수 있어요.')}
+      <section class="bt-card" id="bt_evalonly_card">
+        ${cardHead('Evaluate only', '내 채팅 평가', '이미 나눈 대화를 바로 채점해요.')}
         ${field('평가할 부분', `<select id="bt_evalscope" class="bt-input">
             <option value="recent">최근 메시지 (설정의 개수만큼)</option>
             <option value="range">메시지 번호로 고르기</option>
@@ -3133,7 +3143,7 @@ ${legacyCardHtml()}
         </div>
         <p class="bt-note" id="bt_evalrange_note" style="display:none">메시지 번호는 SillyTavern 채팅의 <b>#번호</b>예요(첫 메시지가 #0). 비워 두면 처음·끝까지예요. 이 채팅에서만 쓰고, 다른 채팅을 열면 최근 메시지로 돌아가요.</p>
         <div class="bt-actions bt-actions-split">
-          <button type="button" id="bt_evalchat" class="bt-btn">${ico('magnifying-glass-chart')}<span>현재 채팅 평가</span></button>
+          <button type="button" id="bt_evalchat" class="bt-btn bt-btn-primary">${ico('magnifying-glass-chart')}<span>현재 채팅 평가</span></button>
           <button type="button" id="bt_evalcard" class="bt-btn">${ico('id-card')}<span>카드만 평가</span></button>
         </div>
         <div class="bt-marks">
@@ -3142,7 +3152,6 @@ ${legacyCardHtml()}
           <p class="bt-note">봇 답장의 ⋯ 메뉴 → 깃발 버튼으로 <b>좋음</b>·<b>캐붕</b>·<b>노잼</b>을 표시하면, 채점 AI가 그 판단을 정답으로 따라요. 캐붕 표시가 있는 기준은 통과가 안 되고, 감점 재검토로도 취소되지 않아요.</p>
         </div>
       </section>
-      <h4 class="bt-more-label">더 보기</h4>
 ${abPanelHtml()}
 ${continuityCardHtml()}
     </div>
@@ -3282,7 +3291,7 @@ ${nsfwSettingsCardHtml()}
         ${cardHead('Interface', '화면')}
         <div class="bt-grid2">
           ${field('강조 색', `<select id="bt_accent" class="bt-input">
-              <option value="periwinkle">보라빛 파랑 (기본)</option>
+              <option value="periwinkle">파랑 (기본)</option>
               <option value="champagne">샴페인 골드</option>
               <option value="lavender">라벤더</option>
               <option value="sage">세이지</option>
@@ -3442,6 +3451,7 @@ function bindPanel() {
     ts.addEventListener('change', () => { s.textSize = ts.value; $id('panel').dataset.textsize = ts.value; saveSettings(); });
     document.querySelectorAll('#bt_panel .bt-jump-btn').forEach(b => b.addEventListener('click', () => { showDoctorPart(b.dataset.to); $id('body').scrollTop = 0; }));
     bindDoctorParts();
+    bindPageParts();
     bindPhoneHeader();
     ac.addEventListener('change', () => { s.accent = ac.value; $id('panel').dataset.accent = ac.value; applyScheme(); saveSettings(); });
     bindNum('proftokens', 'profileMaxTokens');
@@ -3609,7 +3619,7 @@ function switchTab(name) {
         fillProfileSelect($id('testprofile'), s.testProfile);
         fillPresetSelect($id('testpreset'), s.testPreset);
     }
-    if (name === 'test') renderTestPromptNote();
+    if (name === 'test') { renderTestPromptNote(); renderTestOptionSum(); }
     if (name === 'source') fillBuildRefOptions();
 }
 
@@ -3650,7 +3660,7 @@ function applyThemeAccent(panel) {
     const lum = c => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
     const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
     const light = panel.dataset.scheme === 'light';
-    const tile = light ? [236, 237, 240] : [35, 36, 40]; // --bt-surface-2 of design A
+    const tile = light ? [240, 242, 245] : [38, 40, 46]; // --bt-surface-2
     const tinted = tile.map((v, i) => v + (q[i] - v) * 0.18); // an accent-tinted tag on that tile
     const toward = light ? [0, 0, 0] : [255, 255, 255];
     const reads = c => ratio(c, tile) >= 4.8 && ratio(c, tinted) >= 4.8;
@@ -3673,16 +3683,13 @@ function renderNextStep() {
     if (curPage === 'settings') { text = '바꾸면 바로 저장돼요.'; go = [`tab:${prevPage}`, 'arrow-left', '돌아가기']; }
     else if (!getCurrentCharacter()) text = '캐릭터와 1:1 채팅을 열면 쓸 수 있어요.';
     else if (curPage === 'source') {
-        if (hasRef) { text = '자료가 준비됐어요. 이제 테스트해 보세요.'; go = ['tab:test', 'flask', '테스트로']; }
-        else { text = '원작 위키 링크를 넣으면 원작과 비교해서 평가해요.'; go = ['el:bt_urls', 'link', '링크 넣기']; }
+        if (hasRef && !hasResult) { text = '자료가 준비됐어요.'; go = ['tab:test', 'flask', '테스트로']; }
     } else if (curPage === 'test') {
         if (running) text = '진행 중이에요. 끝나면 결과 탭에 나와요.';
-        else { text = hasRef ? '준비됐어요. 테스트를 시작해 보세요.' : '원작 자료가 없어도 테스트는 돼요. 원작과 비교만 빠져요.'; go = ['click:bt_run', 'play', '테스트 시작']; }
+        else if (!hasRef) text = '원작 자료가 없어서 원작과 비교는 빠져요.';
     } else if (curPage === 'result') {
         if (!hasResult) { text = '아직 결과가 없어요. 테스트를 돌리면 여기에 나와요.'; go = ['tab:test', 'flask', '테스트로']; }
         else if (res.querySelector(':scope > .bt-card-warn')) { text = '결과를 다 읽지 못했어요. 테스트 탭에서 한 번 더 평가해 보세요.'; go = ['tab:test', 'flask', '테스트로']; }
-        else if ($id('fixfirst')) { text = '먼저 고칠 것부터 하나씩 카드에 넣어 보세요.'; go = ['el:bt_fixfirst', 'arrow-down', '보러 가기']; }
-        else text = '점수와 기준별 근거를 확인해 보세요.';
     } else if (curPage === 'voice') text = '';
     else if (curPage === 'doctor') text = '';
     const key = `${text}|${go}`;
@@ -3852,9 +3859,10 @@ function scrollPanelTo(el) {
     const body = $id('body');
     if (!body || !el) return;
     revealDoctorPart(el);
+    revealPagePart(el);
     openFoldedAncestors(el);
     const top = el.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 6 - jumpBarHeight(el);
-    body.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    body.scrollTo({ top: top < 120 ? 0 : top, behavior: 'smooth' });
     resetPageScroll();
 }
 
@@ -4327,12 +4335,12 @@ function renderResult(entry, prevEntry, cmpNote = '') {
             ${entry.nsfwRequest ? `<div class="bt-nsfw-eval-req">${ico('quote-left')}<div><span class="bt-sub-label">NSFW 요청사항</span><p>${escapeHtml(truncate(entry.nsfwRequest, 300))}</p></div></div>` : ''}
         </section>` : ''}
         ${critParts ? critParts.tail : ''}${crit ? funReadHtml(entry) : ''}
-        ${cats ? `<section class="bt-card">${cardHead('', crit ? '묶음별 점수' : '항목별 점수')}<div class="bt-meters">${cats}</div></section>` : ''}
+        ${cats ? foldCard('chart-simple', crit ? '묶음별 점수' : '항목별 점수', '', `<div class="bt-meters">${cats}</div>`) : ''}
         ${r.per_character?.length ? `<section class="bt-card">${cardHead('', '캐릭터별')}<div class="bt-meters">${r.per_character.map(c => meterHtml(escapeHtml(c.name || ''), c.score ?? null, { sub: c.comment })).join('')}</div></section>` : ''}
-        ${r.strengths?.length ? `<section class="bt-card">${cardHead('', '잘 된 점')}${renderList(r.strengths, 'bt-list-check')}</section>` : ''}
+        ${r.strengths?.length ? foldCard('check', '잘 된 점', `${r.strengths.length}개`, renderList(r.strengths, 'bt-list-check')) : ''}
         ${issues && !crit ? `<section class="bt-card">${cardHead('', '수정이 필요한 점')}<div class="bt-stack">${issues}</div></section>` : ''}
         ${sugg ? `<section class="bt-card">${cardHead('', '카드 수정 제안', '복사해서 캐릭터 카드에 붙여넣으세요.')}<div class="bt-stack">${sugg}</div></section>` : ''}
-        ${r.missing_info?.length ? `<section class="bt-card">${cardHead('', '카드에 빠진 원작 정보')}${renderList(r.missing_info)}</section>` : ''}
+        ${r.missing_info?.length ? foldCard('book-open', '카드에 빠진 원작 정보', `${r.missing_info.length}개`, renderList(r.missing_info)) : ''}
         ${myFunHtml(entry)}
         ${crit ? `<details class="bt-card bt-fold-card bt-scorenotes"><summary>${ico('calculator')}<span>점수를 어떻게 냈나</span>${ico('chevron-down')}</summary>${strictScoreNotes(entry, false)}${cmpHtml}${judgeNote}${wobbleHtml}</details>` : ''}
         <div class="bt-actions bt-actions-end"><button type="button" id="bt_copyall" class="bt-btn">${ico('clipboard')}<span>결과 전체 복사</span></button></div>`;
@@ -7776,12 +7784,11 @@ function myFunHtml(entry) {
     if (!canRateFun(entry)) return '';
     const my = entry.result.my_fun;
     const v = my ? my.score : 5;
-    return `<section class="bt-card bt-myfun">
-        ${cardHead('', '내 재미 점수', my ? `지금 <b>${my.score}점</b>으로 계산했어요. AI가 준 재미 점수는 ${pctText(entry.result.ai?.fun)}예요.` : 'AI 점수가 내 느낌과 다르면 직접 매겨 주세요. 이 점수가 재미 점수가 되고, 다음 평가 때 AI가 참고해요.')}
+    return foldCard('star', '내 재미 점수', my ? `${my.score}점` : '직접 매기기', `
+        <p class="bt-desc">${my ? `지금 <b>${my.score}점</b>으로 계산했어요. AI가 준 재미 점수는 ${pctText(entry.result.ai?.fun)}예요.` : 'AI 점수가 내 느낌과 다르면 직접 매겨 주세요. 이 점수가 재미 점수가 되고, 다음 평가 때 AI가 참고해요.'}</p>
         <div class="bt-myfun-row"><span>노잼</span><input type="range" class="bt-range" id="bt_myfun_range" min="0" max="10" step="1" value="${v}" style="--bt-range:${v * 10}%" aria-label="내 재미 점수 0에서 10"><span>꿀잼</span><output id="bt_myfun_out">${v}점</output></div>
         <input type="text" class="bt-input" id="bt_myfun_note" maxlength="200" aria-label="이유 한 줄" placeholder="이유 한 줄 (선택) 예) 자꾸 다정하게만 대답해서 심심함" value="${escapeHtml(my?.note || '')}">
-        <div class="bt-actions"><button type="button" class="bt-btn bt-btn-primary" id="bt_myfun_save">${ico('check')}<span>${my ? '점수 바꾸기' : '내 점수로 반영'}</span></button>${my ? `<button type="button" class="bt-btn" id="bt_myfun_clear">${ico('xmark')}<span>내 점수 지우기</span></button>` : ''}</div>
-    </section>`;
+        <div class="bt-actions"><button type="button" class="bt-btn bt-btn-primary" id="bt_myfun_save">${ico('check')}<span>${my ? '점수 바꾸기' : '내 점수로 반영'}</span></button>${my ? `<button type="button" class="bt-btn" id="bt_myfun_clear">${ico('xmark')}<span>내 점수 지우기</span></button>` : ''}</div>`, 'bt-myfun');
 }
 
 function bindMyFun(entry) {
@@ -8669,7 +8676,7 @@ function buildCardHtml() {
     return `
       ${buildStepsHtml()}
       <section class="bt-card" id="bt_build_card">
-        ${cardHead('Build', 'Description 만들기', '사실표로 정리하고, 캐해를 고르고, 그대로 써요.')}
+        ${cardHead('Build', 'Description 만들기')}
         ${field('작품·판본', '<input id="bt_build_work" class="bt-input" type="text" maxlength="120" placeholder="예) 작품 이름 (원작 만화 / 애니 / 영화판)">')}
         ${field('틀', `<input id="bt_build_filter" class="bt-input bt-build-filter" type="search" placeholder="내 봇 이름으로 찾기">
             <select id="bt_build_ref" class="bt-input"></select>`, '형식만 따라 해요')}
@@ -9512,6 +9519,9 @@ function bindBuildUI() {
 
 const BUILD_STEPS = [['build_card', '재료'], ['build_facts', '사실표'], ['build_dir', '캐해'], ['build_result', 'Description'], ['blore_card', '로어북']];
 const buildFold = { build_facts: false, build_dir: false };
+/** Block → the step it is shown in. Only one step is on screen. */
+const BUILD_STEP_OF = { build_card: 'build_card', build_facts: 'build_facts', build_dir: 'build_dir', build_picks: 'build_dir', build_result: 'build_result', blore_card: 'blore_card', blore_prog: 'blore_card', blore_fit: 'blore_card', blore_result: 'blore_card' };
+let buildShown = { avatar: null, step: '' }; // the step the creator opened; empty = follow the work
 
 const buildStepsHtml = () => `<nav class="bt-steps" id="bt_build_steps" aria-label="봇 만들기 단계">${BUILD_STEPS.map(([k, label], i) => `<button type="button" data-step="${k}"><i aria-hidden="true">${i + 1}</i><span>${label}</span></button>`).join('')}</nav>`;
 
@@ -9524,11 +9534,21 @@ function renderBuildSteps() {
     const result = mine(buildResult);
     const done = { build_card: facts, build_facts: facts && (result || mine(dirView) || mine(pickView)), build_dir: mine(dirView) && dirView.dir.pick >= 0, build_result: result, blore_card: mine(loreView) };
     const now = result ? (mine(loreView) ? 'blore_card' : 'build_result') : mine(dirView) ? (done.build_dir ? 'build_result' : 'build_dir') : facts ? 'build_facts' : 'build_card';
+    if (buildShown.avatar !== av) buildShown = { avatar: av, step: '' };
+    const filled = (k) => Object.entries(BUILD_STEP_OF).some(([id, step]) => step === k && $id(id)?.childElementCount);
+    const shown = [buildShown.step, now].find(k => k && filled(k)) || 'build_card';
+    for (const [id, step] of Object.entries(BUILD_STEP_OF)) $id(id)?.classList.toggle('bt-view-off', step !== shown);
     el.querySelectorAll('[data-step]').forEach(b => {
         const k = b.dataset.step;
-        b.classList.toggle('done', !!done[k] && k !== now);
-        if (k === now) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
+        b.classList.toggle('done', !!done[k] && k !== shown);
+        if (k === shown) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
     });
+}
+
+/** Opens the step that holds el. */
+function revealBuildStep(el) {
+    const hit = Object.keys(BUILD_STEP_OF).find(id => $id(id)?.contains(el));
+    if (hit) buildShown = { avatar: getCurrentCharacter()?.avatar, step: BUILD_STEP_OF[hit] };
 }
 
 /** Step bar tap: open that part and go there. A part not made yet leads to the button that makes it. */
@@ -9972,7 +9992,7 @@ function familiarity(raw) {
 
 /** A warning when the AI itself says it does not know the character well; which version it followed. */
 function familiarNote(x) {
-    const ver = x?.version ? `<p class="bt-note">${ico('book-open')} AI가 따른 작품·판본: <b>${escapeHtml(x.version)}</b>. 다르면 위의 <b>작품·판본</b> 칸에 적고 다시 만들어 주세요.</p>` : '';
+    const ver = x?.version ? `<p class="bt-note">${ico('book-open')} AI가 따른 작품·판본: <b>${escapeHtml(x.version)}</b>. 다르면 <b>재료</b> 단계의 <b>작품·판본</b> 칸에 적고 다시 만들어 주세요.</p>` : '';
     if (x?.familiar === 'low') return `<p class="bt-apply-warn">${ico('triangle-exclamation')} AI가 이 캐릭터를 <b>잘 모른다</b>고 했어요. <b>AI 지식</b> 내용은 틀릴 수 있으니 원작 자료를 넣고 다시 만드는 게 좋아요.</p>${ver}`;
     if (x?.familiar === 'medium') return `<p class="bt-note">${ico('circle-info')} AI가 이 캐릭터를 <b>조금</b> 안다고 했어요. <b>AI 지식</b> 내용은 원작과 맞는지 확인해 주세요.</p>${ver}`;
     return ver;
@@ -11804,7 +11824,7 @@ function bindPhoneHeader() {
 // ---------------------------------------------------------------------------
 
 const TAB_GUIDE = [
-    ['book-open', '준비', '위키 링크·원작 자료를 넣는 곳. 원하는 캐해와 평가 기준표도 여기서 적어요.'],
+    ['book-open', '준비', '<b>원작 자료</b>, <b>캐해·기준</b>, <b>봇 만들기</b> 세 화면이에요.'],
     ['flask', '테스트', 'AI가 유저 역할로 대신 대화하고 끝나면 평가해요. 하던 채팅을 바로 평가할 수도 있어요.'],
     ['chart-simple', '결과', '점수와 먼저 고칠 것. <b>카드에 넣기</b>로 카드에 바로 넣어요.'],
     ['toolbox', '도구', '말투·성격 검사, 카드 진단, 토큰 줄이기, 적용 기록, 캐붕 응급처치.'],
@@ -11843,9 +11863,9 @@ async function renderGuide(data = null) {
         [hasRef && !emptyDesc, hasRef && emptyDesc ? 'Description 만들기' : '원작 자료 넣기',
             hasRef && emptyDesc
                 ? '자료는 있는데 카드의 Description이 비어 있어요. <b>봇 만들기</b>에서 마음에 드는 봇을 골라 그 형식으로 써 넣을 수 있어요.'
-                : '위키 링크를 넣고 <b>링크 불러오기</b>. 자료가 없어도 테스트는 되지만, 있어야 원작과 비교해요. 새 봇이면 자료를 넣은 뒤 <b>봇 만들기</b>로 Description부터 써요.',
+                : '아래에 위키 링크를 넣고 <b>링크 불러오기</b>를 눌러요. 원작과 비교할 때 써요.',
             hasRef && emptyDesc ? `<button type="button" class="bt-btn bt-btn-sm bt-btn-primary" data-bt-go="el:bt_build_run">${ico('pen-nib')}<span>봇 만들기로</span></button>`
-                : hasRef ? '' : `<button type="button" class="bt-btn bt-btn-sm" data-bt-go="el:bt_urls">${ico('arrow-down')}<span>링크 넣는 곳으로</span></button>`],
+                : ''],
         [hasRun, '테스트 돌리기', 'AI가 유저 역할로 몇 턴 대화하고, 끝나면 자동으로 평가해요. 기존 채팅은 건드리지 않아요.', `<button type="button" class="bt-btn bt-btn-sm ${hasRef && !hasRun ? 'bt-btn-primary' : ''}" data-bt-go="tab:test">${ico('flask')}<span>테스트 탭으로</span></button>`],
         [false, '결과 보고 하나씩 고치기', '고칠 점의 <b>카드에 넣기</b>를 누르면 카드의 알맞은 자리에 넣고, 같은 메시지로 <b>수정 전·후</b>를 비교해 줘요. 답장을 보고 확정하거나 되돌리면 돼요.', `<button type="button" class="bt-btn bt-btn-sm ${hasResult ? 'bt-btn-primary' : ''}" data-bt-go="tab:result">${ico('chart-simple')}<span>결과 탭으로</span></button>`],
     ];
@@ -11853,7 +11873,7 @@ async function renderGuide(data = null) {
     $id('guide_steps').innerHTML = steps.map(([done, title, desc, btn], i) => `
         <li class="${done ? 'done' : i === next ? 'now' : ''}">
           <span class="bt-guide-num">${done ? ico('check') : i + 1}</span>
-          <div><b>${title}</b><p>${desc}</p>${btn ? `<div class="bt-guide-btn">${btn}</div>` : ''}</div>
+          <div><b>${title}</b>${i === next ? `<p>${desc}</p>` : ''}${btn && i === next ? `<div class="bt-guide-btn">${btn}</div>` : ''}</div>
         </li>`).join('');
 }
 
@@ -11868,8 +11888,7 @@ function hideGuide() {
 
 /** The ? button: shows the guide (on the 원작 tab) or hides it when it is already showing. */
 function toggleGuide() {
-    const s = getSettings();
-    const visible = $id('guide')?.style.display !== 'none' && (!s.onboardDone || guideForced);
+    const visible = !!$id('guide')?.offsetParent; // on screen now, not just switched on in another tab
     if (visible) { hideGuide(); return; }
     guideForced = true;
     switchTab('source');
@@ -11882,10 +11901,6 @@ const COLLAPSIBLES = [
     // [section id, storage key, summary(cd, s) → { text, tone: ''|'ok'|'warn', open?: true to force open }]
     ['bt_kind_card', 'kind', (cd) => ({ text: BOT_KINDS[botKind(cd)]?.label || '1인 캐릭터봇', open: botKind(cd) !== 'single' && !(cd.rosterText || '').trim() })],
     ['bt_memo_card', 'memo', (cd) => (String(cd.authorNote || '').trim() ? { text: '적어 둠', tone: 'ok' } : { text: '비어 있음 · 선택' })],
-    ['bt_caeh_card', 'caeh', (cd) => {
-        const parts = [String(cd.caehBase || '').trim() && '원하는 캐해', String(cd.caehCaution || '').trim() && '주의사항', String(cd.anchorText || '').trim() && '이어가는 채팅'].filter(Boolean);
-        return parts.length ? { text: `${parts.join(' · ')} 적어 둠`, tone: 'ok' } : { text: '비어 있음 · 선택' };
-    }],
     ['bt_crit_card', 'crit', (cd, s) => {
         const it = critItems(cd);
         const own = it.filter(x => x.src !== 'play').length;
@@ -11999,6 +12014,74 @@ function resultEmptyHtml() {
         </div></div>`;
 }
 
+// ---------------------------------------------------------------------------
+// 준비·테스트 탭 (v4.29.0): one job on screen at a time instead of one long page
+// ---------------------------------------------------------------------------
+
+/** Page → its parts: [key, label, ids of the blocks in it]. */
+const PAGE_PARTS = {
+    source: [
+        ['src', '원작 자료', ['bt_guide', 'bt_src_card']],
+        ['caeh', '캐해·기준', ['bt_caeh_card', 'bt_crit_card', 'bt_kind_card', 'bt_memo_card', 'bt_legacy_card']],
+        ['build', '봇 만들기', ['bt_build_steps', 'bt_build_card', 'bt_build_facts', 'bt_build_dir', 'bt_build_picks', 'bt_build_result', 'bt_blore_card', 'bt_blore_prog', 'bt_blore_fit', 'bt_blore_result']],
+    ],
+    test: [
+        ['auto', '자동 테스트', ['bt_test_card', 'bt_lang_results_box']],
+        ['chat', '내 채팅 평가', ['bt_evalonly_card']],
+        ['compare', '전후 비교', ['bt_ab_card', 'bt_cont_card', 'bt_cont_result']],
+    ],
+};
+const pagePart = { source: 'src', test: 'auto' };
+
+const partsNavHtml = (page) => `<nav class="bt-seg bt-toolseg bt-parts" data-parts="${page}">${PAGE_PARTS[page].map(([k, label]) => `<button type="button" class="bt-seg-item" data-part="${k}"><span>${label}</span></button>`).join('')}</nav>`;
+
+function showPagePart(page, key) {
+    const parts = PAGE_PARTS[page];
+    if (!parts) return;
+    if (parts.some(([k]) => k === key)) pagePart[page] = key;
+    for (const [k, , ids] of parts) for (const id of ids) document.getElementById(id)?.classList.toggle('bt-part-off', k !== pagePart[page]);
+    document.querySelectorAll(`#bt_panel [data-parts="${page}"] [data-part]`).forEach(b => {
+        const on = b.dataset.part === pagePart[page];
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', String(on));
+    });
+    if (page === 'source') renderBuildSteps();
+}
+
+/** Called before the panel scrolls to something: opens the part (and the 봇 만들기 step) it is in. */
+function revealPagePart(el) {
+    const page = el?.closest?.('.bt-page')?.dataset.page;
+    const part = PAGE_PARTS[page]?.find(([, , ids]) => ids.some(id => document.getElementById(id)?.contains(el)));
+    if (!part) return;
+    revealBuildStep(el);
+    showPagePart(page, part[0]);
+}
+
+/** What the folded test options are set to, so nothing surprising stays hidden. */
+function renderTestOptionSum() {
+    const el = $id('test_moresum');
+    if (!el) return;
+    const style = $id('userstyle');
+    el.textContent = [
+        $id('newchat')?.checked ? '' : '지금 채팅에서 진행',
+        style && style.selectedIndex > 0 ? style.selectedOptions[0].textContent : '',
+        $id('custom')?.value.trim() ? '추가 지시 있음' : '',
+    ].filter(Boolean).join(' · ') || '말투·언어·대본';
+}
+
+function bindPageParts() {
+    document.querySelectorAll('#bt_panel [data-parts]').forEach(nav => nav.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-part]');
+        if (!b) return;
+        showPagePart(nav.dataset.parts, b.dataset.part);
+        $id('body').scrollTop = 0;
+    }));
+    $id('test_card')?.addEventListener('change', renderTestOptionSum);
+    // the steps are drawn from many places; what is on screen follows what is really there
+    const seen = new MutationObserver(renderBuildSteps);
+    for (const id of Object.keys(BUILD_STEP_OF)) { const el = $id(id); if (el) seen.observe(el, { childList: true }); }
+    Object.keys(PAGE_PARTS).forEach(p => showPagePart(p));
+}
 // ---------------------------------------------------------------------------
 // 적용 기록 (v4.22.0): take one change out and leave the others alone.
 //  - undo / redo is a three-way merge: only the sentences of that change move, later edits stay
@@ -13201,7 +13284,7 @@ function renderAbPanel(data) {
     el.innerHTML = a
         ? `<div class="bt-ab-row"><span class="bt-ab-badge">수정 전</span><span>${fmt(a)}</span></div>
            ${latest && latest.id !== a.id ? `<div class="bt-ab-row"><span class="bt-ab-badge bt-ab-badge-b">최근</span><span>${fmt(latest)}</span></div>` : ''}`
-        : '<p class="bt-note">아직 수정 전 테스트가 없어요. 카드를 고치기 전에 위에서 테스트를 한 번 돌려 주세요.</p>';
+        : '<p class="bt-note">아직 수정 전 테스트가 없어요. 카드를 고치기 전에 자동 테스트에서 테스트를 한 번 돌려 주세요.</p>';
     $id('ab_runb')?.classList.toggle('disabled', !a || running);
     $id('ab_pin')?.classList.toggle('disabled', !latest || (a && latest.id === a.id) || running);
 }

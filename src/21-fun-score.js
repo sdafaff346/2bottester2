@@ -237,12 +237,11 @@ function myFunHtml(entry) {
     if (!canRateFun(entry)) return '';
     const my = entry.result.my_fun;
     const v = my ? my.score : 5;
-    return `<section class="bt-card bt-myfun">
-        ${cardHead('', '내 재미 점수', my ? `지금 <b>${my.score}점</b>으로 계산했어요. AI가 준 재미 점수는 ${pctText(entry.result.ai?.fun)}예요.` : 'AI 점수가 내 느낌과 다르면 직접 매겨 주세요. 이 점수가 재미 점수가 되고, 다음 평가 때 AI가 참고해요.')}
+    return foldCard('star', '내 재미 점수', my ? `${my.score}점` : '직접 매기기', `
+        <p class="bt-desc">${my ? `지금 <b>${my.score}점</b>으로 계산했어요. AI가 준 재미 점수는 ${pctText(entry.result.ai?.fun)}예요.` : 'AI 점수가 내 느낌과 다르면 직접 매겨 주세요. 이 점수가 재미 점수가 되고, 다음 평가 때 AI가 참고해요.'}</p>
         <div class="bt-myfun-row"><span>노잼</span><input type="range" class="bt-range" id="bt_myfun_range" min="0" max="10" step="1" value="${v}" style="--bt-range:${v * 10}%" aria-label="내 재미 점수 0에서 10"><span>꿀잼</span><output id="bt_myfun_out">${v}점</output></div>
         <input type="text" class="bt-input" id="bt_myfun_note" maxlength="200" aria-label="이유 한 줄" placeholder="이유 한 줄 (선택) 예) 자꾸 다정하게만 대답해서 심심함" value="${escapeHtml(my?.note || '')}">
-        <div class="bt-actions"><button type="button" class="bt-btn bt-btn-primary" id="bt_myfun_save">${ico('check')}<span>${my ? '점수 바꾸기' : '내 점수로 반영'}</span></button>${my ? `<button type="button" class="bt-btn" id="bt_myfun_clear">${ico('xmark')}<span>내 점수 지우기</span></button>` : ''}</div>
-    </section>`;
+        <div class="bt-actions"><button type="button" class="bt-btn bt-btn-primary" id="bt_myfun_save">${ico('check')}<span>${my ? '점수 바꾸기' : '내 점수로 반영'}</span></button>${my ? `<button type="button" class="bt-btn" id="bt_myfun_clear">${ico('xmark')}<span>내 점수 지우기</span></button>` : ''}</div>`, 'bt-myfun');
 }
 
 function bindMyFun(entry) {

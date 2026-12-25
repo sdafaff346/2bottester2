@@ -29,9 +29,10 @@ function scrollPanelTo(el) {
     const body = $id('body');
     if (!body || !el) return;
     revealDoctorPart(el);
+    revealPagePart(el);
     openFoldedAncestors(el);
     const top = el.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 6 - jumpBarHeight(el);
-    body.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    body.scrollTo({ top: top < 120 ? 0 : top, behavior: 'smooth' });
     resetPageScroll();
 }
 
@@ -504,12 +505,12 @@ function renderResult(entry, prevEntry, cmpNote = '') {
             ${entry.nsfwRequest ? `<div class="bt-nsfw-eval-req">${ico('quote-left')}<div><span class="bt-sub-label">NSFW 요청사항</span><p>${escapeHtml(truncate(entry.nsfwRequest, 300))}</p></div></div>` : ''}
         </section>` : ''}
         ${critParts ? critParts.tail : ''}${crit ? funReadHtml(entry) : ''}
-        ${cats ? `<section class="bt-card">${cardHead('', crit ? '묶음별 점수' : '항목별 점수')}<div class="bt-meters">${cats}</div></section>` : ''}
+        ${cats ? foldCard('chart-simple', crit ? '묶음별 점수' : '항목별 점수', '', `<div class="bt-meters">${cats}</div>`) : ''}
         ${r.per_character?.length ? `<section class="bt-card">${cardHead('', '캐릭터별')}<div class="bt-meters">${r.per_character.map(c => meterHtml(escapeHtml(c.name || ''), c.score ?? null, { sub: c.comment })).join('')}</div></section>` : ''}
-        ${r.strengths?.length ? `<section class="bt-card">${cardHead('', '잘 된 점')}${renderList(r.strengths, 'bt-list-check')}</section>` : ''}
+        ${r.strengths?.length ? foldCard('check', '잘 된 점', `${r.strengths.length}개`, renderList(r.strengths, 'bt-list-check')) : ''}
         ${issues && !crit ? `<section class="bt-card">${cardHead('', '수정이 필요한 점')}<div class="bt-stack">${issues}</div></section>` : ''}
         ${sugg ? `<section class="bt-card">${cardHead('', '카드 수정 제안', '복사해서 캐릭터 카드에 붙여넣으세요.')}<div class="bt-stack">${sugg}</div></section>` : ''}
-        ${r.missing_info?.length ? `<section class="bt-card">${cardHead('', '카드에 빠진 원작 정보')}${renderList(r.missing_info)}</section>` : ''}
+        ${r.missing_info?.length ? foldCard('book-open', '카드에 빠진 원작 정보', `${r.missing_info.length}개`, renderList(r.missing_info)) : ''}
         ${myFunHtml(entry)}
         ${crit ? `<details class="bt-card bt-fold-card bt-scorenotes"><summary>${ico('calculator')}<span>점수를 어떻게 냈나</span>${ico('chevron-down')}</summary>${strictScoreNotes(entry, false)}${cmpHtml}${judgeNote}${wobbleHtml}</details>` : ''}
         <div class="bt-actions bt-actions-end"><button type="button" id="bt_copyall" class="bt-btn">${ico('clipboard')}<span>결과 전체 복사</span></button></div>`;

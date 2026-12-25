@@ -24,7 +24,7 @@ function renderAbPanel(data) {
     el.innerHTML = a
         ? `<div class="bt-ab-row"><span class="bt-ab-badge">수정 전</span><span>${fmt(a)}</span></div>
            ${latest && latest.id !== a.id ? `<div class="bt-ab-row"><span class="bt-ab-badge bt-ab-badge-b">최근</span><span>${fmt(latest)}</span></div>` : ''}`
-        : '<p class="bt-note">아직 수정 전 테스트가 없어요. 카드를 고치기 전에 위에서 테스트를 한 번 돌려 주세요.</p>';
+        : '<p class="bt-note">아직 수정 전 테스트가 없어요. 카드를 고치기 전에 자동 테스트에서 테스트를 한 번 돌려 주세요.</p>';
     $id('ab_runb')?.classList.toggle('disabled', !a || running);
     $id('ab_pin')?.classList.toggle('disabled', !latest || (a && latest.id === a.id) || running);
 }

@@ -5,6 +5,9 @@
 
 const BUILD_STEPS = [['build_card', '재료'], ['build_facts', '사실표'], ['build_dir', '캐해'], ['build_result', 'Description'], ['blore_card', '로어북']];
 const buildFold = { build_facts: false, build_dir: false };
+/** Block → the step it is shown in. Only one step is on screen. */
+const BUILD_STEP_OF = { build_card: 'build_card', build_facts: 'build_facts', build_dir: 'build_dir', build_picks: 'build_dir', build_result: 'build_result', blore_card: 'blore_card', blore_prog: 'blore_card', blore_fit: 'blore_card', blore_result: 'blore_card' };
+let buildShown = { avatar: null, step: '' }; // the step the creator opened; empty = follow the work
 
 const buildStepsHtml = () => `<nav class="bt-steps" id="bt_build_steps" aria-label="봇 만들기 단계">${BUILD_STEPS.map(([k, label], i) => `<button type="button" data-step="${k}"><i aria-hidden="true">${i + 1}</i><span>${label}</span></button>`).join('')}</nav>`;
 
@@ -17,11 +20,21 @@ function renderBuildSteps() {
     const result = mine(buildResult);
     const done = { build_card: facts, build_facts: facts && (result || mine(dirView) || mine(pickView)), build_dir: mine(dirView) && dirView.dir.pick >= 0, build_result: result, blore_card: mine(loreView) };
     const now = result ? (mine(loreView) ? 'blore_card' : 'build_result') : mine(dirView) ? (done.build_dir ? 'build_result' : 'build_dir') : facts ? 'build_facts' : 'build_card';
+    if (buildShown.avatar !== av) buildShown = { avatar: av, step: '' };
+    const filled = (k) => Object.entries(BUILD_STEP_OF).some(([id, step]) => step === k && $id(id)?.childElementCount);
+    const shown = [buildShown.step, now].find(k => k && filled(k)) || 'build_card';
+    for (const [id, step] of Object.entries(BUILD_STEP_OF)) $id(id)?.classList.toggle('bt-view-off', step !== shown);
     el.querySelectorAll('[data-step]').forEach(b => {
         const k = b.dataset.step;
-        b.classList.toggle('done', !!done[k] && k !== now);
-        if (k === now) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
+        b.classList.toggle('done', !!done[k] && k !== shown);
+        if (k === shown) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
     });
+}
+
+/** Opens the step that holds el. */
+function revealBuildStep(el) {
+    const hit = Object.keys(BUILD_STEP_OF).find(id => $id(id)?.contains(el));
+    if (hit) buildShown = { avatar: getCurrentCharacter()?.avatar, step: BUILD_STEP_OF[hit] };
 }
 
 /** Step bar tap: open that part and go there. A part not made yet leads to the button that makes it. */

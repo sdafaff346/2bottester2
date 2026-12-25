@@ -6,7 +6,7 @@
 // ---------------------------------------------------------------------------
 
 const TAB_GUIDE = [
-    ['book-open', '준비', '위키 링크·원작 자료를 넣는 곳. 원하는 캐해와 평가 기준표도 여기서 적어요.'],
+    ['book-open', '준비', '<b>원작 자료</b>, <b>캐해·기준</b>, <b>봇 만들기</b> 세 화면이에요.'],
     ['flask', '테스트', 'AI가 유저 역할로 대신 대화하고 끝나면 평가해요. 하던 채팅을 바로 평가할 수도 있어요.'],
     ['chart-simple', '결과', '점수와 먼저 고칠 것. <b>카드에 넣기</b>로 카드에 바로 넣어요.'],
     ['toolbox', '도구', '말투·성격 검사, 카드 진단, 토큰 줄이기, 적용 기록, 캐붕 응급처치.'],
@@ -45,9 +45,9 @@ async function renderGuide(data = null) {
         [hasRef && !emptyDesc, hasRef && emptyDesc ? 'Description 만들기' : '원작 자료 넣기',
             hasRef && emptyDesc
                 ? '자료는 있는데 카드의 Description이 비어 있어요. <b>봇 만들기</b>에서 마음에 드는 봇을 골라 그 형식으로 써 넣을 수 있어요.'
-                : '위키 링크를 넣고 <b>링크 불러오기</b>. 자료가 없어도 테스트는 되지만, 있어야 원작과 비교해요. 새 봇이면 자료를 넣은 뒤 <b>봇 만들기</b>로 Description부터 써요.',
+                : '아래에 위키 링크를 넣고 <b>링크 불러오기</b>를 눌러요. 원작과 비교할 때 써요.',
             hasRef && emptyDesc ? `<button type="button" class="bt-btn bt-btn-sm bt-btn-primary" data-bt-go="el:bt_build_run">${ico('pen-nib')}<span>봇 만들기로</span></button>`
-                : hasRef ? '' : `<button type="button" class="bt-btn bt-btn-sm" data-bt-go="el:bt_urls">${ico('arrow-down')}<span>링크 넣는 곳으로</span></button>`],
+                : ''],
         [hasRun, '테스트 돌리기', 'AI가 유저 역할로 몇 턴 대화하고, 끝나면 자동으로 평가해요. 기존 채팅은 건드리지 않아요.', `<button type="button" class="bt-btn bt-btn-sm ${hasRef && !hasRun ? 'bt-btn-primary' : ''}" data-bt-go="tab:test">${ico('flask')}<span>테스트 탭으로</span></button>`],
         [false, '결과 보고 하나씩 고치기', '고칠 점의 <b>카드에 넣기</b>를 누르면 카드의 알맞은 자리에 넣고, 같은 메시지로 <b>수정 전·후</b>를 비교해 줘요. 답장을 보고 확정하거나 되돌리면 돼요.', `<button type="button" class="bt-btn bt-btn-sm ${hasResult ? 'bt-btn-primary' : ''}" data-bt-go="tab:result">${ico('chart-simple')}<span>결과 탭으로</span></button>`],
     ];
@@ -55,7 +55,7 @@ async function renderGuide(data = null) {
     $id('guide_steps').innerHTML = steps.map(([done, title, desc, btn], i) => `
         <li class="${done ? 'done' : i === next ? 'now' : ''}">
           <span class="bt-guide-num">${done ? ico('check') : i + 1}</span>
-          <div><b>${title}</b><p>${desc}</p>${btn ? `<div class="bt-guide-btn">${btn}</div>` : ''}</div>
+          <div><b>${title}</b>${i === next ? `<p>${desc}</p>` : ''}${btn && i === next ? `<div class="bt-guide-btn">${btn}</div>` : ''}</div>
         </li>`).join('');
 }
 
@@ -70,8 +70,7 @@ function hideGuide() {
 
 /** The ? button: shows the guide (on the 원작 tab) or hides it when it is already showing. */
 function toggleGuide() {
-    const s = getSettings();
-    const visible = $id('guide')?.style.display !== 'none' && (!s.onboardDone || guideForced);
+    const visible = !!$id('guide')?.offsetParent; // on screen now, not just switched on in another tab
     if (visible) { hideGuide(); return; }
     guideForced = true;
     switchTab('source');
@@ -84,10 +83,6 @@ const COLLAPSIBLES = [
     // [section id, storage key, summary(cd, s) → { text, tone: ''|'ok'|'warn', open?: true to force open }]
     ['bt_kind_card', 'kind', (cd) => ({ text: BOT_KINDS[botKind(cd)]?.label || '1인 캐릭터봇', open: botKind(cd) !== 'single' && !(cd.rosterText || '').trim() })],
     ['bt_memo_card', 'memo', (cd) => (String(cd.authorNote || '').trim() ? { text: '적어 둠', tone: 'ok' } : { text: '비어 있음 · 선택' })],
-    ['bt_caeh_card', 'caeh', (cd) => {
-        const parts = [String(cd.caehBase || '').trim() && '원하는 캐해', String(cd.caehCaution || '').trim() && '주의사항', String(cd.anchorText || '').trim() && '이어가는 채팅'].filter(Boolean);
-        return parts.length ? { text: `${parts.join(' · ')} 적어 둠`, tone: 'ok' } : { text: '비어 있음 · 선택' };
-    }],
     ['bt_crit_card', 'crit', (cd, s) => {
         const it = critItems(cd);
         const own = it.filter(x => x.src !== 'play').length;

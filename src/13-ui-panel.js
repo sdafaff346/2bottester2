@@ -92,7 +92,7 @@ function comparablePrev(history, entry) {
             : methodOf(last) !== methodOf(entry) ? '채점 방식이 달라서'
             : rangeOf(last) !== rangeOf(entry) ? '평가한 메시지 범위가 달라서'
                 : '테스트 대화가 달라서';
-    return [null, `지난 결과와 ${why} 점수를 비교하지 않았어요. 같은 대화로 비교하려면 테스트 탭의 “같은 대본으로 테스트”를 켜 두세요.`];
+    return [null, `지난 결과와 ${why} 점수를 비교하지 않았어요. 같은 대화로 비교하려면 테스트 탭 세부 설정의 “같은 대본으로 테스트”를 켜 두세요.`];
 }
 
 function deltaHtml(now, before) {
@@ -127,6 +127,11 @@ function versionTitle(v) {
 
 function copyBtn(cls, idx) {
     return `<button type="button" class="bt-iconbtn ${cls}" data-idx="${idx}" title="복사">${ico('copy')}</button>`;
+}
+
+/** A block of a result that stays shut until it is wanted. */
+function foldCard(icon, title, meta, body, cls = '') {
+    return `<details class="bt-card bt-fold-card ${cls}"><summary>${ico(icon)}<span>${title}</span>${meta ? `<small>${meta}</small>` : ''}${ico('chevron-down')}</summary>${body}</details>`;
 }
 
 function emptyState(icon, text) {
@@ -177,16 +182,17 @@ function buildPanel() {
     </div>
 
     <div class="bt-page" data-page="source">
+      ${partsNavHtml('source')}
 ${guideCardHtml()}
       <section class="bt-card" id="bt_src_card">
-        ${cardHead('', '원작 자료', '위키 링크를 한 줄에 하나씩 넣고 불러오세요. 불러온 내용에서 성우·굿즈처럼 관련 없는 부분을 지우면 평가가 더 정확해져요. 캐릭터마다 따로 저장돼요.')}
+        ${cardHead('', '원작 자료', '위키 링크를 한 줄에 하나씩 넣어요.')}
         <textarea id="bt_urls" class="bt-input bt-mono" rows="3" aria-label="위키 링크" placeholder="https://namu.wiki/w/…&#10;https://dic.pixiv.net/a/…&#10;https://xxx.fandom.com/wiki/…"></textarea>
         <div class="bt-actions">
           <button type="button" id="bt_fetch" class="bt-btn bt-btn-primary">${ico('download')}<span>링크 불러오기</span></button>
           ${toggle('append', '기존 자료에 이어붙이기')}
         </div>
         <div class="bt-field-meta bt-src-meta"><span id="bt_refcount"></span></div>
-        <textarea id="bt_reftext" class="bt-input bt-reftext" rows="10" aria-label="원작 자료" placeholder="불러온 위키 내용이 여기에 들어와요.&#10;수집이 막힌 사이트는 직접 복사해서 붙여넣어도 돼요."></textarea>
+        <textarea id="bt_reftext" class="bt-input bt-reftext" rows="6" aria-label="원작 자료" placeholder="불러온 위키 내용이 여기에 들어와요.&#10;수집이 막힌 사이트는 직접 복사해서 붙여넣어도 돼요."></textarea>
         <div class="bt-actions bt-actions-end">
           <button type="button" id="bt_ref_undo" class="bt-btn" style="display:none">${ico('rotate-left')}<span>요약 되돌리기</span></button>
           <button type="button" id="bt_ref_diet" class="bt-btn" title="원작 자료를 성격·말투·관계 위주로 요약해서 평가 토큰을 줄여요">${ico('scissors')}<span>요약해서 줄이기</span></button>
@@ -199,10 +205,11 @@ ${guideCardHtml()}
       </section>
 
       <section class="bt-card bt-card-accent" id="bt_caeh_card">
-        ${cardHead('Direction', '캐해 방향', '여기 적은 내용이 원작·2차 캐해보다 우선이에요. 평가, 수정 제안, 토큰 다이어트, 스타일 고치기, 테스트 메시지가 모두 이걸 따라요. 캐릭터마다 따로 자동 저장돼요.')}
+        ${cardHead('Direction', '캐해 방향', '원작보다 우선이에요. 자동으로 저장돼요.')}
         ${field('원하는 캐해 (바탕)', '<textarea id="bt_caehbase" class="bt-input" rows="4" placeholder="예) 귀찮아하면서도 결국 챙겨주는 쪽&#10;{{user}}한테는 반말 + 장난, 진지해질 땐 말이 짧고 낮아짐&#10;원작보다 능글맞은 쪽으로 가져가고 싶음"></textarea>', '점수·제안의 기준')}
         ${field('주의사항', '<textarea id="bt_caehcaution" class="bt-input" rows="3" placeholder="예) 너무 다정하게 만들지 말 것&#10;원작 최종장 이후 설정은 쓰지 말 것&#10;말끝마다 ~ 붙이지 말 것"></textarea>', '절대 어기지 않을 것')}
         ${field('원작 언어', `<select id="bt_sourcelang" class="bt-input">${Object.entries(SOURCE_LANG).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>`, '고유명사 표기')}
+        <details class="bt-disclosure"><summary><span>하던 채팅 이어가기</span><small>선택</small>${ico('chevron-down')}</summary>
         ${field('이어가는 채팅 기준', '<textarea id="bt_anchor" class="bt-input" rows="5" placeholder="하던 채팅을 연 상태에서 아래 버튼을 누르면, 그 채팅에서 캐릭터가 실제로 어떤 말투·태도·거리감으로 굴러가는지 정리해 넣어요. 직접 적어도 돼요."></textarea>', '<span id="bt_anchor_meta"></span>')}
         <div class="bt-actions bt-actions-split">
           <button type="button" id="bt_anchor_grab" class="bt-btn">${ico('link')}<span>지금 채팅에서 가져오기</span></button>
@@ -213,6 +220,7 @@ ${guideCardHtml()}
           ${toggle('anchorbind', '수정 제안도 이 기준에 맞추기', '끄면 카드 성격은 자유롭게 바꿀 수 있어요. 하던 채팅은 작가 노트가 붙잡아 줘요.')}
         </div>
         <p class="bt-note"><b>작가 노트에 넣기</b>: 지금 열린 채팅의 Author's Note(채팅마다 따로 저장)에만 들어가요. 카드를 새 성격으로 고쳐도 이 채팅은 예전 말투·거리감으로 이어지고, 새 채팅은 고친 카드대로 시작해요.</p>
+        </details>
       </section>
 ${criteriaCardHtml()}
 ${botKindCardHtml()}
@@ -221,19 +229,19 @@ ${botKindCardHtml()}
         <textarea id="bt_authornote" class="bt-input" rows="3" placeholder="예) 현대 AU라서 마법은 안 씀&#10;원작 3부 이후 시점 / {{user}}와는 소꿉친구"></textarea>
         <p class="bt-note">입력칸에서 나가면 자동으로 저장돼요.</p>
       </section>
-      <h4 class="bt-more-label">봇 만들기</h4>
-${buildCardHtml()}
-      <h4 class="bt-more-label">더 보기</h4>
 ${legacyCardHtml()}
+${buildCardHtml()}
     </div>
 
     <div class="bt-page" data-page="test" style="display:none">
-      <section class="bt-card">
-        ${cardHead('Auto test', '자동 테스트', 'AI가 {{user}} 역할로 메시지를 보내고, 봇의 답변을 모아 원작과 비교해요.')}
-        <div class="bt-grid2">
+      ${partsNavHtml('test')}
+      <section class="bt-card" id="bt_test_card">
+        ${cardHead('Auto test', '자동 테스트', 'AI가 대신 대화하고, 끝나면 채점해요.')}
+        <div class="bt-grid2 bt-grid-tight">
           ${field('턴 수', '<input id="bt_turns" class="bt-input bt-num" type="number" min="1" max="50">')}
           ${field('테스트 유형', `<select id="bt_scenario" class="bt-input">${scenarioOptions}</select>`)}
         </div>
+        <details class="bt-disclosure" id="bt_test_more"><summary><span>세부 설정</span><small id="bt_test_moresum"></small>${ico('chevron-down')}</summary>
         ${field('유저 말투', `<select id="bt_userstyle" class="bt-input">${Object.entries(USER_STYLES).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join('')}</select>`, '테스트 메시지를 어떤 유저처럼 쓸지')}
         ${field('메시지 작성 방식', `<select id="bt_genmode" class="bt-input">
             <option value="batch">빠르게 — 한 번에 미리 작성</option>
@@ -246,6 +254,7 @@ ${legacyCardHtml()}
           ${toggle('autoeval', '끝나면 바로 평가')}
           ${toggle('benchscript', '같은 대본으로 테스트 (점수 비교용)', '고치기 전후를 같은 대화로 재서, 점수 변화가 진짜 카드 때문인지 알 수 있어요 (추천)')}
         </div>
+        </details>
         <div class="bt-actions">
           <button type="button" id="bt_run" class="bt-btn bt-btn-primary bt-btn-wide">${ico('play')}<span>테스트 시작</span></button>
           <button type="button" id="bt_stop" class="bt-btn bt-btn-danger" style="display:none">${ico('stop')}<span>중단</span></button>
@@ -255,8 +264,8 @@ ${legacyCardHtml()}
       </section>
       <div id="bt_lang_results_box" class="bt-result"></div>
 
-      <section class="bt-card">
-        ${cardHead('Evaluate only', '바로 평가하기', '이미 대화해 둔 채팅이 있다면 테스트 없이 평가할 수 있어요.')}
+      <section class="bt-card" id="bt_evalonly_card">
+        ${cardHead('Evaluate only', '내 채팅 평가', '이미 나눈 대화를 바로 채점해요.')}
         ${field('평가할 부분', `<select id="bt_evalscope" class="bt-input">
             <option value="recent">최근 메시지 (설정의 개수만큼)</option>
             <option value="range">메시지 번호로 고르기</option>
@@ -268,7 +277,7 @@ ${legacyCardHtml()}
         </div>
         <p class="bt-note" id="bt_evalrange_note" style="display:none">메시지 번호는 SillyTavern 채팅의 <b>#번호</b>예요(첫 메시지가 #0). 비워 두면 처음·끝까지예요. 이 채팅에서만 쓰고, 다른 채팅을 열면 최근 메시지로 돌아가요.</p>
         <div class="bt-actions bt-actions-split">
-          <button type="button" id="bt_evalchat" class="bt-btn">${ico('magnifying-glass-chart')}<span>현재 채팅 평가</span></button>
+          <button type="button" id="bt_evalchat" class="bt-btn bt-btn-primary">${ico('magnifying-glass-chart')}<span>현재 채팅 평가</span></button>
           <button type="button" id="bt_evalcard" class="bt-btn">${ico('id-card')}<span>카드만 평가</span></button>
         </div>
         <div class="bt-marks">
@@ -277,7 +286,6 @@ ${legacyCardHtml()}
           <p class="bt-note">봇 답장의 ⋯ 메뉴 → 깃발 버튼으로 <b>좋음</b>·<b>캐붕</b>·<b>노잼</b>을 표시하면, 채점 AI가 그 판단을 정답으로 따라요. 캐붕 표시가 있는 기준은 통과가 안 되고, 감점 재검토로도 취소되지 않아요.</p>
         </div>
       </section>
-      <h4 class="bt-more-label">더 보기</h4>
 ${abPanelHtml()}
 ${continuityCardHtml()}
     </div>
@@ -417,7 +425,7 @@ ${nsfwSettingsCardHtml()}
         ${cardHead('Interface', '화면')}
         <div class="bt-grid2">
           ${field('강조 색', `<select id="bt_accent" class="bt-input">
-              <option value="periwinkle">보라빛 파랑 (기본)</option>
+              <option value="periwinkle">파랑 (기본)</option>
               <option value="champagne">샴페인 골드</option>
               <option value="lavender">라벤더</option>
               <option value="sage">세이지</option>
@@ -577,6 +585,7 @@ function bindPanel() {
     ts.addEventListener('change', () => { s.textSize = ts.value; $id('panel').dataset.textsize = ts.value; saveSettings(); });
     document.querySelectorAll('#bt_panel .bt-jump-btn').forEach(b => b.addEventListener('click', () => { showDoctorPart(b.dataset.to); $id('body').scrollTop = 0; }));
     bindDoctorParts();
+    bindPageParts();
     bindPhoneHeader();
     ac.addEventListener('change', () => { s.accent = ac.value; $id('panel').dataset.accent = ac.value; applyScheme(); saveSettings(); });
     bindNum('proftokens', 'profileMaxTokens');
@@ -744,7 +753,7 @@ function switchTab(name) {
         fillProfileSelect($id('testprofile'), s.testProfile);
         fillPresetSelect($id('testpreset'), s.testPreset);
     }
-    if (name === 'test') renderTestPromptNote();
+    if (name === 'test') { renderTestPromptNote(); renderTestOptionSum(); }
     if (name === 'source') fillBuildRefOptions();
 }
 
@@ -785,7 +794,7 @@ function applyThemeAccent(panel) {
     const lum = c => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
     const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
     const light = panel.dataset.scheme === 'light';
-    const tile = light ? [236, 237, 240] : [35, 36, 40]; // --bt-surface-2 of design A
+    const tile = light ? [240, 242, 245] : [38, 40, 46]; // --bt-surface-2
     const tinted = tile.map((v, i) => v + (q[i] - v) * 0.18); // an accent-tinted tag on that tile
     const toward = light ? [0, 0, 0] : [255, 255, 255];
     const reads = c => ratio(c, tile) >= 4.8 && ratio(c, tinted) >= 4.8;
@@ -808,16 +817,13 @@ function renderNextStep() {
     if (curPage === 'settings') { text = '바꾸면 바로 저장돼요.'; go = [`tab:${prevPage}`, 'arrow-left', '돌아가기']; }
     else if (!getCurrentCharacter()) text = '캐릭터와 1:1 채팅을 열면 쓸 수 있어요.';
     else if (curPage === 'source') {
-        if (hasRef) { text = '자료가 준비됐어요. 이제 테스트해 보세요.'; go = ['tab:test', 'flask', '테스트로']; }
-        else { text = '원작 위키 링크를 넣으면 원작과 비교해서 평가해요.'; go = ['el:bt_urls', 'link', '링크 넣기']; }
+        if (hasRef && !hasResult) { text = '자료가 준비됐어요.'; go = ['tab:test', 'flask', '테스트로']; }
     } else if (curPage === 'test') {
         if (running) text = '진행 중이에요. 끝나면 결과 탭에 나와요.';
-        else { text = hasRef ? '준비됐어요. 테스트를 시작해 보세요.' : '원작 자료가 없어도 테스트는 돼요. 원작과 비교만 빠져요.'; go = ['click:bt_run', 'play', '테스트 시작']; }
+        else if (!hasRef) text = '원작 자료가 없어서 원작과 비교는 빠져요.';
     } else if (curPage === 'result') {
         if (!hasResult) { text = '아직 결과가 없어요. 테스트를 돌리면 여기에 나와요.'; go = ['tab:test', 'flask', '테스트로']; }
         else if (res.querySelector(':scope > .bt-card-warn')) { text = '결과를 다 읽지 못했어요. 테스트 탭에서 한 번 더 평가해 보세요.'; go = ['tab:test', 'flask', '테스트로']; }
-        else if ($id('fixfirst')) { text = '먼저 고칠 것부터 하나씩 카드에 넣어 보세요.'; go = ['el:bt_fixfirst', 'arrow-down', '보러 가기']; }
-        else text = '점수와 기준별 근거를 확인해 보세요.';
     } else if (curPage === 'voice') text = '';
     else if (curPage === 'doctor') text = '';
     const key = `${text}|${go}`;

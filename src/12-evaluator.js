@@ -214,8 +214,9 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
     const loreRef = s.loreAsReference ? await loreReferenceText(char, 8000).catch(() => '') : '';
     if (!charData.refText?.trim() && !loreRef) {
         lastEvalError = '원작 자료가 없어요';
-        toastr.warning('원작 자료가 없어요. “원작 자료” 탭에서 링크를 불러오거나 내용을 붙여넣어 주세요. 연결된 로어북이 있으면 그것만으로도 평가할 수 있어요.');
+        toastr.warning('원작 자료가 없어요. 준비 탭의 “원작 자료”에서 링크를 불러오거나 내용을 붙여넣어 주세요. 연결된 로어북이 있으면 그것만으로도 평가할 수 있어요.');
         switchTab('source');
+        showPagePart('source', 'src');
         return;
     }
 
