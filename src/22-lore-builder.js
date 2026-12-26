@@ -103,7 +103,7 @@ function parseLoreDraft(raw, langs, names = {}) {
     let constants = 0;
     return [...String(raw || '').matchAll(/<entry>([\s\S]*?)<\/entry>/gi)].slice(0, LORE_MAX).map((m, i) => {
         const t = m[1];
-        const content = pickTag(t, 'content');
+        const content = charNameToMacro(pickTag(t, 'content'), getCurrentCharacter());
         const name = truncate(pickTag(t, 'name').replace(/\s+/g, ' '), 80);
         if (!name || !content) return null;
         const fire = lines(t, 'fire').slice(0, 8);

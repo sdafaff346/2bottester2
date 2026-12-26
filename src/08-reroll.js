@@ -2,7 +2,17 @@
 // Reroll (리롤): re-send a request that takes too long — automatically or with a button
 // ---------------------------------------------------------------------------
 
-let currentReroll = null;
+// everything '다시 요청' can act on right now (several since v4.32.0: some requests go out together)
+const rerollers = new Set();
+
+function addReroller(me, label) {
+    rerollers.add(me);
+    showRerollUI(true, label);
+}
+
+function dropReroller(me) {
+    if (rerollers.delete(me) && !rerollers.size) showRerollUI(false);
+}
 
 function showRerollUI(on, label = '다시 요청') {
     for (const id of ['reroll', 'reroll_h']) {
@@ -41,17 +51,16 @@ function waitWithSkip(sec, text) {
             countdownActive--;
             clearInterval(iv);
             endProgress(line);
-            if (currentReroll === me) { currentReroll = null; showRerollUI(false); }
+            dropReroller(me);
             err ? reject(err) : resolve();
         }
-        currentReroll = me;
-        showRerollUI(true);
+        addReroller(me);
         show();
     });
 }
 
 function requestReroll() {
-    if (currentReroll) currentReroll.trigger('manual');
+    for (const me of [...rerollers]) me.trigger('manual');
 }
 
 /**
@@ -70,8 +79,7 @@ async function rerollable(make, { onAbandon = null } = {}) {
         const rerollP = new Promise(r => { fire = r; });
         const stop = onStop();
         const me = { trigger: (why) => fire(why) };
-        currentReroll = me;
-        showRerollUI(true);
+        addReroller(me);
         const timer = limit > 0 && autoUsed < maxAuto ? setTimeout(() => fire('auto'), limit * 1000) : null;
         try {
             const work = Promise.resolve().then(() => make(ac.signal)).then(v => ({ v }), e => ({ e }));
@@ -94,7 +102,7 @@ async function rerollable(make, { onAbandon = null } = {}) {
         } finally {
             stop.off();
             if (timer) clearTimeout(timer);
-            if (currentReroll === me) { currentReroll = null; showRerollUI(false); }
+            dropReroller(me);
         }
     }
 }

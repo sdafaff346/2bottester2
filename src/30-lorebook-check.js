@@ -258,8 +258,10 @@ async function runLoreAi() {
     if (!char || !loreCheckCache?.entries?.length) { toastr.warning('먼저 로어북 검사를 해주세요'); return; }
     const s = getSettings();
     const cd = await loadCharData(char);
-    const active = loreCheckCache.entries.filter(e => !e.disable).slice(0, 60);
+    const check = loreCheckCache; // cleared when another character is opened
+    const active = check.entries.filter(e => !e.disable).slice(0, 60);
     const list = active.map((e, i) => `#${i} [${e.book}] ${e.constant ? 'constant' : `keys: ${e.key.join(', ') || '(none)'}${e.keysecondary.length ? ` / secondary: ${e.keysecondary.join(', ')}` : ''}`} · ${e.tokens}tok\nName: ${e.name}\n${truncate(e.content, 700)}`).join('\n\n');
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     try {
@@ -287,7 +289,7 @@ async function runLoreAi() {
         const r = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📚 로어북 내용 점검 중…' });
         r.issues = arr(r.issues).filter(x => x && !hasShip(`${x.problem} ${x.fix} ${x.paste}`)).map(x => ({ ...x, entry: active[Number(x.idx)] ? { book: active[Number(x.idx)].book, uid: active[Number(x.idx)].uid, name: active[Number(x.idx)].name } : null }));
         r.missing = arr(r.missing).filter(x => x && x.content && !hasShip(`${x.name} ${x.content}`));
-        loreCheckCache.ai = { time: Date.now(), result: r };
+        check.ai = { time: Date.now(), result: r };
         renderLoreCheck();
         setStatus(`✅ 로어북 내용 점검 완료 — ${r.score ?? '?'}점`);
         scrollPanelTo($id('lore_ai_view'));
@@ -313,10 +315,12 @@ async function runLoreAlias() {
     if (!char || !loreCheckCache?.entries?.length) { toastr.warning('먼저 로어북 검사를 해주세요'); return; }
     const s = getSettings();
     const cd = await loadCharData(char);
-    const active = loreCheckCache.entries.filter(e => !e.disable && !e.constant && e.content.trim()).slice(0, 60);
+    const check = loreCheckCache; // cleared when another character is opened
+    const active = check.entries.filter(e => !e.disable && !e.constant && e.content.trim()).slice(0, 60);
     if (!active.length) { toastr.info('키워드로 켜지는 항목이 없어요. 상시 항목에는 키워드가 필요 없어요.'); return; }
     const ref = String(cd.refText || '').trim();
     const list = active.map((e, i) => `#${i} ${e.name}\nkeys: ${e.key.join(', ') || '(none)'}\n${truncate(e.content.replace(/\s+/g, ' '), 500)}`).join('\n\n');
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     try {
@@ -352,7 +356,7 @@ async function runLoreAlias() {
             }
             if (add.length) rows.push({ e, add: add.slice(0, 6) });
         }
-        loreCheckCache.alias = { time: Date.now(), ref: !!ref, rows: rows.map(({ e, add }) => ({ entry: { book: e.book, uid: e.uid, name: e.name }, keys: e.key.slice(0, 6), add })) };
+        check.alias = { time: Date.now(), ref: !!ref, rows: rows.map(({ e, add }) => ({ entry: { book: e.book, uid: e.uid, name: e.name }, keys: e.key.slice(0, 6), add })) };
         renderLoreCheck();
         setStatus(`✅ 별명 키워드 찾기 완료 — 항목 ${rows.length}개에 넣을 별명이 있어요`);
         scrollPanelTo($id('lore_alias_view'));
@@ -610,6 +614,7 @@ async function runLoreChatCheck() {
         return `[BOT ${k}] (active lorebook entries: ${fired.join(', ') || 'none'})\n${charName}: ${truncate(m.mes, 1500)}`;
     }).join('\n\n');
     const cd = await loadCharData(char);
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     try {
@@ -667,6 +672,7 @@ async function runLoreCardCheck() {
     if (!active.length) { toastr.warning('검사할 로어북 항목이 없어요'); return; }
     const s = getSettings();
     const cd = await loadCharData(char);
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     try {

@@ -7,6 +7,7 @@ const defaultSettings = Object.freeze({
     scenario: 'mix',
     userStyle: 'basic',      // v4.6.1: how the test user writes (USER_STYLES)
     customInstruction: '',
+    customInstructionAt: 0,  // when it was last typed (see keepInstruction)
     newChat: true,
     delayMs: 300,
     genMode: 'batch',        // 'batch' = write all test messages in one call (fast), 'adaptive' = one call per turn
@@ -118,5 +119,29 @@ function getSettings() {
 
 function saveSettings() {
     ctx().saveSettingsDebounced();
+}
+
+// v4.31.2: SillyTavern saves settings a second late and as one whole file, so a quick reload or an older tab could
+// bring back the settings from before the test instructions were typed. This browser keeps its own copy; the later one wins.
+const INSTR_KEY = 'bot_tester_instruction';
+
+function keepInstruction(text, at = Date.now()) {
+    const s = getSettings();
+    s.customInstruction = String(text ?? '');
+    s.customInstructionAt = at;
+    try { localStorage.setItem(INSTR_KEY, JSON.stringify({ text: s.customInstruction, at })); } catch { /* storage full or blocked: the settings still have it */ }
+    saveSettings();
+}
+
+/** The test instructions as last typed (an emptied box stays empty), the same for every bot. */
+function recallInstruction() {
+    const s = getSettings();
+    let kept = null;
+    try { kept = JSON.parse(localStorage.getItem(INSTR_KEY) || 'null'); } catch { /* unreadable copy */ }
+    const at = Number(s.customInstructionAt) || 0;
+    const keptAt = typeof kept?.text === 'string' ? Number(kept.at) || 0 : 0;
+    if (keptAt > at) keepInstruction(kept.text, keptAt);
+    else if (at > keptAt || (!at && s.customInstruction)) keepInstruction(s.customInstruction, at || Date.now());
+    return String(s.customInstruction || '');
 }
 

@@ -196,7 +196,7 @@ async function runTrial(where, { replay = false } = {}) {
             if (stopRequested) throw new Error('중단됨');
             if (!same()) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
             if (!/<issues>|<fixed>/i.test(raw)) throw new Error('장면 시험 결과를 읽지 못했어요');
-            const got = pickTag(raw, 'fixed');
+            const got = charNameToMacro(pickTag(raw, 'fixed'), char, { whole: !!build });
             const verdicts = canon ? parseCanonVerdicts(raw, scenes.length) : null;
             const fine = canon && canonAllFine(verdicts); // different is not wrong: leave a card alone that passed every scene
             const fixed = !fine && got && !/^(없음|none|empty)\.?$/i.test(got) && got.trim() !== text.trim() ? got : '';

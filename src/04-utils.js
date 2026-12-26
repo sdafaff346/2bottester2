@@ -34,8 +34,45 @@ async function waitIdle(timeoutMs = 300000) {
 /** v4.11.2: > 0 while a 429 countdown owns the status line (waitWithSkip); timers then stay quiet. */
 let countdownActive = 0;
 
+/** > 0 while together() owns the status line. */
+let togetherOn = 0;
+
+/**
+ * v4.32.0: runs jobs that do not need each other's answer at the same time, under one status line.
+ * Gives [{ v } | { e }] in the order of `jobs` (null = {}); a stop by the creator is thrown.
+ * label = text, or a function when the caller counts its own steps.
+ */
+async function together(label, jobs) {
+    const start = Date.now();
+    const total = jobs.filter(Boolean).length;
+    let done = 0;
+    let shown = '';
+    const show = () => {
+        const text = typeof label === 'function' ? label() : total > 1 ? `${label} ${done}/${total}` : label;
+        shown = `${text} (${Math.round((Date.now() - start) / 1000)}초)`;
+        if (!countdownActive) setStatus(shown);
+    };
+    togetherOn++;
+    show();
+    const iv = setInterval(show, 1000);
+    try {
+        const out = await Promise.all(jobs.map(async (job) => {
+            if (!job) return {};
+            try { return { v: await job() }; } catch (e) { return { e }; } finally { done++; }
+        }));
+        const stopped = out.find(x => x.e?.message === '중단됨');
+        if (stopped) throw stopped.e;
+        return out;
+    } finally {
+        togetherOn--;
+        clearInterval(iv);
+        endProgress(shown);
+    }
+}
+
 /** Shows a live elapsed-seconds counter in the status line while `promise` runs. */
 async function withTimer(label, promise) {
+    if (togetherOn) return promise; // together() shows one line for all of them
     const start = Date.now();
     let shown = `${label} (0초)`;
     setStatus(shown);

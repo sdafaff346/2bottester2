@@ -241,6 +241,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
         return;
     }
 
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     setStatus('🔎 원작과 비교 평가 중… (시간이 좀 걸려요)');
@@ -314,48 +315,51 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                 const sheetPrompt = prompt.replace('Now output the JSON evaluation.', `${timeBlock ? `${timeBlock}\n\n` : ''}[CRITERIA SHEET — grade every item]\n${criteriaPromptBlock(items, subq)}\n\nNow output the JSON.`);
                 const canonPool = [String(charData.refText || ''), refBlock.startsWith('[No reference') ? '' : refBlock, String(loreRef || '')].join('\n').trim();
                 const critSystem = withCustom(criteriaEvalSystem(charData, { useChat, loreRef, marks, subq, canonRef: !!canonPool, timed: !!timeBlock }), 'eval');
-                let raw = await requestJsonComplete({ system: critSystem, prompt: sheetPrompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📋 기준표로 채점 중…' });
-                const spoilRaw = arr(raw?.spoilers);
                 const replies = botReplyTexts(validMsgs);
+                const funOn = items.some(x => x.group === CRIT_FUN_GROUP);
+                const grade = () => requestJsonComplete({ system: critSystem, prompt: sheetPrompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📋 기준표로 채점 중…' });
+                // v4.32.0: none of these needs another one's answer, so they go out together instead of one after another
+                const [g1, g2, fun] = await together('📋 기준표로 채점 중…', [
+                    grade,
+                    twice || s.evalTwice ? grade : null, // the same transcript graded twice can differ: merge both so one harsh pass doesn't decide
+                    useChat && funOn ? () => readFun({ char, charData, chatLog, replies, marks, profileId: s.evalProfile, key: funKey }) : null,
+                ]);
+                if (g1.e) throw g1.e;
+                let raw = g1.v;
+                const spoilRaw = arr(raw?.spoilers);
                 const botMsgs = new Set(replies.keys());
                 if (subq) raw = applySubQuestions(items, raw, botMsgs);
                 let graded = 1;
                 let twoRuns = null;
-                if (twice || s.evalTwice) {
-                    // the same transcript graded twice can differ: merge both so one harsh pass doesn't decide
-                    try {
-                        let raw2 = await requestJsonComplete({ system: critSystem, prompt: sheetPrompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📋 한 번 더 채점 중 (점수 흔들림 줄이기)…' });
-                        spoilRaw.push(...arr(raw2?.spoilers));
-                        if (subq) raw2 = applySubQuestions(items, raw2, botMsgs);
-                        graded = 2;
-                        twoRuns = [raw, raw2];
-                        raw = mergeCritAnswers(raw, raw2);
-                    } catch (e2) { if (e2.message === '중단됨') throw e2; console.warn(LOG, 'second grading failed, keeping the first', e2); }
+                if (g2.e) console.warn(LOG, 'second grading failed, keeping the first', g2.e);
+                if (g2.v) {
+                    spoilRaw.push(...arr(g2.v.spoilers));
+                    const raw2 = subq ? applySubQuestions(items, g2.v, botMsgs) : g2.v;
+                    graded = 2;
+                    twoRuns = [raw, raw2];
+                    raw = mergeCritAnswers(raw, raw2);
                 }
                 raw = applyCanonBasis(items, raw, canonPool);
                 if (useChat) raw = verifyPasses(items, raw, replies);
                 raw = applyCreatorMarks(items, raw, marks);
                 let failCheck = s.failRecheck ? 'done' : 'off';
-                if (useChat && s.failRecheck) {
-                    try { raw = await recheckFails(items, raw, { char, charData, chatLog, profileId: s.evalProfile, marks, refBlock }); }
-                    catch (e3) { if (e3.message === '중단됨') throw e3; failCheck = 'failed'; console.warn(LOG, 'fail re-check failed, keeping the grading as is', e3); }
-                }
                 let passCheck = s.passRecheck ? 'done' : 'off';
-                if (useChat && s.passRecheck) {
-                    try { raw = await recheckPasses(items, raw, { char, charData, chatLog, replies, profileId: s.evalProfile, marks, voiceBlock, refBlock }); }
-                    catch (e4) { if (e4.message === '중단됨') throw e4; passCheck = 'failed'; console.warn(LOG, 'pass re-check failed, keeping the grading as is', e4); }
-                }
                 if (useChat && (s.failRecheck || s.passRecheck)) {
+                    // one looks only at deductions, the other only at passes: they never touch the same criterion
+                    const first = raw;
+                    const [low, high] = await together('⚖️ 감점과 통과 다시 확인 중…', [
+                        s.failRecheck ? () => recheckFails(items, first, { char, charData, chatLog, profileId: s.evalProfile, marks, refBlock }) : null,
+                        s.passRecheck ? () => recheckPasses(items, first, { char, charData, chatLog, replies, profileId: s.evalProfile, marks, voiceBlock, refBlock }) : null,
+                    ]);
+                    if (low.e) { failCheck = 'failed'; console.warn(LOG, 'fail re-check failed, keeping the grading as is', low.e); }
+                    if (high.e) { passCheck = 'failed'; console.warn(LOG, 'pass re-check failed, keeping the grading as is', high.e); }
+                    raw = joinRechecks(first, low.v, high.v);
                     raw = applyCanonBasis(items, raw, canonPool);
                     raw = applyCreatorMarks(items, raw, marks); // a re-check can never undo the creator's own marks
                 }
-                const funOn = items.some(x => x.group === CRIT_FUN_GROUP);
                 const funPool = useChat ? funReadPick(replies, marks, ctx().chat || []).pool : [];
-                let funRead = null;
-                if (useChat && funOn) {
-                    try { funRead = await readFun({ char, charData, chatLog, replies, marks, profileId: s.evalProfile, key: funKey }); }
-                    catch (e5) { if (e5.message === '중단됨') throw e5; console.warn(LOG, 'reading the replies for fun failed, the fun score is capped', e5); }
-                }
+                if (fun.e) console.warn(LOG, 'reading the replies for fun failed, the fun score is capped', fun.e);
+                const funRead = fun.v || null;
                 const funOpts = { read: funRead, marks: marks.filter(m => funPool.includes(m.idx)), replyCount: funPool.length };
                 const wobble = twoRuns ? critWobble(items, ...twoRuns, v => (useChat ? funScore(items, v, funOpts)?.score ?? null : null)) : null;
                 result = criteriaToResult(items, raw, { validMsgs, chat: useChat, funRead, marks: funOpts.marks, replyCount: funOpts.replyCount });

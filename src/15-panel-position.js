@@ -275,14 +275,21 @@ function updateRefCount() {
 }
 
 let refreshSeq = 0;
+let sourceFor = null; // the character whose texts are in the source tab right now
+const isOpenChar = (char) => getCurrentCharacter()?.avatar === char?.avatar;
+
 async function refreshPanelForChar() {
     if (!$id('panel')) return;
     const seq = ++refreshSeq; // v4.11.1: a slower earlier refresh (another character) must not fill the panel last
+    if (caehSaveTimer) await saveCaehNow(); // typed just before switching: save it to its own character first
+    if (seq !== refreshSeq) return;
+    if (document.activeElement !== $id('custom')) $id('custom').value = recallInstruction();
     const char = getCurrentCharacter();
     $id('charname').textContent = char ? char.name : '캐릭터 없음';
     const data = await loadCharData(char);
     if (seq !== refreshSeq) return;
     resolveCharWorld(char).catch(() => {});
+    sourceFor = char;
     renderBotKindUI(data);
     $id('urls').value = arr(data.urls).join('\n');
     $id('reftext').value = data.refText || '';
@@ -327,24 +334,25 @@ async function refreshPanelForChar() {
     renderNextStep();
 }
 
-async function saveSourceFromUI(notify) {
-    const char = getCurrentCharacter();
+/** who = save to this character even when another one is open now (the boxes still hold their texts). */
+async function saveSourceFromUI(notify, who = null) {
+    const char = who || getCurrentCharacter();
     if (!char) { if (notify) btError('캐릭터 채팅을 먼저 열어주세요'); return; }
+    // the boxes still show another character for a moment after switching: never save those texts to this one
+    if (sourceFor?.avatar !== char.avatar) { if (notify) toastr.warning('캐릭터 자료를 아직 불러오는 중이에요. 잠시 뒤 다시 눌러 주세요'); return; }
+    const ui = {
+        urls: $id('urls').value.split('\n').map(x => x.trim()).filter(Boolean),
+        refText: $id('reftext').value, authorNote: $id('authornote').value, timePoint: $id('timepoint').value, timePast: $id('timepast').value,
+        caehBase: $id('caehbase').value, caehCaution: $id('caehcaution').value, anchorBind: $id('anchorbind').checked,
+        sourceLang: $id('sourcelang').value, botKind: $id('botkind').value, rosterText: $id('roster').value,
+    };
+    const anchor = $id('anchor').value;
     const data = await loadCharData(char);
-    data.urls = $id('urls').value.split('\n').map(x => x.trim()).filter(Boolean);
-    data.refText = $id('reftext').value;
-    data.authorNote = $id('authornote').value;
-    const timeChanged = (data.timePoint || '') !== $id('timepoint').value;
-    data.timePoint = $id('timepoint').value;
-    data.timePast = $id('timepast').value;
-    data.caehBase = $id('caehbase').value;
-    data.caehCaution = $id('caehcaution').value;
-    data.anchorBind = $id('anchorbind').checked;
-    data.sourceLang = $id('sourcelang').value;
-    data.botKind = $id('botkind').value;
-    data.rosterText = $id('roster').value;
-    if (data.anchorText !== $id('anchor').value) { data.anchorText = $id('anchor').value; data.anchorTime = data.anchorText ? Date.now() : 0; }
+    const timeChanged = (data.timePoint || '') !== ui.timePoint;
+    Object.assign(data, ui);
+    if (data.anchorText !== anchor) { data.anchorText = anchor; data.anchorTime = anchor ? Date.now() : 0; }
     await saveCharData(char, data, { hand: ['urls', 'refText', 'authorNote', 'timePoint', 'timePast', 'caehBase', 'caehCaution', 'anchorBind', 'sourceLang', 'botKind', 'rosterText', 'anchorText', 'anchorTime'] });
+    if (!isOpenChar(char)) return;
     renderActiveStrip(data);
     if (timeChanged) renderCriteriaCard(data);
     if (notify) toastr.success(`${char.name}의 원작 자료를 저장했어요`);
@@ -360,6 +368,7 @@ async function onFetchClick() {
 
     running = true;
     updateRunState();
+    rateLimitedHosts.clear(); // a site that said 429 earlier gets another try
     const chunks = [];
     const failed = [];
     const results = await withTimer(`📥 링크 ${urls.length}개 동시에 불러오는 중…`,
@@ -375,9 +384,14 @@ async function onFetchClick() {
     running = false;
     updateRunState();
 
-    if (chunks.length) {
+    const joined = chunks.join('\n\n');
+    if (chunks.length && !isOpenChar(char)) { // another character was opened meanwhile
+        const data = await loadCharData(char);
+        const prev = String(data.refText || '').trim();
+        data.refText = $id('append').checked && prev ? `${prev}\n\n${joined}` : joined;
+        await saveCharData(char, data, { hand: ['refText'] });
+    } else if (chunks.length) {
         const prev = $id('reftext').value.trim();
-        const joined = chunks.join('\n\n');
         $id('reftext').value = $id('append').checked && prev ? `${prev}\n\n${joined}` : joined;
         updateRefCount();
         await saveSourceFromUI(false);

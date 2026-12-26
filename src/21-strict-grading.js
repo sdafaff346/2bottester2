@@ -84,6 +84,14 @@ function applyPassRulings(raw, rechecks, replies, goodMsgs = new Set()) {
     return { ...raw, criteria };
 }
 
+/** Both re-checks started from `first`: what the pass check changed is put into the result of the other one. */
+function joinRechecks(first, low, high) {
+    if (!low || !high) return low || high || first;
+    const before = new Map(arr(first.criteria).map(c => [String(c?.id), c]));
+    const changed = new Map(arr(high.criteria).filter(c => c && c !== before.get(String(c.id))).map(c => [String(c.id), c]));
+    return { ...low, criteria: arr(low.criteria).map(c => changed.get(String(c?.id)) || c) };
+}
+
 /** Second look at every character / fun pass by a reviewer whose only job is to catch undeserved passes. */
 async function recheckPasses(items, raw, { char, charData, chatLog, replies, profileId, marks = [], voiceBlock = '', refBlock = '' }) {
     const byId = Object.fromEntries(items.map(it => [String(it.id), it]));
@@ -100,12 +108,13 @@ async function recheckPasses(items, raw, { char, charData, chatLog, replies, pro
         '- the quoted line does not actually show what the criterion asks.',
         'Keep the pass when the bot really did it throughout. Do not invent problems, and do not lower for a situation that never came up.',
         'Proof is required. "keep": "quote" = the bot line that proves it. "lower": "quote" = the bot line that shows the slip, copied word for word; when the problem is that something is missing everywhere, set "absent": true and leave "quote" empty. A ruling without a real quote (or "absent") is ignored.',
-        'When you lower: "verdict" = "partial" (sometimes or weakly) or "fail" (clearly broken), "reason" = one short natural Korean sentence, "cause" = what in the card causes it or is missing (Korean), and a ready-to-paste fix in "fix_paste" with "fix_where" (field), "fix_before" (the sentence now in that field that it replaces, copied word for word, or "") and "fix_note" (one Korean line). Leave these "" for "keep".',
+        'When you lower: "verdict" = "partial" (sometimes or weakly) or "fail" (clearly broken), "reason" = one short natural Korean sentence, "cause" = what in the card causes it or is missing (Korean), and a ready-to-paste fix in "fix_paste" with "fix_where" (field), "fix_before" (the sentence now in that field that it replaces, copied word for word, or "") and "fix_note" (one Korean line). ',
+        'KEEP IT SHORT: "rechecks" holds only the ones you lower, and the ones whose first reviewer gave no real quote. Every other pass you looked at and keep goes into "kept" as its id alone, with nothing else.',
         pasteLangRule(charData),
         NO_SHIP_RULE,
         STOCK_RULE,
         'JSON only, no fences:',
-        '{"rechecks": [{"id": "", "decision": "keep"|"lower", "verdict": "pass"|"partial"|"fail", "quote": "", "absent": false, "reason": "", "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_before": "", "fix_paste": "", "fix_note": ""}]}',
+        '{"rechecks": [{"id": "", "decision": "keep"|"lower", "verdict": "pass"|"partial"|"fail", "quote": "", "absent": false, "reason": "", "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_before": "", "fix_paste": "", "fix_note": ""}], "kept": ["<id>"]}',
     ].filter(Boolean).join('\n'), 'eval');
     const block = todo.map(c => {
         const it = byId[String(c.id)];
@@ -123,7 +132,7 @@ async function recheckPasses(items, raw, { char, charData, chatLog, replies, pro
         `[Passes to re-check]\n${block}`,
         'Now output the JSON.',
     ].filter(Boolean).join('\n\n');
-    const data = await requestJson({ system, prompt, profileId, maxTokens: Math.min(16000, 4000 + todo.length * 300), label: '🔬 통과한 기준 엄격하게 다시 보는 중…', expect: ['rechecks'] });
+    const data = await requestJson({ system, prompt, profileId, maxTokens: Math.min(16000, 4000 + todo.length * 300), label: '🔬 통과한 기준 엄격하게 다시 보는 중…', expect: ['rechecks', 'kept'] });
     return applyPassRulings(raw, data?.rechecks, replies, new Set(arr(marks).filter(m => m.kind === 'good').map(m => m.idx)));
 }
 

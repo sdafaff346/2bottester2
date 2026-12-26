@@ -159,6 +159,61 @@ function userNameToMacro(text, char) {
     return out;
 }
 
+// ordinary English words that are also names: never replaced on their own
+const NAME_WORDS = new Set('Will Mark Grace Hope Rose May June April August Summer Autumn Joy Faith Art Drew Grant Chase Ray Dawn Sky Angel King Prince Frank Rich Bill Jack Max Miles Lane Reed Stone Young Long Little White Black Brown Green Gray Wolf Fox Lily Ivy Ash Star Luna Winter Snow Rain Storm'.split(' '));
+// capitalized words that may stand before a name without being part of it
+const NAME_LEAD = /(?:^|[^\p{L}])(?:When|If|While|Once|After|Before|Because|Since|Although|Though|Until|Unless|The|This|That|And|But|Or|So|Then|Yet|With|Without|For|To|In|On|At|As|By|From|Of|About|Around|Even|Only|Let|Make|Keep|Have|Show|Write|Does|Where|What|How|Why|Like|Unlike|Both|Not|Never|Always)\s+$/u;
+const NAME_LINE = /^[\s#>*\-•[(<]*(?:\{\{char\}\}\s*[:：]|(?:full |real |korean |japanese |original |english )?names?\b|이름|본명)/i;
+const NICK_LINE = /nick-?name|alias|호칭|별명|애칭|\baddress|\bcall(?:s|ed)?\b/i;
+
+/**
+ * v4.32.0: card text calls the character {{char}}, not by name. The full name is replaced everywhere, a surname or given name
+ * only in English text, where a Korean name cannot be another word. Left alone: spoken lines in quotes, the line that states the
+ * name, relatives ("포터 가문") and other people who share the surname. whole = a full Description: "이름(原名)" may stay once.
+ */
+function charNameToMacro(text, char, { whole = false } = {}) {
+    const src = String(text ?? '');
+    const known = charNames.get(char?.avatar || char?.name);
+    if (known?.multi) return src;
+    const full = [...new Set([String(char?.name || '').split(/[(（[|/]/)[0], ...arr(known?.list)].map(x => String(x).trim()))]
+        .filter(x => x.length >= 2 && !/\{\{/.test(x)).sort((a, b) => b.length - a.length);
+    if (!full.length) return src;
+    const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const count = (re) => (src.match(re) || []).length;
+    const english = count(/[A-Za-z]/g) > count(/[가-힣ぁ-ゟ゠-ヿ]/g) * 2;
+    const parts = !english ? [] : [...new Set(full.flatMap(n => {
+        const p = n.split(/[\s·・]+/);
+        return p.length > 1 ? p : /^[가-힣]{3}$/.test(n) ? [n.slice(1)] : [];
+    }))].filter(p => (/^[A-Za-z]/.test(p) ? p.length >= 3 && !NAME_WORDS.has(p) : p.length >= 2) && !full.includes(p));
+    const origin = (p) => { // "(原名)" right after the name goes with it, "(leader)" stays
+        const t = p.replace(/^\s*[(（]|[)）]$/g, '').trim();
+        return full.includes(t) || (/[\p{Script=Han}ぁ-ゟ゠-ヿ]/u.test(t) && !/[가-힣A-Za-z]/.test(t)) || /^\p{Lu}[\p{L}'.-]*(?:\s+\p{Lu}[\p{L}'.-]*)+$/u.test(t);
+    };
+    const reFull = new RegExp(`(?<![\\p{L}\\p{N}{])(?:${full.map(esc).join('|')})(\\s*[(（][^()（）\\n]{1,40}[)）])?(?=$|[^A-Za-z0-9가-힣]|${NAME_PARTICLE}+(?![가-힣]))`, 'gu');
+    const rePart = parts.length ? new RegExp(`(?<![\\p{L}\\p{N}{-])(?:${parts.map(esc).join('|')})(?![\\p{L}\\p{N}]|-\\p{L}|\\s+(?:[가-힣]|family|clan|household|residence|brothers|sisters|siblings))`, 'gu') : null;
+    let stated = !whole;
+    return src.split('\n').map(line => {
+        if (NAME_LINE.test(line)) { if (full.some(n => line.includes(n))) stated = true; return line; }
+        return line.split(/("[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』)/).map((piece, i) => {
+            if (i % 2) return piece;
+            let t = piece.replace(reFull, (m, paren) => {
+                if (paren && origin(paren)) { if (!stated) { stated = true; return m; } return '{{char}}'; }
+                return `{{char}}${paren || ''}`;
+            });
+            if (rePart && !NICK_LINE.test(line)) t = t.replace(rePart, (m, at, all) => {
+                const lead = all.slice(0, at);
+                // "릴리 포터", "Lily Potter" = someone else; "When Potter" is not
+                if (/[가-힣]\s+$/.test(lead) || (/^[A-Za-z]/.test(m) && (/\p{Lu}\p{L}*\s+$/u.test(lead) && !NAME_LEAD.test(lead) || /^\s+\p{Lu}/u.test(all.slice(at + m.length))))) return m;
+                return '{{char}}';
+            });
+            return t;
+        }).join('');
+    }).join('\n');
+}
+
+/** Card text as it should be stored: the user is {{user}}, the character is {{char}}. */
+const cardMacros = (text, char, opts) => charNameToMacro(userNameToMacro(text, char).text, char, opts);
+
 /**
  * v4.9.2: card text in any AI answer never names the persona. Walks the parsed JSON and swaps the persona
  * name for {{user}} in card-text keys (paste, fix_paste, card_paste, content, and text next to field/changes).
@@ -166,14 +221,13 @@ function userNameToMacro(text, char) {
  */
 const CARD_TEXT_KEYS = new Set(['paste', 'fix_paste', 'card_paste', 'content', 'rewrite', 'after']); // v4.11.1: + 말투 수정 줄, 카드 진단 After 예시
 function personaToMacroDeep(data) {
-    if (!personaNames().length) return data;
     const char = getCurrentCharacter();
     const walk = (v, depth) => {
         if (depth > 8 || !v || typeof v !== 'object') return;
         const cardText = !Array.isArray(v) && ('field' in v || 'changes' in v);
         for (const k of Object.keys(v)) {
             const x = v[k];
-            if (typeof x === 'string') { if (CARD_TEXT_KEYS.has(k) || (k === 'text' && cardText)) v[k] = userNameToMacro(x, char).text; }
+            if (typeof x === 'string') { if (CARD_TEXT_KEYS.has(k) || (k === 'text' && cardText)) v[k] = cardMacros(x, char); }
             else walk(x, depth + 1);
         }
     };
@@ -191,7 +245,7 @@ async function openApplyDialog({ field, text, reason = '', target = null }) {
     if (verifying || running) { toastr.warning('지금은 테스트·검증이 진행 중이에요. 끝난 뒤 적용해 주세요.'); return; }
     const s = getSettings();
     const swapped = userNameToMacro(text, char);
-    text = swapped.text;
+    text = charNameToMacro(swapped.text, char);
 
     // one change at a time
     if (!await settleOpenChange(char)) return;

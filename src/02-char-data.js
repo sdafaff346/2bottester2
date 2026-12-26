@@ -15,6 +15,8 @@ function charKey(char) {
 
 const emptyCharData = () => ({ urls: [], refText: '', authorNote: '', history: [], names: null, voiceProfile: null, voiceResults: {}, doctor: null, runs: [], abBaselineId: null, abLast: null, applyLog: [], funProfile: null, caehBase: '', caehCaution: '', anchorText: '', anchorTime: 0, anchorBind: false, contLast: null, sourceLang: 'auto', botKind: 'single', rosterText: '', voiceMember: '', memberVoice: {}, nsfwProfile: null, nsfwRequest: '', timePoint: '', timePast: '', workTitle: '', funRatings: [] });
 
+const charNames = new Map(); // avatar → { list: names from 말투·성격 검증, multi } for charNameToMacro, filled on every load
+
 async function loadCharData(char) {
     if (!char) return emptyCharData();
     const { localforage } = SillyTavern.libs;
@@ -28,6 +30,7 @@ async function loadCharData(char) {
             data = await localforage.getItem(charKey(char));
         }
         const out = Object.assign(emptyCharData(), data || {});
+        charNames.set(char.avatar || char.name, { list: [out.names?.ko, out.names?.en, out.names?.ja].filter(Boolean), multi: (out.botKind || 'single') !== 'single' });
         Object.defineProperty(out, '_loadedAt', { value: loadedAt, enumerable: false }); // not stored
         return out;
     } catch (e) {

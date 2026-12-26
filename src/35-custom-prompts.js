@@ -54,7 +54,12 @@ function renderCustomPromptUI() {
     if (!chips) return;
     chips.innerHTML = Object.entries(PROMPT_SLOTS).map(([k, v]) =>
         `<button type="button" class="bt-cp-chip ${k === cpSlot ? 'active' : ''} ${String(cp[k] || '').trim() ? 'filled' : ''}" data-slot="${k}">${escapeHtml(v.label)}</button>`).join('');
-    chips.querySelectorAll('.bt-cp-chip').forEach(b => b.addEventListener('click', () => { cpSlot = b.dataset.slot; renderCustomPromptUI(); }));
+    chips.querySelectorAll('.bt-cp-chip').forEach(b => b.addEventListener('click', () => {
+        cpSlot = b.dataset.slot;
+        // iPhone keeps the cursor in the box when a button is tapped: without this the old slot's text stayed and was typed over the new slot's
+        $id('cp_text').value = customPrompts()[cpSlot] || '';
+        renderCustomPromptUI();
+    }));
     $id('cp_desc').textContent = PROMPT_SLOTS[cpSlot].desc;
     const ta = $id('cp_text');
     if (document.activeElement !== ta) ta.value = cp[cpSlot] || '';

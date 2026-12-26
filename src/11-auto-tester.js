@@ -358,6 +358,7 @@ async function runTest(turnsOverride, opts = {}) {
     await flushCardSaves(); // a test that opens a new chat must not race an unsaved card edit
     const charData = await loadCharData(char);
 
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     stopRequested = false;
     updateRunState();

@@ -6,7 +6,7 @@ const { load } = require('./harness');
 const KEYS = ['stripReasoning', 'truncate', 'pickTag', 'tagLines', 'escapeHtml', 'parseRegexKey', 'keyMatches', 'LORE_LANGS', 'LORE_LANG_EN', 'LORE_KEYS_PER_LANG', 'LORE_SCRIPT', 'LORE_COMMON',
     'splitLoreKeys', 'checkLoreKey', 'loreKeyFires', 'loreScripts', 'testLoreKeys', 'readLangKeys', 'loreKeywordRules'];
 const FIT = ['LORE_FIT_BATCH', 'LORE_FIT_CHARS', 'fitBatches', 'fitKeys', 'lostMacros', 'parseLoreFit', 'fitChanged', 'fillLoreKeys', 'fitWrite'];
-const STUBS = `const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);
+const STUBS = `const charNameToMacro = (t) => t; const getCurrentCharacter = () => null; const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);
 const LOG = ''; let stopRequested = false; const loreNames = () => ({}); const console = { warn() {} };
 const requestTagged = async (o) => { globalThis.__fitAsk.push(o); if (globalThis.__fitSay instanceof Error) throw globalThis.__fitSay; return globalThis.__fitSay; };`;
 const get = () => { globalThis.__fitAsk = []; globalThis.__fitSay = ''; return load([...KEYS, ...FIT], STUBS); };

@@ -248,7 +248,7 @@ ${buildCardHtml()}
             <option value="adaptive">매 턴 답장을 보고 작성 (자연스러움)</option>
           </select>`)}
         ${testLangPickHtml()}
-        ${field('추가 지시', '<textarea id="bt_custom" class="bt-input" rows="2" placeholder="예) 라이벌 이야기를 꼭 꺼내줘 / 연애 감정 반응 위주로"></textarea>', '선택')}
+        ${field('추가 지시', '<textarea id="bt_custom" class="bt-input" rows="2" placeholder="예) 라이벌 이야기를 꼭 꺼내줘 / 연애 감정 반응 위주로"></textarea>', '선택 · 모든 봇에 같이 써요')}
         <div class="bt-switches">
           ${toggle('newchat', '새 채팅에서 테스트', '기존 채팅은 건드리지 않아요 (추천)')}
           ${toggle('autoeval', '끝나면 바로 평가')}
@@ -603,7 +603,10 @@ function bindPanel() {
     gm.value = s.genMode;
     const benchNote = async () => { const ch = getCurrentCharacter(); renderBenchNote(ch ? await loadCharData(ch) : null); };
     gm.addEventListener('change', () => { s.genMode = gm.value; saveSettings(); benchNote(); });
-    bindText('custom', 'customInstruction');
+    const cu = $id('custom');
+    cu.value = recallInstruction();
+    cu.addEventListener('input', () => { keepInstruction(cu.value); renderTestOptionSum(); });
+    cu.addEventListener('change', benchNote);
     bindText('language', 'language');
     bindCheck('newchat', 'newChat');
     bindCheck('autoeval', 'autoEvalAfterTest');

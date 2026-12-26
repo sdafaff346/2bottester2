@@ -121,7 +121,8 @@ function personaNames() {
 function macroNameRule() {
     const names = personaNames();
     const named = names.length > 0;
-    return `MACROS IN CARD TEXT (overrides every proper-noun and language rule): in ready-to-paste card/lorebook text, refer to the user ONLY as {{user}}${named ? ` — never by the persona name${names.length > 1 ? 's' : ''} ${names.map(x => `"${x}"`).join(', ')} that the chat log shows, in any script, spelling or translation, and never by its surname or given name alone. The persona is not a canon name to keep or translate` : ''}. Refer to the character this card plays as {{char}} (in a multi-character card, other characters keep their own names). Keep existing macros exactly: {{char}}, {{user}}, <START>.`;
+    const charName = String(getCurrentCharacter()?.name || '').trim();
+    return `MACROS IN CARD TEXT (overrides every proper-noun and language rule): in ready-to-paste card/lorebook text, refer to the user ONLY as {{user}}${named ? ` — never by the persona name${names.length > 1 ? 's' : ''} ${names.map(x => `"${x}"`).join(', ')} that the chat log shows, in any script, spelling or translation, and never by its surname or given name alone. The persona is not a canon name to keep or translate` : ''}. The character this card plays is ALWAYS written {{char}}, in every sentence, possessive, heading and rule ("{{char}} does X", "{{char}}\'s Y")${charName ? ` — never "${charName}", in any script, and never by surname or given name alone` : ''}. The name itself appears only in the one identity line that states it, and where a quoted line or an address list shows what others call {{char}}. Other people keep their own names (also the other characters of a multi-character card). Keep existing macros exactly: {{char}}, {{user}}, <START>.`;
 }
 
 /** How every fix the extension suggests is phrased: card-description style positive directives. */

@@ -50,7 +50,7 @@ function parseLoreFit(raw, batch, langs, names = {}) {
         if (!x || !said || out.has(x.id)) continue;
         const nofire = lines(t, 'nofire').slice(0, 5);
         const got = readLangKeys(t, langs, { fire: lines(t, 'fire').slice(0, 8), nofire, ...names });
-        const content = said === 'fix' ? pickTag(t, 'content') : '';
+        const content = said === 'fix' ? charNameToMacro(pickTag(t, 'content'), getCurrentCharacter()) : '';
         const text = content || x.before;
         const old = x.beforeKeys.filter(k => k[0] === '/' || !LORE_SCRIPT.ja.test(k)); // kanji alone does not tell Japanese from Chinese
         const keys = fitKeys(x.beforeKeys, got.keys, splitLoreKeys(pickTag(t, 'drop_keys')));

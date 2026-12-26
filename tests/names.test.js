@@ -5,8 +5,8 @@ const assert = require('assert');
 const { load } = require('./harness');
 
 const STUBS = `const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);
-const ctx = () => globalThis.__btCtx; const getCurrentCharacter = () => null;`;
-const get = () => load(['personaNames', 'NAME_PARTICLE', 'userNameToMacro', 'CARD_TEXT_KEYS', 'personaToMacroDeep'], STUBS);
+const ctx = () => globalThis.__btCtx; const getCurrentCharacter = () => null; const charNames = new Map();`;
+const get = () => load(['personaNames', 'NAME_PARTICLE', 'userNameToMacro', 'NAME_WORDS?', 'NAME_LEAD?', 'NAME_LINE?', 'NICK_LINE?', 'charNameToMacro?', 'cardMacros?', 'CARD_TEXT_KEYS', 'personaToMacroDeep'], STUBS);
 const as = (name) => { globalThis.__btCtx = { name1: name, name2: '봇', chat: [{ is_user: true, name }] }; };
 const swap = (f, name, text) => { as(name); return f.userNameToMacro(text, { name: '봇' }).text; };
 

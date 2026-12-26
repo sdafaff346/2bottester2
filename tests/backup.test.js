@@ -5,7 +5,7 @@ const { load } = require('./harness');
 
 test('v4.23.1: 여러 번 저장해도 서버 백업은 한 번만 예약하고, 작업 중에는 미룸', async () => {
     const p = globalThis.__btBackup = { timers: [], ran: 0 };
-    const { scheduleBackup } = await load(['BACKUP_DELAY', 'scheduleBackup'], `
+    const { scheduleBackup } = await load(['BACKUP_DELAY', 'scheduleBackup'], `const setBackupNote = () => {}; const BACKUP_DUE = '';
         const probe = globalThis.__btBackup; let backupTimer = null;
         const setTimeout = (f, ms) => probe.timers.push({ f, ms });
         const getSettings = () => ({ backupOn: true }); const runBackup = async () => { probe.ran++; };

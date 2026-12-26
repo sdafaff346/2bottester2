@@ -321,6 +321,7 @@ async function runDedupAi() {
         T = FIELD_LABEL[side.target]; O = FIELD_LABEL[side.other];
         if (!targetText.trim() || !otherText.trim()) { toastr.info(`${!targetText.trim() ? T : O} 칸이 비어 있어서 겹칠 내용이 없어요`); return; }
     }
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     try {

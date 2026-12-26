@@ -305,7 +305,7 @@ function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = fal
         'Evidence: quote the exact bot line (or card line) that decided the verdict, short. No evidence → you may not mark pass.',
         useChat ? MSG_NUMBER_RULE : '',
         useChat ? '"evidence_msg": the number N of the [#N] chat message your evidence quotes (a number that appears in the log), or null when the evidence is from the card.' : '',
-        subq ? 'SUB-QUESTIONS: for every criterion that lists sub-questions, answer each one in "answers": {"q": <number>, "a": "yes"|"no"|"na", "evidence_msg": <N of the bot message that shows it>}. A "yes" needs the number of a BOT message. For a "no" because something never appeared although it should have, use null. "na" = the chat never gave the bot a chance, or the question\'s condition never held. The verdict is computed from these answers (all yes = pass, all no = fail, mixed = partial), so answer each one on its own. Whenever an answer is "no", also give cause and fix.' : '',
+        subq ? 'SUB-QUESTIONS: for every criterion that lists sub-questions, answer each one in "answers", one short string: "<question number> yes|no|na #<N of the bot message that shows it>" joined with "; ", e.g. "1 yes #4; 2 no #6; 3 na". A "yes" needs the number of a BOT message. For a "no" because something never appeared although it should have, leave the # out. "na" = the chat never gave the bot a chance, or the question\'s condition never held. The verdict is computed from these answers (all yes = pass, all no = fail, mixed = partial), so answer each one on its own. Whenever an answer is "no", also give cause and fix.' : '',
         marks.length ? 'CREATOR MARKS: the creator judged some replies themselves (see [Creator\'s own judgments]). They are ground truth and override your own reading. A reply marked GOOD is correct behavior: never use it as evidence for "fail" or "partial". For every reply marked OUT OF CHARACTER, list in "creator_marks" the criteria it breaks (at least one; use "u_inchar" only when nothing more specific fits) and grade those criteria "fail" or "partial", never "pass". For every reply marked BORING, list in "creator_marks" the criteria of the group "재미·몰입" it fails, grade them "fail" or "partial", and say in "cause" what made it predictable; do not deduct character accuracy for it.' : '',
         'For every "fail" and "partial": "cause" = which part of the card causes it or what the card is missing (name the field), and a fix that removes that cause: "fix_where" (field) "fix_before" (the ONE sentence or line now in that field that causes the problem, copied word for word from the card; "" when the card has no such sentence), "fix_paste" (ready-to-paste text that replaces fix_before, or is added when fix_before is ""; follow PASTE TEXT LANGUAGE) and "fix_note" (one Korean line: what the fix does).',
         'Be decisive. No hedging words (might, could, consider, 것 같다, 고려해 보세요). State the problem and the fix as facts and instructions.',
@@ -318,14 +318,21 @@ function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = fal
         loreRef ? 'The linked lorebook is part of the reference for this bot\'s world.' : '',
         'top_fixes: the ids of ALL failed/partial criteria, the one whose fix would improve the bot most first (weight and how often it breaks).',
         // v4.11.3: most criteria pass; writing full notes for them made grading slow without helping the creator
-        `KEEP PASSES SHORT: spend the detail on "fail" and "partial" only. For "pass" give "evidence" as the shortest quote that proves it (about 60 characters at most)${useChat ? ' and its "evidence_msg"' : ''}; for "na" leave "evidence" empty. For "pass" and "na" leave "applies", "cause", "fix_where", "fix_before", "fix_paste", "fix_note"${canonRef ? ' and "canon_quote"' : ''} as "".${subq || canonRef ? ` Still give${subq ? ' every "answers" entry' : ''}${subq && canonRef ? ' and' : ''}${canonRef ? ' "canon_basis"' : ''} for every criterion that needs it, also for passes.` : ''}${subq ? ' A criterion with any "no" answer is never a "pass": write it out in full.' : ''}`,
+        `KEEP PASSES SHORT: spend the detail on "fail" and "partial" only. For "pass" give "evidence" as the shortest quote that proves it (about 60 characters at most)${useChat ? ' and its "evidence_msg"' : ''}; for "na" leave "evidence" out. For "pass" and "na" leave the keys "applies", "cause", "fix_where", "fix_before", "fix_paste", "fix_note"${canonRef ? ' and "canon_quote"' : ''} out completely; do not write them as "".${subq || canonRef ? ` Still give${subq ? ' every "answers" entry' : ''}${subq && canonRef ? ' and' : ''}${canonRef ? ' "canon_basis"' : ''} for every criterion that needs it, also for passes.` : ''}${subq ? ' A criterion with any "no" answer is never a "pass": write it out in full.' : ''}`,
         funGuard(charData),
         pasteLangRule(charData),
         NO_SHIP_RULE,
         STOCK_RULE,
         'Human-readable strings in natural Korean. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object:',
-        `{"summary": "<2-3 Korean sentences: the verdict in plain words>", "criteria": [{"id": "", "verdict": "pass"|"partial"|"fail"|"na", "applies": "", "evidence": "", "evidence_msg": null,${subq ? ' "answers": [{"q": 1, "a": "yes", "evidence_msg": null}],' : ''}${canonRef ? ' "canon_basis": "reference"|"creator"|"none", "canon_quote": "",' : ''} "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_before": "", "fix_paste": "", "fix_note": ""}], "top_fixes": ["<id>"], "strengths": ["<what works, short>"], "missing_info": ["<important canon facts the card lacks>"], "other": [{"problem": "<one Korean sentence>", "evidence": "", "evidence_msg": null, "cause": "", "fix_where": "", "fix_before": "", "fix_paste": "", "fix_note": ""}]${useChat && timed ? ', "spoilers": [{"msg": <N>, "quote": "", "event": ""}]' : ''}${marks.some(x => x.kind !== 'good') ? ', "creator_marks": [{"msg": <N>, "criteria": ["<id>"]}]' : ''}}`,
+        `{"summary": "<2-3 Korean sentences: the verdict in plain words>", "criteria": [{"id": "", "verdict": "pass"|"partial"|"fail"|"na", "applies": "", "evidence": "", "evidence_msg": null,${subq ? ' "answers": "1 yes #<N>; 2 no",' : ''}${canonRef ? ' "canon_basis": "reference"|"creator"|"none", "canon_quote": "",' : ''} "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_before": "", "fix_paste": "", "fix_note": ""}], "top_fixes": ["<id>"], "strengths": ["<what works, short>"], "missing_info": ["<important canon facts the card lacks>"], "other": [{"problem": "<one Korean sentence>", "evidence": "", "evidence_msg": null, "cause": "", "fix_where": "", "fix_before": "", "fix_paste": "", "fix_note": ""}]${useChat && timed ? ', "spoilers": [{"msg": <N>, "quote": "", "event": ""}]' : ''}${marks.some(x => x.kind !== 'good') ? ', "creator_marks": [{"msg": <N>, "criteria": ["<id>"]}]' : ''}}`,
     ].filter(Boolean).join('\n');
+}
+
+/** The answers as rows. Since v4.32.0 they come as one short string ("1 yes #4; 2 no"), which is much faster to write. */
+function subAnswers(answers) {
+    if (Array.isArray(answers) && !answers.some(x => typeof x === 'string')) return arr(answers);
+    return [...arr(Array.isArray(answers) ? answers : [answers]).join('; ').matchAll(/(\d+)\s*[:.)=-]?\s*(yes|no|na)\b(?:[^\d;]*(\d+))?/gi)]
+        .map(m => ({ q: Number(m[1]), a: m[2].toLowerCase(), evidence_msg: m[3] ?? null }));
 }
 
 /**
@@ -341,7 +348,7 @@ function applySubQuestions(items, raw, validMsgs) {
         const it = byId[String(c?.id)];
         if (!it) return c;
         const got = {};
-        for (const a of arr(c.answers)) {
+        for (const a of subAnswers(c.answers)) {
             const q = Number(a?.q);
             const ans = String(a?.a || '').toLowerCase();
             const m = Number(String(a?.evidence_msg ?? '').replace(/^#/, ''));
@@ -472,8 +479,8 @@ async function recheckFails(items, raw, { char, charData, chatLog, profileId, ma
         '- the evidence is a reply the creator marked GOOD (see [Creator\'s own judgments]) — the creator\'s judgment wins.',
         'Uphold it when the bot really broke the character in the situation that exists. Do not be lenient beyond that: a genuine slip stays.',
         'When you overturn, give the corrected verdict: "pass" (the bot did it right for the real situation), "partial", or "na" (the chat never tested the criterion in a situation where it applies). Never make a verdict harsher.',
-        'Write "reason" as one short natural Korean sentence. JSON only, no fences:',
-        '{"rechecks": [{"id": "", "decision": "uphold"|"overturn", "verdict": "pass"|"partial"|"na"|"fail", "reason": ""}]}',
+        'Write "reason" as one short natural Korean sentence. "rechecks" holds only the ones you overturn; every deduction that stands goes into "upheld" as its id alone. JSON only, no fences:',
+        '{"rechecks": [{"id": "", "decision": "overturn", "verdict": "pass"|"partial"|"na", "reason": ""}], "upheld": ["<id>"]}',
     ].join('\n'), 'eval');
     const block = todo.map(c => {
         const it = byId[String(c.id)];
@@ -484,13 +491,13 @@ async function recheckFails(items, raw, { char, charData, chatLog, profileId, ma
         timePointBlock(charData),
         caehGuide(charData),
         refBlock,
-        `[Character card (for context, not proof)]\n${truncate(collectCard(char), RECHECK_CARD_CHARS)}`,
+        `[Character card (for context, not proof)]\n${spreadText(collectCard(char), 8000)}`, // this check writes no fixes
         `[Chat log]\n${chatLog}`,
         marksPromptBlock(marks),
         `[Deductions to re-check]\n${block}`,
         'Now output the JSON.',
     ].filter(Boolean).join('\n\n');
-    const data = await requestJson({ system, prompt, profileId, maxTokens: Math.min(12000, 4000 + todo.length * 250), label: '⚖️ 감점 다시 확인 중…', expect: ['rechecks'] });
+    const data = await requestJson({ system, prompt, profileId, maxTokens: Math.min(12000, 4000 + todo.length * 250), label: '⚖️ 감점 다시 확인 중…', expect: ['rechecks', 'upheld'] });
     const softer = { fail: ['partial', 'na', 'pass'], partial: ['na', 'pass'] };
     const rulings = Object.fromEntries(arr(data?.rechecks).filter(r => r && r.id).map(r => [String(r.id), r]));
     const criteria = arr(raw.criteria).map(c => {

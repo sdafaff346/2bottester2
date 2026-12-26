@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.31.1';
+const BT_VERSION = '4.32.0';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -33,6 +33,7 @@ const defaultSettings = Object.freeze({
     scenario: 'mix',
     userStyle: 'basic',      // v4.6.1: how the test user writes (USER_STYLES)
     customInstruction: '',
+    customInstructionAt: 0,  // when it was last typed (see keepInstruction)
     newChat: true,
     delayMs: 300,
     genMode: 'batch',        // 'batch' = write all test messages in one call (fast), 'adaptive' = one call per turn
@@ -146,6 +147,30 @@ function saveSettings() {
     ctx().saveSettingsDebounced();
 }
 
+// v4.31.2: SillyTavern saves settings a second late and as one whole file, so a quick reload or an older tab could
+// bring back the settings from before the test instructions were typed. This browser keeps its own copy; the later one wins.
+const INSTR_KEY = 'bot_tester_instruction';
+
+function keepInstruction(text, at = Date.now()) {
+    const s = getSettings();
+    s.customInstruction = String(text ?? '');
+    s.customInstructionAt = at;
+    try { localStorage.setItem(INSTR_KEY, JSON.stringify({ text: s.customInstruction, at })); } catch { /* storage full or blocked: the settings still have it */ }
+    saveSettings();
+}
+
+/** The test instructions as last typed (an emptied box stays empty), the same for every bot. */
+function recallInstruction() {
+    const s = getSettings();
+    let kept = null;
+    try { kept = JSON.parse(localStorage.getItem(INSTR_KEY) || 'null'); } catch { /* unreadable copy */ }
+    const at = Number(s.customInstructionAt) || 0;
+    const keptAt = typeof kept?.text === 'string' ? Number(kept.at) || 0 : 0;
+    if (keptAt > at) keepInstruction(kept.text, keptAt);
+    else if (at > keptAt || (!at && s.customInstruction)) keepInstruction(s.customInstruction, at || Date.now());
+    return String(s.customInstruction || '');
+}
+
 // ---------------------------------------------------------------------------
 // Per-character data (stored in browser storage, NOT in the card, so exports stay clean)
 // ---------------------------------------------------------------------------
@@ -163,6 +188,8 @@ function charKey(char) {
 
 const emptyCharData = () => ({ urls: [], refText: '', authorNote: '', history: [], names: null, voiceProfile: null, voiceResults: {}, doctor: null, runs: [], abBaselineId: null, abLast: null, applyLog: [], funProfile: null, caehBase: '', caehCaution: '', anchorText: '', anchorTime: 0, anchorBind: false, contLast: null, sourceLang: 'auto', botKind: 'single', rosterText: '', voiceMember: '', memberVoice: {}, nsfwProfile: null, nsfwRequest: '', timePoint: '', timePast: '', workTitle: '', funRatings: [] });
 
+const charNames = new Map(); // avatar → { list: names from 말투·성격 검증, multi } for charNameToMacro, filled on every load
+
 async function loadCharData(char) {
     if (!char) return emptyCharData();
     const { localforage } = SillyTavern.libs;
@@ -176,6 +203,7 @@ async function loadCharData(char) {
             data = await localforage.getItem(charKey(char));
         }
         const out = Object.assign(emptyCharData(), data || {});
+        charNames.set(char.avatar || char.name, { list: [out.names?.ko, out.names?.en, out.names?.ja].filter(Boolean), multi: (out.botKind || 'single') !== 'single' });
         Object.defineProperty(out, '_loadedAt', { value: loadedAt, enumerable: false }); // not stored
         return out;
     } catch (e) {
@@ -230,9 +258,16 @@ let backupTimer = null;
 let backupBusy = null;
 let backupErrorShown = false;
 let backupTag = ''; // ETag of the server copy this page wrote last: unchanged = nothing new to download
+let fetchedTag = ''; // ETag of the server copy downloaded last
+// v4.32.0: remembered over a reload. SEEN = everything in the server file with this ETag is in this browser; DUE = something here is not backed up yet
+const BACKUP_SEEN = 'bot_tester_backup_seen';
+const BACKUP_DUE = 'bot_tester_backup_due';
+const backupNote = (key) => { try { return localStorage.getItem(key) || ''; } catch { return ''; } };
+const setBackupNote = (key, value) => { try { if (value) localStorage.setItem(key, value); else localStorage.removeItem(key); } catch { /* storage blocked: the backup is downloaded like before */ } };
 const isPanelOpen = () => { const p = document.getElementById('bt_panel'); return !!p && p.style.display !== 'none'; };
 
 function scheduleBackup() {
+    setBackupNote(BACKUP_DUE, '1');
     if (!getSettings().backupOn || backupTimer) return; // one is coming: it will take this change too
     backupTimer = setTimeout(() => {
         backupTimer = null;
@@ -253,9 +288,21 @@ async function fetchServerBackup() {
     const res = await fetch(`/user/files/${BACKUP_FILE}?t=${Date.now()}`, { cache: 'no-store' });
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`서버 백업을 읽지 못했어요 (HTTP ${res.status})`);
+    fetchedTag = res.headers?.get?.('etag') || '';
     let j;
-    try { j = await res.json(); } catch { throw new Error('서버 백업 파일이 깨져 있어요'); }
+    try { j = await res.json(); } catch { throw Object.assign(new Error('서버 백업 파일이 깨져 있어요'), { broken: true }); }
     return j && j.app === 'bot_tester' && j.data && typeof j.data === 'object' ? j : null;
+}
+
+/** For writing a new backup: a file that is still unreadable a moment later counts as none, or no backup would ever work again. */
+async function backupToMerge() {
+    for (let i = 0; ; i++) {
+        try { return await fetchServerBackup(); } catch (e) {
+            if (!e.broken) throw e;
+            if (i) { console.warn(LOG, 'the server backup is broken; writing a new one'); return null; }
+            await sleep(3000); // it may be in the middle of being written by another device
+        }
+    }
 }
 
 const savedAt = (v) => Number(v?._savedAt) || 0;
@@ -305,6 +352,9 @@ async function mergeServerIntoLocal(server, local) {
     for (const [k, v] of Object.entries(server?.data || {})) {
         if (!String(k).startsWith(STORE_PREFIX) || !v || typeof v !== 'object') continue;
         if (!local[k] || savedAt(v) > savedAt(local[k])) {
+            // `local` was read before the download: something saved here meanwhile must not be written over
+            const cur = await localforage.getItem(k);
+            if (cur && savedAt(cur) >= savedAt(v)) { local[k] = cur; continue; }
             await localforage.setItem(k, v);
             local[k] = v;
             n++;
@@ -319,9 +369,10 @@ async function runBackup({ manual = false } = {}) {
     backupBusy = (async () => {
         const s = getSettings();
         try {
+            setBackupNote(BACKUP_DUE, ''); // a save made from here on asks for the next backup
             const local = await readLocalStore();
             // read first: never overwrite another device's newer copy (skipped when the file is still the one we wrote)
-            const server = backupTag && (await serverBackupStamp()).tag === backupTag ? null : await fetchServerBackup();
+            const server = backupTag && (await serverBackupStamp()).tag === backupTag ? null : await backupToMerge();
             const pulled = await mergeServerIntoLocal(server, local);
             if (!Object.keys(local).length) { if (manual) toastr.info('아직 백업할 자료가 없어요'); return; }
             const blob = await backupBlob(local);
@@ -329,9 +380,11 @@ async function runBackup({ manual = false } = {}) {
             if (bytes > BACKUP_MAX_BYTES) throw new Error(`자료가 너무 커서(${(bytes / 1048576).toFixed(0)}MB) 백업하지 못했어요. 이전 기록이 많은 캐릭터를 정리해 주세요.`);
             const base64 = await blobBase64(blob);
             backupTag = '';
+            setBackupNote(BACKUP_SEEN, '');
             await uploadUserFile(BACKUP_FILE, base64);
             const stamp = await serverBackupStamp();
             if (stamp.size === bytes) backupTag = stamp.tag; // another size = another device wrote in between
+            setBackupNote(BACKUP_SEEN, backupTag);
             const d = new Date();
             const day = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
             // the dated copy is written once a day (that day's first backup); the rolling file always has the latest
@@ -348,6 +401,7 @@ async function runBackup({ manual = false } = {}) {
             if (manual) toastr.success('ST 서버에 백업했어요');
         } catch (e) {
             console.warn(LOG, 'backup failed', e);
+            setBackupNote(BACKUP_DUE, '1');
             s.backupLastError = String(e?.message || e);
             saveSettings();
             if (manual) btError(`백업 실패: ${s.backupLastError}`);
@@ -357,6 +411,11 @@ async function runBackup({ manual = false } = {}) {
         }
     })();
     try { return await backupBusy; } finally { backupBusy = null; }
+}
+
+/** True when this browser has any character data (stops at the first one). */
+async function hasLocalStore() {
+    return !!await SillyTavern.libs.localforage.iterate((v, k) => (String(k).startsWith(STORE_PREFIX) && v && typeof v === 'object' ? true : undefined));
 }
 
 let restorePromise = null;
@@ -374,6 +433,12 @@ async function restoreFromServer({ manual = false } = {}) {
         if (r !== c.POPUP_RESULT.AFFIRMATIVE && r !== true && r !== 1) return;
     }
     try {
+        const seen = manual ? '' : backupNote(BACKUP_SEEN);
+        if (seen && await hasLocalStore() && (await serverBackupStamp()).tag === seen) { // nothing new there: no download
+            backupTag = seen;
+            if (backupNote(BACKUP_DUE)) scheduleBackup();
+            return;
+        }
         const server = await fetchServerBackup();
         const local = await readLocalStore();
         if (!server) {
@@ -382,6 +447,7 @@ async function restoreFromServer({ manual = false } = {}) {
             return;
         }
         const n = await mergeServerIntoLocal(server, local);
+        setBackupNote(BACKUP_SEEN, fetchedTag);
         if (n) {
             toastr.info(`ST 서버 백업에서 캐릭터 자료 ${n}개를 가져왔어요 (${new Date(server.savedAt).toLocaleString()} 백업)`, '봇 테스터', { timeOut: 7000 });
             // after this function returns: the panel reads data again, and that read may wait for restoreOnce()
@@ -441,8 +507,45 @@ async function waitIdle(timeoutMs = 300000) {
 /** v4.11.2: > 0 while a 429 countdown owns the status line (waitWithSkip); timers then stay quiet. */
 let countdownActive = 0;
 
+/** > 0 while together() owns the status line. */
+let togetherOn = 0;
+
+/**
+ * v4.32.0: runs jobs that do not need each other's answer at the same time, under one status line.
+ * Gives [{ v } | { e }] in the order of `jobs` (null = {}); a stop by the creator is thrown.
+ * label = text, or a function when the caller counts its own steps.
+ */
+async function together(label, jobs) {
+    const start = Date.now();
+    const total = jobs.filter(Boolean).length;
+    let done = 0;
+    let shown = '';
+    const show = () => {
+        const text = typeof label === 'function' ? label() : total > 1 ? `${label} ${done}/${total}` : label;
+        shown = `${text} (${Math.round((Date.now() - start) / 1000)}초)`;
+        if (!countdownActive) setStatus(shown);
+    };
+    togetherOn++;
+    show();
+    const iv = setInterval(show, 1000);
+    try {
+        const out = await Promise.all(jobs.map(async (job) => {
+            if (!job) return {};
+            try { return { v: await job() }; } catch (e) { return { e }; } finally { done++; }
+        }));
+        const stopped = out.find(x => x.e?.message === '중단됨');
+        if (stopped) throw stopped.e;
+        return out;
+    } finally {
+        togetherOn--;
+        clearInterval(iv);
+        endProgress(shown);
+    }
+}
+
 /** Shows a live elapsed-seconds counter in the status line while `promise` runs. */
 async function withTimer(label, promise) {
+    if (togetherOn) return promise; // together() shows one line for all of them
     const start = Date.now();
     let shown = `${label} (0초)`;
     setStatus(shown);
@@ -914,6 +1017,28 @@ function evalTokens() {
 const tokenCeilings = new Map();
 const TOKEN_STEPS = [64000, 32000, 16000, 8192, 4096];
 
+/**
+ * v4.32.0: SillyTavern keeps the answer length of a raw request in the user's own setting until the request leaves. Two
+ * that start together would mix those lengths up, so the next one starts only after the one before it has left.
+ */
+let rawGate = Promise.resolve();
+function sendRaw(send) {
+    const before = rawGate;
+    let left;
+    rawGate = new Promise(r => { left = r; });
+    return before.then(() => {
+        const { eventSource, event_types } = ctx();
+        const names = [event_types?.CHAT_COMPLETION_SETTINGS_READY, event_types?.GENERATE_AFTER_DATA].filter(Boolean);
+        const gone = () => setTimeout(left, 200); // SillyTavern puts the length back in the same event
+        for (const n of names) eventSource.on(n, gone);
+        setTimeout(left, 5000); // no such event in this SillyTavern: do not hold the next one back until the answer
+        const work = Promise.resolve().then(send);
+        const end = () => { for (const n of names) eventSource.removeListener?.(n, gone); left(); };
+        work.then(end, end);
+        return work;
+    });
+}
+
 async function callLLMRaw({ system, prompt, profileId = '', maxTokens = 600 }, signal) {
     const c = ctx();
     const rec = logAiRequest({ system, prompt, profileId, maxTokens });
@@ -928,7 +1053,7 @@ async function callLLMRaw({ system, prompt, profileId = '', maxTokens = 600 }, s
             );
             out = String(res?.content ?? '').trim();
         } else {
-            out = String(await c.generateRaw({ systemPrompt: system, prompt, responseLength: maxTokens, signal }) ?? '').trim();
+            out = String(await sendRaw(() => c.generateRaw({ systemPrompt: system, prompt, responseLength: maxTokens, signal })) ?? '').trim();
         }
         rec.answer = out;
         rec.ms = Date.now() - rec.time;
@@ -1000,7 +1125,17 @@ async function callLLMOnce(opts) {
 // Reroll (리롤): re-send a request that takes too long — automatically or with a button
 // ---------------------------------------------------------------------------
 
-let currentReroll = null;
+// everything '다시 요청' can act on right now (several since v4.32.0: some requests go out together)
+const rerollers = new Set();
+
+function addReroller(me, label) {
+    rerollers.add(me);
+    showRerollUI(true, label);
+}
+
+function dropReroller(me) {
+    if (rerollers.delete(me) && !rerollers.size) showRerollUI(false);
+}
 
 function showRerollUI(on, label = '다시 요청') {
     for (const id of ['reroll', 'reroll_h']) {
@@ -1039,17 +1174,16 @@ function waitWithSkip(sec, text) {
             countdownActive--;
             clearInterval(iv);
             endProgress(line);
-            if (currentReroll === me) { currentReroll = null; showRerollUI(false); }
+            dropReroller(me);
             err ? reject(err) : resolve();
         }
-        currentReroll = me;
-        showRerollUI(true);
+        addReroller(me);
         show();
     });
 }
 
 function requestReroll() {
-    if (currentReroll) currentReroll.trigger('manual');
+    for (const me of [...rerollers]) me.trigger('manual');
 }
 
 /**
@@ -1068,8 +1202,7 @@ async function rerollable(make, { onAbandon = null } = {}) {
         const rerollP = new Promise(r => { fire = r; });
         const stop = onStop();
         const me = { trigger: (why) => fire(why) };
-        currentReroll = me;
-        showRerollUI(true);
+        addReroller(me);
         const timer = limit > 0 && autoUsed < maxAuto ? setTimeout(() => fire('auto'), limit * 1000) : null;
         try {
             const work = Promise.resolve().then(() => make(ac.signal)).then(v => ({ v }), e => ({ e }));
@@ -1092,7 +1225,7 @@ async function rerollable(make, { onAbandon = null } = {}) {
         } finally {
             stop.off();
             if (timer) clearTimeout(timer);
-            if (currentReroll === me) { currentReroll = null; showRerollUI(false); }
+            dropReroller(me);
         }
     }
 }
@@ -1185,7 +1318,7 @@ async function listPresets() {
 async function selectPresetByName(name) {
     // /preset is the documented way to switch the current API's preset
     try {
-        await ctx().executeSlashCommandsWithOptions(`/preset ${name}`);
+        await ctx().executeSlashCommandsWithOptions(`/preset ${escapeSlashArg(name)}`);
         return;
     } catch (e) { console.warn(LOG, '/preset failed, trying the preset manager', e); }
     const pm = await presetManager();
@@ -1213,10 +1346,10 @@ async function applyTestPrompt() {
         if (!target) toastr.warning('테스트용 연결 프로필을 찾지 못해서 지금 연결로 테스트해요');
         else if (!cur) toastr.warning('지금 선택된 연결 프로필이 없어서, 끝나고 원래대로 되돌릴 수 없어요. 테스트용 연결 프로필 전환은 건너뛸게요.');
         else if (cur.id !== target.id) {
-            await ctx().executeSlashCommandsWithOptions(`/profile ${target.name}`);
+            await ctx().executeSlashCommandsWithOptions(`/profile ${escapeSlashArg(target.name)}`);
             await sleep(600);
             remember.profile = cur.name;
-            undo.push(async () => { await ctx().executeSlashCommandsWithOptions(`/profile ${cur.name}`); await sleep(400); });
+            undo.push(async () => { await ctx().executeSlashCommandsWithOptions(`/profile ${escapeSlashArg(cur.name)}`); await sleep(400); });
         }
     }
     if (s.testPreset) {
@@ -1254,7 +1387,7 @@ async function restoreInterruptedTestPrompt({ silent = false } = {}) {
     const r = s.testRestore;
     if (!r || running) return false;
     try {
-        if (r.profile) await ctx().executeSlashCommandsWithOptions(`/profile ${r.profile}`);
+        if (r.profile) await ctx().executeSlashCommandsWithOptions(`/profile ${escapeSlashArg(r.profile)}`);
         if (r.preset) await selectPresetByName(r.preset);
         delete s.testRestore;
         saveSettings();
@@ -1522,7 +1655,8 @@ function personaNames() {
 function macroNameRule() {
     const names = personaNames();
     const named = names.length > 0;
-    return `MACROS IN CARD TEXT (overrides every proper-noun and language rule): in ready-to-paste card/lorebook text, refer to the user ONLY as {{user}}${named ? ` — never by the persona name${names.length > 1 ? 's' : ''} ${names.map(x => `"${x}"`).join(', ')} that the chat log shows, in any script, spelling or translation, and never by its surname or given name alone. The persona is not a canon name to keep or translate` : ''}. Refer to the character this card plays as {{char}} (in a multi-character card, other characters keep their own names). Keep existing macros exactly: {{char}}, {{user}}, <START>.`;
+    const charName = String(getCurrentCharacter()?.name || '').trim();
+    return `MACROS IN CARD TEXT (overrides every proper-noun and language rule): in ready-to-paste card/lorebook text, refer to the user ONLY as {{user}}${named ? ` — never by the persona name${names.length > 1 ? 's' : ''} ${names.map(x => `"${x}"`).join(', ')} that the chat log shows, in any script, spelling or translation, and never by its surname or given name alone. The persona is not a canon name to keep or translate` : ''}. The character this card plays is ALWAYS written {{char}}, in every sentence, possessive, heading and rule ("{{char}} does X", "{{char}}\'s Y")${charName ? ` — never "${charName}", in any script, and never by surname or given name alone` : ''}. The name itself appears only in the one identity line that states it, and where a quoted line or an address list shows what others call {{char}}. Other people keep their own names (also the other characters of a multi-character card). Keep existing macros exactly: {{char}}, {{user}}, <START>.`;
 }
 
 /** How every fix the extension suggests is phrased: card-description style positive directives. */
@@ -2109,6 +2243,7 @@ async function runTest(turnsOverride, opts = {}) {
     await flushCardSaves(); // a test that opens a new chat must not race an unsaved card edit
     const charData = await loadCharData(char);
 
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     stopRequested = false;
     updateRunState();
@@ -2742,6 +2877,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
         return;
     }
 
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     setStatus('🔎 원작과 비교 평가 중… (시간이 좀 걸려요)');
@@ -2815,48 +2951,51 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                 const sheetPrompt = prompt.replace('Now output the JSON evaluation.', `${timeBlock ? `${timeBlock}\n\n` : ''}[CRITERIA SHEET — grade every item]\n${criteriaPromptBlock(items, subq)}\n\nNow output the JSON.`);
                 const canonPool = [String(charData.refText || ''), refBlock.startsWith('[No reference') ? '' : refBlock, String(loreRef || '')].join('\n').trim();
                 const critSystem = withCustom(criteriaEvalSystem(charData, { useChat, loreRef, marks, subq, canonRef: !!canonPool, timed: !!timeBlock }), 'eval');
-                let raw = await requestJsonComplete({ system: critSystem, prompt: sheetPrompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📋 기준표로 채점 중…' });
-                const spoilRaw = arr(raw?.spoilers);
                 const replies = botReplyTexts(validMsgs);
+                const funOn = items.some(x => x.group === CRIT_FUN_GROUP);
+                const grade = () => requestJsonComplete({ system: critSystem, prompt: sheetPrompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📋 기준표로 채점 중…' });
+                // v4.32.0: none of these needs another one's answer, so they go out together instead of one after another
+                const [g1, g2, fun] = await together('📋 기준표로 채점 중…', [
+                    grade,
+                    twice || s.evalTwice ? grade : null, // the same transcript graded twice can differ: merge both so one harsh pass doesn't decide
+                    useChat && funOn ? () => readFun({ char, charData, chatLog, replies, marks, profileId: s.evalProfile, key: funKey }) : null,
+                ]);
+                if (g1.e) throw g1.e;
+                let raw = g1.v;
+                const spoilRaw = arr(raw?.spoilers);
                 const botMsgs = new Set(replies.keys());
                 if (subq) raw = applySubQuestions(items, raw, botMsgs);
                 let graded = 1;
                 let twoRuns = null;
-                if (twice || s.evalTwice) {
-                    // the same transcript graded twice can differ: merge both so one harsh pass doesn't decide
-                    try {
-                        let raw2 = await requestJsonComplete({ system: critSystem, prompt: sheetPrompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📋 한 번 더 채점 중 (점수 흔들림 줄이기)…' });
-                        spoilRaw.push(...arr(raw2?.spoilers));
-                        if (subq) raw2 = applySubQuestions(items, raw2, botMsgs);
-                        graded = 2;
-                        twoRuns = [raw, raw2];
-                        raw = mergeCritAnswers(raw, raw2);
-                    } catch (e2) { if (e2.message === '중단됨') throw e2; console.warn(LOG, 'second grading failed, keeping the first', e2); }
+                if (g2.e) console.warn(LOG, 'second grading failed, keeping the first', g2.e);
+                if (g2.v) {
+                    spoilRaw.push(...arr(g2.v.spoilers));
+                    const raw2 = subq ? applySubQuestions(items, g2.v, botMsgs) : g2.v;
+                    graded = 2;
+                    twoRuns = [raw, raw2];
+                    raw = mergeCritAnswers(raw, raw2);
                 }
                 raw = applyCanonBasis(items, raw, canonPool);
                 if (useChat) raw = verifyPasses(items, raw, replies);
                 raw = applyCreatorMarks(items, raw, marks);
                 let failCheck = s.failRecheck ? 'done' : 'off';
-                if (useChat && s.failRecheck) {
-                    try { raw = await recheckFails(items, raw, { char, charData, chatLog, profileId: s.evalProfile, marks, refBlock }); }
-                    catch (e3) { if (e3.message === '중단됨') throw e3; failCheck = 'failed'; console.warn(LOG, 'fail re-check failed, keeping the grading as is', e3); }
-                }
                 let passCheck = s.passRecheck ? 'done' : 'off';
-                if (useChat && s.passRecheck) {
-                    try { raw = await recheckPasses(items, raw, { char, charData, chatLog, replies, profileId: s.evalProfile, marks, voiceBlock, refBlock }); }
-                    catch (e4) { if (e4.message === '중단됨') throw e4; passCheck = 'failed'; console.warn(LOG, 'pass re-check failed, keeping the grading as is', e4); }
-                }
                 if (useChat && (s.failRecheck || s.passRecheck)) {
+                    // one looks only at deductions, the other only at passes: they never touch the same criterion
+                    const first = raw;
+                    const [low, high] = await together('⚖️ 감점과 통과 다시 확인 중…', [
+                        s.failRecheck ? () => recheckFails(items, first, { char, charData, chatLog, profileId: s.evalProfile, marks, refBlock }) : null,
+                        s.passRecheck ? () => recheckPasses(items, first, { char, charData, chatLog, replies, profileId: s.evalProfile, marks, voiceBlock, refBlock }) : null,
+                    ]);
+                    if (low.e) { failCheck = 'failed'; console.warn(LOG, 'fail re-check failed, keeping the grading as is', low.e); }
+                    if (high.e) { passCheck = 'failed'; console.warn(LOG, 'pass re-check failed, keeping the grading as is', high.e); }
+                    raw = joinRechecks(first, low.v, high.v);
                     raw = applyCanonBasis(items, raw, canonPool);
                     raw = applyCreatorMarks(items, raw, marks); // a re-check can never undo the creator's own marks
                 }
-                const funOn = items.some(x => x.group === CRIT_FUN_GROUP);
                 const funPool = useChat ? funReadPick(replies, marks, ctx().chat || []).pool : [];
-                let funRead = null;
-                if (useChat && funOn) {
-                    try { funRead = await readFun({ char, charData, chatLog, replies, marks, profileId: s.evalProfile, key: funKey }); }
-                    catch (e5) { if (e5.message === '중단됨') throw e5; console.warn(LOG, 'reading the replies for fun failed, the fun score is capped', e5); }
-                }
+                if (fun.e) console.warn(LOG, 'reading the replies for fun failed, the fun score is capped', fun.e);
+                const funRead = fun.v || null;
                 const funOpts = { read: funRead, marks: marks.filter(m => funPool.includes(m.idx)), replyCount: funPool.length };
                 const wobble = twoRuns ? critWobble(items, ...twoRuns, v => (useChat ? funScore(items, v, funOpts)?.score ?? null : null)) : null;
                 result = criteriaToResult(items, raw, { validMsgs, chat: useChat, funRead, marks: funOpts.marks, replyCount: funOpts.replyCount });
@@ -3186,7 +3325,7 @@ ${buildCardHtml()}
             <option value="adaptive">매 턴 답장을 보고 작성 (자연스러움)</option>
           </select>`)}
         ${testLangPickHtml()}
-        ${field('추가 지시', '<textarea id="bt_custom" class="bt-input" rows="2" placeholder="예) 라이벌 이야기를 꼭 꺼내줘 / 연애 감정 반응 위주로"></textarea>', '선택')}
+        ${field('추가 지시', '<textarea id="bt_custom" class="bt-input" rows="2" placeholder="예) 라이벌 이야기를 꼭 꺼내줘 / 연애 감정 반응 위주로"></textarea>', '선택 · 모든 봇에 같이 써요')}
         <div class="bt-switches">
           ${toggle('newchat', '새 채팅에서 테스트', '기존 채팅은 건드리지 않아요 (추천)')}
           ${toggle('autoeval', '끝나면 바로 평가')}
@@ -3541,7 +3680,10 @@ function bindPanel() {
     gm.value = s.genMode;
     const benchNote = async () => { const ch = getCurrentCharacter(); renderBenchNote(ch ? await loadCharData(ch) : null); };
     gm.addEventListener('change', () => { s.genMode = gm.value; saveSettings(); benchNote(); });
-    bindText('custom', 'customInstruction');
+    const cu = $id('custom');
+    cu.value = recallInstruction();
+    cu.addEventListener('input', () => { keepInstruction(cu.value); renderTestOptionSum(); });
+    cu.addEventListener('change', benchNote);
     bindText('language', 'language');
     bindCheck('newchat', 'newChat');
     bindCheck('autoeval', 'autoEvalAfterTest');
@@ -3881,7 +4023,7 @@ function trackRunForSound() {
 
 const STATUS_ICONS = [
     [/^(?:✅|↩️?)\s*/u, 'ok'], [/^(?:❌|⛔)\s*/, 'error'], [/^⚠️?\s*/, 'warn'], [/^⏹\s*/, 'stop'],
-    [/^(?:🧪|💬|📝|🔎|📥|🌐|🧠|🗣|✨|🧩|🤖|🧮|🩺|🎭|🔞|✂️?|🧹|📚|📋|🔗|🪄|⚖️?|🚪|🗂️?|💾|👥|✍️?|🧭)\s*/u, 'busy'],
+    [/^(?:🧪|💬|📝|🔎|📥|🌐|🧠|🗣|✨|🧩|🤖|🧮|🩺|🎭|🔞|✂️?|🧹|📚|📋|🔗|🪄|⚖️?|🚪|🗂️?|💾|👥|✍️?|🧭|⏳)\s*/u, 'busy'],
 ];
 
 function setStatus(text) {
@@ -4178,14 +4320,21 @@ function updateRefCount() {
 }
 
 let refreshSeq = 0;
+let sourceFor = null; // the character whose texts are in the source tab right now
+const isOpenChar = (char) => getCurrentCharacter()?.avatar === char?.avatar;
+
 async function refreshPanelForChar() {
     if (!$id('panel')) return;
     const seq = ++refreshSeq; // v4.11.1: a slower earlier refresh (another character) must not fill the panel last
+    if (caehSaveTimer) await saveCaehNow(); // typed just before switching: save it to its own character first
+    if (seq !== refreshSeq) return;
+    if (document.activeElement !== $id('custom')) $id('custom').value = recallInstruction();
     const char = getCurrentCharacter();
     $id('charname').textContent = char ? char.name : '캐릭터 없음';
     const data = await loadCharData(char);
     if (seq !== refreshSeq) return;
     resolveCharWorld(char).catch(() => {});
+    sourceFor = char;
     renderBotKindUI(data);
     $id('urls').value = arr(data.urls).join('\n');
     $id('reftext').value = data.refText || '';
@@ -4230,24 +4379,25 @@ async function refreshPanelForChar() {
     renderNextStep();
 }
 
-async function saveSourceFromUI(notify) {
-    const char = getCurrentCharacter();
+/** who = save to this character even when another one is open now (the boxes still hold their texts). */
+async function saveSourceFromUI(notify, who = null) {
+    const char = who || getCurrentCharacter();
     if (!char) { if (notify) btError('캐릭터 채팅을 먼저 열어주세요'); return; }
+    // the boxes still show another character for a moment after switching: never save those texts to this one
+    if (sourceFor?.avatar !== char.avatar) { if (notify) toastr.warning('캐릭터 자료를 아직 불러오는 중이에요. 잠시 뒤 다시 눌러 주세요'); return; }
+    const ui = {
+        urls: $id('urls').value.split('\n').map(x => x.trim()).filter(Boolean),
+        refText: $id('reftext').value, authorNote: $id('authornote').value, timePoint: $id('timepoint').value, timePast: $id('timepast').value,
+        caehBase: $id('caehbase').value, caehCaution: $id('caehcaution').value, anchorBind: $id('anchorbind').checked,
+        sourceLang: $id('sourcelang').value, botKind: $id('botkind').value, rosterText: $id('roster').value,
+    };
+    const anchor = $id('anchor').value;
     const data = await loadCharData(char);
-    data.urls = $id('urls').value.split('\n').map(x => x.trim()).filter(Boolean);
-    data.refText = $id('reftext').value;
-    data.authorNote = $id('authornote').value;
-    const timeChanged = (data.timePoint || '') !== $id('timepoint').value;
-    data.timePoint = $id('timepoint').value;
-    data.timePast = $id('timepast').value;
-    data.caehBase = $id('caehbase').value;
-    data.caehCaution = $id('caehcaution').value;
-    data.anchorBind = $id('anchorbind').checked;
-    data.sourceLang = $id('sourcelang').value;
-    data.botKind = $id('botkind').value;
-    data.rosterText = $id('roster').value;
-    if (data.anchorText !== $id('anchor').value) { data.anchorText = $id('anchor').value; data.anchorTime = data.anchorText ? Date.now() : 0; }
+    const timeChanged = (data.timePoint || '') !== ui.timePoint;
+    Object.assign(data, ui);
+    if (data.anchorText !== anchor) { data.anchorText = anchor; data.anchorTime = anchor ? Date.now() : 0; }
     await saveCharData(char, data, { hand: ['urls', 'refText', 'authorNote', 'timePoint', 'timePast', 'caehBase', 'caehCaution', 'anchorBind', 'sourceLang', 'botKind', 'rosterText', 'anchorText', 'anchorTime'] });
+    if (!isOpenChar(char)) return;
     renderActiveStrip(data);
     if (timeChanged) renderCriteriaCard(data);
     if (notify) toastr.success(`${char.name}의 원작 자료를 저장했어요`);
@@ -4263,6 +4413,7 @@ async function onFetchClick() {
 
     running = true;
     updateRunState();
+    rateLimitedHosts.clear(); // a site that said 429 earlier gets another try
     const chunks = [];
     const failed = [];
     const results = await withTimer(`📥 링크 ${urls.length}개 동시에 불러오는 중…`,
@@ -4278,9 +4429,14 @@ async function onFetchClick() {
     running = false;
     updateRunState();
 
-    if (chunks.length) {
+    const joined = chunks.join('\n\n');
+    if (chunks.length && !isOpenChar(char)) { // another character was opened meanwhile
+        const data = await loadCharData(char);
+        const prev = String(data.refText || '').trim();
+        data.refText = $id('append').checked && prev ? `${prev}\n\n${joined}` : joined;
+        await saveCharData(char, data, { hand: ['refText'] });
+    } else if (chunks.length) {
         const prev = $id('reftext').value.trim();
-        const joined = chunks.join('\n\n');
         $id('reftext').value = $id('append').checked && prev ? `${prev}\n\n${joined}` : joined;
         updateRefCount();
         await saveSourceFromUI(false);
@@ -4835,8 +4991,7 @@ async function runResearch(names) {
     let skipNow;
     const skipP = new Promise(r => { skipNow = r; });
     const me = { trigger: () => { skipped = true; skipNow(); } };
-    currentReroll = me;
-    showRerollUI(true, '자료 찾기 건너뛰기');
+    addReroller(me, '자료 찾기 건너뛰기');
     const show = () => setStatus(`🌐 자료 찾는 중… ${done}/${jobs.length}${rateLimitedHosts.size ? ` · 429로 건너뛴 사이트 ${rateLimitedHosts.size}곳` : ''} · ‘자료 찾기 건너뛰기’를 누르면 모은 자료로 바로 넘어가요`);
     const timeout = (ms) => new Promise((_, rej) => setTimeout(() => rej(new Error('20초 안에 답이 없어서 건너뜀')), ms));
     const worker = async () => {
@@ -4858,7 +5013,7 @@ async function runResearch(names) {
         try { await Promise.race([Promise.all([worker(), worker(), worker()]), skipP, stop.promise]); } finally { stop.off(); }
         if (stopRequested) throw new Error('중단됨');
     } finally {
-        if (currentReroll === me) { currentReroll = null; showRerollUI(false); }
+        dropReroller(me);
     }
     const tasks = jobs;
     const blocks = [];
@@ -4928,12 +5083,13 @@ async function buildVoiceProfile() {
     const charData = await loadVoiceData(char);
     readNamesFromUI(charData);
 
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     try {
         if (!charData.names.ja && !charData.names.en && !charData.names.ko) {
             charData.names = await withTimer('✨ 캐릭터 이름 자동 확인 중…', autofillNames(char, charData));
-            writeNamesToUI(charData.names);
+            if (isOpenChar(char)) writeNamesToUI(charData.names);
         }
 
         let research = { text: '', sources: [], okCount: 0, total: 0 };
@@ -4993,7 +5149,7 @@ async function buildVoiceProfile() {
             searchStat: research.total ? `${research.okCount}/${research.total}` : '검색 안 함',
         };
         await saveVoiceData(char, charData);
-        renderVoiceProfile(charData.voiceProfile);
+        if (isOpenChar(char)) renderVoiceProfile(charData.voiceProfile);
         setStatus('✅ 말투·성격 프로필 완성');
         toastr.success('말투·성격 프로필을 만들었어요');
     } catch (e) {
@@ -5345,8 +5501,8 @@ function sanitizeVoiceResult(r) {
     r.card_suggestions = arr(r.card_suggestions).filter(sg => !hasShip(`${sg.text} ${sg.reason}`));
     // v4.9.2: text meant for the card never names the persona, also in results saved earlier
     const char = getCurrentCharacter();
-    for (const sg of r.card_suggestions) if (typeof sg.text === 'string') sg.text = userNameToMacro(sg.text, char).text;
-    for (const sp of arr(r.speech)) for (const f of arr(sp?.bot_fixes)) if (f && typeof f.paste === 'string') f.paste = userNameToMacro(f.paste, char).text;
+    for (const sg of r.card_suggestions) if (typeof sg.text === 'string') sg.text = cardMacros(sg.text, char);
+    for (const sp of arr(r.speech)) for (const f of arr(sp?.bot_fixes)) if (f && typeof f.paste === 'string') f.paste = cardMacros(f.paste, char);
     return r;
 }
 
@@ -5408,6 +5564,7 @@ async function runVoiceCheck(setKey = 'ja_ko') {
     }
     const versions = set.versions;
 
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     stopRequested = false;
     updateRunState();
@@ -5608,7 +5765,7 @@ function bindVoicePage() {
         try {
             data.names = await withTimer('✨ 이름 자동 확인 중…', autofillNames(char, data));
             await saveVoiceData(char, data);
-            writeNamesToUI(data.names);
+            if (isOpenChar(char)) writeNamesToUI(data.names);
             $id('names_box').open = true;
             setStatus('✅ 이름을 채웠어요. 맞는지 확인해 주세요.');
         } catch (e) {
@@ -6690,6 +6847,7 @@ async function runMemoryCheck() {
     const validMsgs = logMsgIds(logs.join('\n\n'));
     if (many) toastr.info(`채팅이 길어서 ${logs.length}부분으로 나눠 읽어요. AI를 ${logs.length + 1}번 불러요.`, '봇 테스터', { timeOut: 7000 });
     const chatId = ctx().getCurrentChatId?.() ?? '';
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     try {
@@ -6819,6 +6977,7 @@ async function runSwipeCheck() {
     const s = getSettings();
     const cd = await loadCharData(char);
     const before = chat.slice(Math.max(0, t.n - 6), t.n).map((m, k) => ({ m, idx: t.n - Math.min(6, t.n) + k })).filter(x => x.m && !x.m.is_system && typeof x.m.mes === 'string');
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     try {
@@ -8262,7 +8421,7 @@ function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = fal
         'Evidence: quote the exact bot line (or card line) that decided the verdict, short. No evidence → you may not mark pass.',
         useChat ? MSG_NUMBER_RULE : '',
         useChat ? '"evidence_msg": the number N of the [#N] chat message your evidence quotes (a number that appears in the log), or null when the evidence is from the card.' : '',
-        subq ? 'SUB-QUESTIONS: for every criterion that lists sub-questions, answer each one in "answers": {"q": <number>, "a": "yes"|"no"|"na", "evidence_msg": <N of the bot message that shows it>}. A "yes" needs the number of a BOT message. For a "no" because something never appeared although it should have, use null. "na" = the chat never gave the bot a chance, or the question\'s condition never held. The verdict is computed from these answers (all yes = pass, all no = fail, mixed = partial), so answer each one on its own. Whenever an answer is "no", also give cause and fix.' : '',
+        subq ? 'SUB-QUESTIONS: for every criterion that lists sub-questions, answer each one in "answers", one short string: "<question number> yes|no|na #<N of the bot message that shows it>" joined with "; ", e.g. "1 yes #4; 2 no #6; 3 na". A "yes" needs the number of a BOT message. For a "no" because something never appeared although it should have, leave the # out. "na" = the chat never gave the bot a chance, or the question\'s condition never held. The verdict is computed from these answers (all yes = pass, all no = fail, mixed = partial), so answer each one on its own. Whenever an answer is "no", also give cause and fix.' : '',
         marks.length ? 'CREATOR MARKS: the creator judged some replies themselves (see [Creator\'s own judgments]). They are ground truth and override your own reading. A reply marked GOOD is correct behavior: never use it as evidence for "fail" or "partial". For every reply marked OUT OF CHARACTER, list in "creator_marks" the criteria it breaks (at least one; use "u_inchar" only when nothing more specific fits) and grade those criteria "fail" or "partial", never "pass". For every reply marked BORING, list in "creator_marks" the criteria of the group "재미·몰입" it fails, grade them "fail" or "partial", and say in "cause" what made it predictable; do not deduct character accuracy for it.' : '',
         'For every "fail" and "partial": "cause" = which part of the card causes it or what the card is missing (name the field), and a fix that removes that cause: "fix_where" (field) "fix_before" (the ONE sentence or line now in that field that causes the problem, copied word for word from the card; "" when the card has no such sentence), "fix_paste" (ready-to-paste text that replaces fix_before, or is added when fix_before is ""; follow PASTE TEXT LANGUAGE) and "fix_note" (one Korean line: what the fix does).',
         'Be decisive. No hedging words (might, could, consider, 것 같다, 고려해 보세요). State the problem and the fix as facts and instructions.',
@@ -8275,14 +8434,21 @@ function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = fal
         loreRef ? 'The linked lorebook is part of the reference for this bot\'s world.' : '',
         'top_fixes: the ids of ALL failed/partial criteria, the one whose fix would improve the bot most first (weight and how often it breaks).',
         // v4.11.3: most criteria pass; writing full notes for them made grading slow without helping the creator
-        `KEEP PASSES SHORT: spend the detail on "fail" and "partial" only. For "pass" give "evidence" as the shortest quote that proves it (about 60 characters at most)${useChat ? ' and its "evidence_msg"' : ''}; for "na" leave "evidence" empty. For "pass" and "na" leave "applies", "cause", "fix_where", "fix_before", "fix_paste", "fix_note"${canonRef ? ' and "canon_quote"' : ''} as "".${subq || canonRef ? ` Still give${subq ? ' every "answers" entry' : ''}${subq && canonRef ? ' and' : ''}${canonRef ? ' "canon_basis"' : ''} for every criterion that needs it, also for passes.` : ''}${subq ? ' A criterion with any "no" answer is never a "pass": write it out in full.' : ''}`,
+        `KEEP PASSES SHORT: spend the detail on "fail" and "partial" only. For "pass" give "evidence" as the shortest quote that proves it (about 60 characters at most)${useChat ? ' and its "evidence_msg"' : ''}; for "na" leave "evidence" out. For "pass" and "na" leave the keys "applies", "cause", "fix_where", "fix_before", "fix_paste", "fix_note"${canonRef ? ' and "canon_quote"' : ''} out completely; do not write them as "".${subq || canonRef ? ` Still give${subq ? ' every "answers" entry' : ''}${subq && canonRef ? ' and' : ''}${canonRef ? ' "canon_basis"' : ''} for every criterion that needs it, also for passes.` : ''}${subq ? ' A criterion with any "no" answer is never a "pass": write it out in full.' : ''}`,
         funGuard(charData),
         pasteLangRule(charData),
         NO_SHIP_RULE,
         STOCK_RULE,
         'Human-readable strings in natural Korean. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object:',
-        `{"summary": "<2-3 Korean sentences: the verdict in plain words>", "criteria": [{"id": "", "verdict": "pass"|"partial"|"fail"|"na", "applies": "", "evidence": "", "evidence_msg": null,${subq ? ' "answers": [{"q": 1, "a": "yes", "evidence_msg": null}],' : ''}${canonRef ? ' "canon_basis": "reference"|"creator"|"none", "canon_quote": "",' : ''} "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_before": "", "fix_paste": "", "fix_note": ""}], "top_fixes": ["<id>"], "strengths": ["<what works, short>"], "missing_info": ["<important canon facts the card lacks>"], "other": [{"problem": "<one Korean sentence>", "evidence": "", "evidence_msg": null, "cause": "", "fix_where": "", "fix_before": "", "fix_paste": "", "fix_note": ""}]${useChat && timed ? ', "spoilers": [{"msg": <N>, "quote": "", "event": ""}]' : ''}${marks.some(x => x.kind !== 'good') ? ', "creator_marks": [{"msg": <N>, "criteria": ["<id>"]}]' : ''}}`,
+        `{"summary": "<2-3 Korean sentences: the verdict in plain words>", "criteria": [{"id": "", "verdict": "pass"|"partial"|"fail"|"na", "applies": "", "evidence": "", "evidence_msg": null,${subq ? ' "answers": "1 yes #<N>; 2 no",' : ''}${canonRef ? ' "canon_basis": "reference"|"creator"|"none", "canon_quote": "",' : ''} "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_before": "", "fix_paste": "", "fix_note": ""}], "top_fixes": ["<id>"], "strengths": ["<what works, short>"], "missing_info": ["<important canon facts the card lacks>"], "other": [{"problem": "<one Korean sentence>", "evidence": "", "evidence_msg": null, "cause": "", "fix_where": "", "fix_before": "", "fix_paste": "", "fix_note": ""}]${useChat && timed ? ', "spoilers": [{"msg": <N>, "quote": "", "event": ""}]' : ''}${marks.some(x => x.kind !== 'good') ? ', "creator_marks": [{"msg": <N>, "criteria": ["<id>"]}]' : ''}}`,
     ].filter(Boolean).join('\n');
+}
+
+/** The answers as rows. Since v4.32.0 they come as one short string ("1 yes #4; 2 no"), which is much faster to write. */
+function subAnswers(answers) {
+    if (Array.isArray(answers) && !answers.some(x => typeof x === 'string')) return arr(answers);
+    return [...arr(Array.isArray(answers) ? answers : [answers]).join('; ').matchAll(/(\d+)\s*[:.)=-]?\s*(yes|no|na)\b(?:[^\d;]*(\d+))?/gi)]
+        .map(m => ({ q: Number(m[1]), a: m[2].toLowerCase(), evidence_msg: m[3] ?? null }));
 }
 
 /**
@@ -8298,7 +8464,7 @@ function applySubQuestions(items, raw, validMsgs) {
         const it = byId[String(c?.id)];
         if (!it) return c;
         const got = {};
-        for (const a of arr(c.answers)) {
+        for (const a of subAnswers(c.answers)) {
             const q = Number(a?.q);
             const ans = String(a?.a || '').toLowerCase();
             const m = Number(String(a?.evidence_msg ?? '').replace(/^#/, ''));
@@ -8429,8 +8595,8 @@ async function recheckFails(items, raw, { char, charData, chatLog, profileId, ma
         '- the evidence is a reply the creator marked GOOD (see [Creator\'s own judgments]) — the creator\'s judgment wins.',
         'Uphold it when the bot really broke the character in the situation that exists. Do not be lenient beyond that: a genuine slip stays.',
         'When you overturn, give the corrected verdict: "pass" (the bot did it right for the real situation), "partial", or "na" (the chat never tested the criterion in a situation where it applies). Never make a verdict harsher.',
-        'Write "reason" as one short natural Korean sentence. JSON only, no fences:',
-        '{"rechecks": [{"id": "", "decision": "uphold"|"overturn", "verdict": "pass"|"partial"|"na"|"fail", "reason": ""}]}',
+        'Write "reason" as one short natural Korean sentence. "rechecks" holds only the ones you overturn; every deduction that stands goes into "upheld" as its id alone. JSON only, no fences:',
+        '{"rechecks": [{"id": "", "decision": "overturn", "verdict": "pass"|"partial"|"na", "reason": ""}], "upheld": ["<id>"]}',
     ].join('\n'), 'eval');
     const block = todo.map(c => {
         const it = byId[String(c.id)];
@@ -8441,13 +8607,13 @@ async function recheckFails(items, raw, { char, charData, chatLog, profileId, ma
         timePointBlock(charData),
         caehGuide(charData),
         refBlock,
-        `[Character card (for context, not proof)]\n${truncate(collectCard(char), RECHECK_CARD_CHARS)}`,
+        `[Character card (for context, not proof)]\n${spreadText(collectCard(char), 8000)}`, // this check writes no fixes
         `[Chat log]\n${chatLog}`,
         marksPromptBlock(marks),
         `[Deductions to re-check]\n${block}`,
         'Now output the JSON.',
     ].filter(Boolean).join('\n\n');
-    const data = await requestJson({ system, prompt, profileId, maxTokens: Math.min(12000, 4000 + todo.length * 250), label: '⚖️ 감점 다시 확인 중…', expect: ['rechecks'] });
+    const data = await requestJson({ system, prompt, profileId, maxTokens: Math.min(12000, 4000 + todo.length * 250), label: '⚖️ 감점 다시 확인 중…', expect: ['rechecks', 'upheld'] });
     const softer = { fail: ['partial', 'na', 'pass'], partial: ['na', 'pass'] };
     const rulings = Object.fromEntries(arr(data?.rechecks).filter(r => r && r.id).map(r => [String(r.id), r]));
     const criteria = arr(raw.criteria).map(c => {
@@ -8730,6 +8896,14 @@ function applyPassRulings(raw, rechecks, replies, goodMsgs = new Set()) {
     return { ...raw, criteria };
 }
 
+/** Both re-checks started from `first`: what the pass check changed is put into the result of the other one. */
+function joinRechecks(first, low, high) {
+    if (!low || !high) return low || high || first;
+    const before = new Map(arr(first.criteria).map(c => [String(c?.id), c]));
+    const changed = new Map(arr(high.criteria).filter(c => c && c !== before.get(String(c.id))).map(c => [String(c.id), c]));
+    return { ...low, criteria: arr(low.criteria).map(c => changed.get(String(c?.id)) || c) };
+}
+
 /** Second look at every character / fun pass by a reviewer whose only job is to catch undeserved passes. */
 async function recheckPasses(items, raw, { char, charData, chatLog, replies, profileId, marks = [], voiceBlock = '', refBlock = '' }) {
     const byId = Object.fromEntries(items.map(it => [String(it.id), it]));
@@ -8746,12 +8920,13 @@ async function recheckPasses(items, raw, { char, charData, chatLog, replies, pro
         '- the quoted line does not actually show what the criterion asks.',
         'Keep the pass when the bot really did it throughout. Do not invent problems, and do not lower for a situation that never came up.',
         'Proof is required. "keep": "quote" = the bot line that proves it. "lower": "quote" = the bot line that shows the slip, copied word for word; when the problem is that something is missing everywhere, set "absent": true and leave "quote" empty. A ruling without a real quote (or "absent") is ignored.',
-        'When you lower: "verdict" = "partial" (sometimes or weakly) or "fail" (clearly broken), "reason" = one short natural Korean sentence, "cause" = what in the card causes it or is missing (Korean), and a ready-to-paste fix in "fix_paste" with "fix_where" (field), "fix_before" (the sentence now in that field that it replaces, copied word for word, or "") and "fix_note" (one Korean line). Leave these "" for "keep".',
+        'When you lower: "verdict" = "partial" (sometimes or weakly) or "fail" (clearly broken), "reason" = one short natural Korean sentence, "cause" = what in the card causes it or is missing (Korean), and a ready-to-paste fix in "fix_paste" with "fix_where" (field), "fix_before" (the sentence now in that field that it replaces, copied word for word, or "") and "fix_note" (one Korean line). ',
+        'KEEP IT SHORT: "rechecks" holds only the ones you lower, and the ones whose first reviewer gave no real quote. Every other pass you looked at and keep goes into "kept" as its id alone, with nothing else.',
         pasteLangRule(charData),
         NO_SHIP_RULE,
         STOCK_RULE,
         'JSON only, no fences:',
-        '{"rechecks": [{"id": "", "decision": "keep"|"lower", "verdict": "pass"|"partial"|"fail", "quote": "", "absent": false, "reason": "", "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_before": "", "fix_paste": "", "fix_note": ""}]}',
+        '{"rechecks": [{"id": "", "decision": "keep"|"lower", "verdict": "pass"|"partial"|"fail", "quote": "", "absent": false, "reason": "", "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_before": "", "fix_paste": "", "fix_note": ""}], "kept": ["<id>"]}',
     ].filter(Boolean).join('\n'), 'eval');
     const block = todo.map(c => {
         const it = byId[String(c.id)];
@@ -8769,7 +8944,7 @@ async function recheckPasses(items, raw, { char, charData, chatLog, replies, pro
         `[Passes to re-check]\n${block}`,
         'Now output the JSON.',
     ].filter(Boolean).join('\n\n');
-    const data = await requestJson({ system, prompt, profileId, maxTokens: Math.min(16000, 4000 + todo.length * 300), label: '🔬 통과한 기준 엄격하게 다시 보는 중…', expect: ['rechecks'] });
+    const data = await requestJson({ system, prompt, profileId, maxTokens: Math.min(16000, 4000 + todo.length * 300), label: '🔬 통과한 기준 엄격하게 다시 보는 중…', expect: ['rechecks', 'kept'] });
     return applyPassRulings(raw, data?.rechecks, replies, new Set(arr(marks).filter(m => m.kind === 'good').map(m => m.idx)));
 }
 
@@ -9526,7 +9701,7 @@ async function runWrite() {
         ].filter(Boolean).join('\n\n');
         const maxTokens = Math.max(6000, Math.round(targetTok * 2.5) + 3000);
         const raw = await requestTagged({ system, prompt, maxTokens, lastTag: 'description', label: '✍️ 봇 만들기 · Description 쓰는 중…' });
-        const text = await toEnglishText(pickTag(raw, 'description'), cd);
+        const text = charNameToMacro(await toEnglishText(pickTag(raw, 'description'), cd), char, { whole: true });
         if (!text) throw new Error('Description 결과가 비어 있어요');
         if (getCurrentCharacter()?.avatar !== char.avatar) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
         const after = await countTokens(text).catch(() => 0);
@@ -9594,7 +9769,7 @@ async function runReview() {
         ].filter(Boolean).join('\n\n');
         const raw = await requestTagged({ system: buildReviewSystem(), prompt, maxTokens: Math.max(6000, Math.round((r.after || 1000) * 2.5) + 2500), lastTag: 'fixed', label: '🔎 봇 만들기 · 검수하는 중…' });
         if (getCurrentCharacter()?.avatar !== char.avatar || buildResult !== r) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
-        const fixed = pickTag(raw, 'fixed');
+        const fixed = charNameToMacro(pickTag(raw, 'fixed'), char, { whole: true });
         const issues = tagLines(raw, 'issues');
         await takeFixed(r, { issues, fixed, from: 'review' });
         await saveBuildDraft(r);
@@ -10121,6 +10296,7 @@ function buildReviewSystem() {
         `Find problems of these kinds (use the Korean label): ${BUILD_REVIEW_KINDS.map(x => `[${x}]`).join(' ')}.`,
         '[근거 없음] a claim that is in no ticked fact-sheet line. [팬덤 밈] a fan meme or fanon presented as canon (fan lines the creator ticked are fine only when presented as fan interpretation). [과장] a trait pushed beyond canon proportion, caricature, running gag. [한 면으로 몰기] one trait covering every scene with no tempering or contradicting side. [누구나 맞는 말] a line that would fit ten other characters (adjective lists, "cares in their own way"): replace it with the specific reaction, habit or line the sheet gives. [긴장 없음] nothing the character wants, hides or resists toward {{user}}, or everything is already warm and settled: add the friction the sheet supports. [아는 정보 장황] [KNOWN] basics spelled out at length instead of one line. [{{user}} 결정] text that decides {{user}}\'s feelings, words or actions. [모순] two rules or facts that cannot both be followed in the same situation: give each its condition, or keep the one the fact sheet or the creator supports. Mixed feelings, a hidden side and tier changes are character, NOT [모순]: keep them. [겹침] the same rule stated in two or more places: keep the clearest one and remove the rest; never drop a voice detail, a sample line or a "when X → does Y" cue as overlap. [대안 없는 금지] a ban with nothing to do instead: rewrite it as what {{char}} does, using only what the sheet supports. A line that protects {{user}}\'s own words and actions, or a fixed form (speech level, address) stated nearby, is fine as a ban.',
         REVIEW_BASIS_RULE,
+        macroNameRule(),
         'Quote the exact problem text from the Description. Then write the corrected full Description: change only what the problems need, keep the format, length, language and everything good.',
         'If there is nothing to fix, leave <issues> and <fixed> empty.',
         'Output format (no markdown fences, Korean in the notes):',
@@ -10609,7 +10785,7 @@ function parseLoreDraft(raw, langs, names = {}) {
     let constants = 0;
     return [...String(raw || '').matchAll(/<entry>([\s\S]*?)<\/entry>/gi)].slice(0, LORE_MAX).map((m, i) => {
         const t = m[1];
-        const content = pickTag(t, 'content');
+        const content = charNameToMacro(pickTag(t, 'content'), getCurrentCharacter());
         const name = truncate(pickTag(t, 'name').replace(/\s+/g, ' '), 80);
         if (!name || !content) return null;
         const fire = lines(t, 'fire').slice(0, 8);
@@ -11140,7 +11316,7 @@ function parseLoreFit(raw, batch, langs, names = {}) {
         if (!x || !said || out.has(x.id)) continue;
         const nofire = lines(t, 'nofire').slice(0, 5);
         const got = readLangKeys(t, langs, { fire: lines(t, 'fire').slice(0, 8), nofire, ...names });
-        const content = said === 'fix' ? pickTag(t, 'content') : '';
+        const content = said === 'fix' ? charNameToMacro(pickTag(t, 'content'), getCurrentCharacter()) : '';
         const text = content || x.before;
         const old = x.beforeKeys.filter(k => k[0] === '/' || !LORE_SCRIPT.ja.test(k)); // kanji alone does not tell Japanese from Chinese
         const keys = fitKeys(x.beforeKeys, got.keys, splitLoreKeys(pickTag(t, 'drop_keys')));
@@ -11799,7 +11975,7 @@ async function runTrial(where, { replay = false } = {}) {
             if (stopRequested) throw new Error('중단됨');
             if (!same()) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
             if (!/<issues>|<fixed>/i.test(raw)) throw new Error('장면 시험 결과를 읽지 못했어요');
-            const got = pickTag(raw, 'fixed');
+            const got = charNameToMacro(pickTag(raw, 'fixed'), char, { whole: !!build });
             const verdicts = canon ? parseCanonVerdicts(raw, scenes.length) : null;
             const fine = canon && canonAllFine(verdicts); // different is not wrong: leave a card alone that passed every scene
             const fixed = !fine && got && !/^(없음|none|empty)\.?$/i.test(got) && got.trim() !== text.trim() ? got : '';
@@ -11910,8 +12086,11 @@ async function readSource(char, ref, onStep) {
     const parts = splitSource(ref);
     const keys = parts.map(p => readKey(char.name, p));
     let have = (await loadCharData(char)).sourceRead || {};
-    for (const [i, part] of parts.entries()) {
-        if (have[keys[i]]) continue;
+    const queue = parts.map((part, i) => [i, part]).filter(([i]) => !have[keys[i]]);
+    if (!queue.length) return keys.map(k => have[k]).filter(Boolean);
+    let saving = Promise.resolve();
+    let bad = false;
+    const readOne = async (i, part) => {
         if (stopRequested) throw new Error('중단됨');
         onStep?.(i, parts.length);
         const raw = await requestTagged({
@@ -11921,11 +12100,24 @@ async function readSource(char, ref, onStep) {
         });
         if (stopRequested) throw new Error('중단됨');
         if (!/<(?:scene|notes)>/i.test(raw)) throw new Error('원작 자료를 읽은 결과가 비어 있어요. 다시 시도하면 읽은 데까지는 건너뛰어요');
-        const cd = await loadCharData(char);
-        have = { ...(cd.sourceRead || {}), [keys[i]]: parseSourceRead(raw, part) };
-        cd.sourceRead = Object.fromEntries(Object.entries(have).filter(([k]) => keys.includes(k))); // parts of older material go
-        await saveCharData(char, cd, { hand: ['sourceRead'] });
-    }
+        saving = saving.then(async () => { // one save at a time: each adds its part to what is stored
+            const cd = await loadCharData(char);
+            have = { ...(cd.sourceRead || {}), [keys[i]]: parseSourceRead(raw, part) };
+            cd.sourceRead = Object.fromEntries(Object.entries(have).filter(([k]) => keys.includes(k))); // parts of older material go
+            await saveCharData(char, cd, { hand: ['sourceRead'] });
+        });
+        await saving;
+    };
+    // v4.32.0: up to three parts at the same time; after a failure no new part is started, but the ones under way are kept
+    const worker = async () => {
+        while (queue.length && !bad) {
+            const [i, part] = queue.shift();
+            try { await readOne(i, part); } catch (e) { bad = true; throw e; }
+        }
+    };
+    const count = () => `📖 원작 자료 읽는 중 ${parts.filter((_, i) => have[keys[i]]).length}/${parts.length}`;
+    const failed = (await together(count, Array.from({ length: Math.min(3, queue.length) }, () => worker))).find(x => x.e);
+    if (failed) throw failed.e;
     return keys.map(k => have[k]).filter(Boolean);
 }
 
@@ -13219,6 +13411,61 @@ function userNameToMacro(text, char) {
     return out;
 }
 
+// ordinary English words that are also names: never replaced on their own
+const NAME_WORDS = new Set('Will Mark Grace Hope Rose May June April August Summer Autumn Joy Faith Art Drew Grant Chase Ray Dawn Sky Angel King Prince Frank Rich Bill Jack Max Miles Lane Reed Stone Young Long Little White Black Brown Green Gray Wolf Fox Lily Ivy Ash Star Luna Winter Snow Rain Storm'.split(' '));
+// capitalized words that may stand before a name without being part of it
+const NAME_LEAD = /(?:^|[^\p{L}])(?:When|If|While|Once|After|Before|Because|Since|Although|Though|Until|Unless|The|This|That|And|But|Or|So|Then|Yet|With|Without|For|To|In|On|At|As|By|From|Of|About|Around|Even|Only|Let|Make|Keep|Have|Show|Write|Does|Where|What|How|Why|Like|Unlike|Both|Not|Never|Always)\s+$/u;
+const NAME_LINE = /^[\s#>*\-•[(<]*(?:\{\{char\}\}\s*[:：]|(?:full |real |korean |japanese |original |english )?names?\b|이름|본명)/i;
+const NICK_LINE = /nick-?name|alias|호칭|별명|애칭|\baddress|\bcall(?:s|ed)?\b/i;
+
+/**
+ * v4.32.0: card text calls the character {{char}}, not by name. The full name is replaced everywhere, a surname or given name
+ * only in English text, where a Korean name cannot be another word. Left alone: spoken lines in quotes, the line that states the
+ * name, relatives ("포터 가문") and other people who share the surname. whole = a full Description: "이름(原名)" may stay once.
+ */
+function charNameToMacro(text, char, { whole = false } = {}) {
+    const src = String(text ?? '');
+    const known = charNames.get(char?.avatar || char?.name);
+    if (known?.multi) return src;
+    const full = [...new Set([String(char?.name || '').split(/[(（[|/]/)[0], ...arr(known?.list)].map(x => String(x).trim()))]
+        .filter(x => x.length >= 2 && !/\{\{/.test(x)).sort((a, b) => b.length - a.length);
+    if (!full.length) return src;
+    const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const count = (re) => (src.match(re) || []).length;
+    const english = count(/[A-Za-z]/g) > count(/[가-힣ぁ-ゟ゠-ヿ]/g) * 2;
+    const parts = !english ? [] : [...new Set(full.flatMap(n => {
+        const p = n.split(/[\s·・]+/);
+        return p.length > 1 ? p : /^[가-힣]{3}$/.test(n) ? [n.slice(1)] : [];
+    }))].filter(p => (/^[A-Za-z]/.test(p) ? p.length >= 3 && !NAME_WORDS.has(p) : p.length >= 2) && !full.includes(p));
+    const origin = (p) => { // "(原名)" right after the name goes with it, "(leader)" stays
+        const t = p.replace(/^\s*[(（]|[)）]$/g, '').trim();
+        return full.includes(t) || (/[\p{Script=Han}ぁ-ゟ゠-ヿ]/u.test(t) && !/[가-힣A-Za-z]/.test(t)) || /^\p{Lu}[\p{L}'.-]*(?:\s+\p{Lu}[\p{L}'.-]*)+$/u.test(t);
+    };
+    const reFull = new RegExp(`(?<![\\p{L}\\p{N}{])(?:${full.map(esc).join('|')})(\\s*[(（][^()（）\\n]{1,40}[)）])?(?=$|[^A-Za-z0-9가-힣]|${NAME_PARTICLE}+(?![가-힣]))`, 'gu');
+    const rePart = parts.length ? new RegExp(`(?<![\\p{L}\\p{N}{-])(?:${parts.map(esc).join('|')})(?![\\p{L}\\p{N}]|-\\p{L}|\\s+(?:[가-힣]|family|clan|household|residence|brothers|sisters|siblings))`, 'gu') : null;
+    let stated = !whole;
+    return src.split('\n').map(line => {
+        if (NAME_LINE.test(line)) { if (full.some(n => line.includes(n))) stated = true; return line; }
+        return line.split(/("[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』)/).map((piece, i) => {
+            if (i % 2) return piece;
+            let t = piece.replace(reFull, (m, paren) => {
+                if (paren && origin(paren)) { if (!stated) { stated = true; return m; } return '{{char}}'; }
+                return `{{char}}${paren || ''}`;
+            });
+            if (rePart && !NICK_LINE.test(line)) t = t.replace(rePart, (m, at, all) => {
+                const lead = all.slice(0, at);
+                // "릴리 포터", "Lily Potter" = someone else; "When Potter" is not
+                if (/[가-힣]\s+$/.test(lead) || (/^[A-Za-z]/.test(m) && (/\p{Lu}\p{L}*\s+$/u.test(lead) && !NAME_LEAD.test(lead) || /^\s+\p{Lu}/u.test(all.slice(at + m.length))))) return m;
+                return '{{char}}';
+            });
+            return t;
+        }).join('');
+    }).join('\n');
+}
+
+/** Card text as it should be stored: the user is {{user}}, the character is {{char}}. */
+const cardMacros = (text, char, opts) => charNameToMacro(userNameToMacro(text, char).text, char, opts);
+
 /**
  * v4.9.2: card text in any AI answer never names the persona. Walks the parsed JSON and swaps the persona
  * name for {{user}} in card-text keys (paste, fix_paste, card_paste, content, and text next to field/changes).
@@ -13226,14 +13473,13 @@ function userNameToMacro(text, char) {
  */
 const CARD_TEXT_KEYS = new Set(['paste', 'fix_paste', 'card_paste', 'content', 'rewrite', 'after']); // v4.11.1: + 말투 수정 줄, 카드 진단 After 예시
 function personaToMacroDeep(data) {
-    if (!personaNames().length) return data;
     const char = getCurrentCharacter();
     const walk = (v, depth) => {
         if (depth > 8 || !v || typeof v !== 'object') return;
         const cardText = !Array.isArray(v) && ('field' in v || 'changes' in v);
         for (const k of Object.keys(v)) {
             const x = v[k];
-            if (typeof x === 'string') { if (CARD_TEXT_KEYS.has(k) || (k === 'text' && cardText)) v[k] = userNameToMacro(x, char).text; }
+            if (typeof x === 'string') { if (CARD_TEXT_KEYS.has(k) || (k === 'text' && cardText)) v[k] = cardMacros(x, char); }
             else walk(x, depth + 1);
         }
     };
@@ -13251,7 +13497,7 @@ async function openApplyDialog({ field, text, reason = '', target = null }) {
     if (verifying || running) { toastr.warning('지금은 테스트·검증이 진행 중이에요. 끝난 뒤 적용해 주세요.'); return; }
     const s = getSettings();
     const swapped = userNameToMacro(text, char);
-    text = swapped.text;
+    text = charNameToMacro(swapped.text, char);
 
     // one change at a time
     if (!await settleOpenChange(char)) return;
@@ -14791,6 +15037,7 @@ async function runDiet() {
     const persona = [...userName].length >= 2 && userName !== charName && !/^\{\{user\}\}$/i.test(userName) && !names.includes(userName) ? userName : '';
     const quotesStay = !toEnglish || getSettings().pasteKeepLines !== false;
     const msgs = recentChatTexts(20);
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     stopRequested = false;
     updateRunState();
@@ -15651,8 +15898,15 @@ function renderAnchorMeta(data) {
     if (el) el.textContent = data?.anchorTime ? `${new Date(data.anchorTime).toLocaleDateString()} 기준` : '선택';
 }
 
+async function saveCaehNow() {
+    clearTimeout(caehSaveTimer);
+    caehSaveTimer = null;
+    const data = await saveSourceFromUI(false, sourceFor); // the character being typed about, even if another is open by now
+    if (data && isOpenChar(sourceFor)) renderAnchorMeta(data);
+}
+
 function bindCaehUI() {
-    const save = () => { clearTimeout(caehSaveTimer); caehSaveTimer = setTimeout(async () => { renderAnchorMeta(await saveSourceFromUI(false)); }, 1000); };
+    const save = () => { clearTimeout(caehSaveTimer); caehSaveTimer = setTimeout(saveCaehNow, 1000); };
     for (const id of ['caehbase', 'caehcaution', 'anchor']) $id(id).addEventListener('input', save);
     $id('anchor_grab').addEventListener('click', grabAnchor);
     $id('anchor_pin').addEventListener('click', pinAnchorToChatNote);
@@ -15678,6 +15932,7 @@ async function grabAnchor() {
     const s = getSettings();
     const { userName, charName } = testerNames();
     const cd = await loadCharData(char);
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     try {
@@ -15703,6 +15958,14 @@ async function grabAnchor() {
         const out = stripReasoning(await withTimer('🔗 이 채팅의 캐릭터 정리 중…', callLLM({ system, prompt, profileId: s.evalProfile, maxTokens: 6000 })))
             .replace(/^```[a-z]*\s*|```$/g, '').trim();
         if (!out) throw new Error('결과가 비어 있어요');
+        if (!isOpenChar(char)) { // another character was opened meanwhile
+            const data = await loadCharData(char);
+            data.anchorText = out;
+            data.anchorTime = Date.now();
+            await saveCharData(char, data, { hand: ['anchorText', 'anchorTime'] });
+            setStatus(`✅ ${char.name}의 이어가는 채팅 기준을 저장했어요. 그 캐릭터를 열면 보여요`);
+            return;
+        }
         ta.value = out;
         await saveSourceFromUI(false);
         renderAnchorMeta(await loadCharData(char));
@@ -15943,6 +16206,7 @@ async function runContinuity() {
         return;
     }
 
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     stopRequested = false;
     updateRunState();
@@ -16315,8 +16579,10 @@ async function runLoreAi() {
     if (!char || !loreCheckCache?.entries?.length) { toastr.warning('먼저 로어북 검사를 해주세요'); return; }
     const s = getSettings();
     const cd = await loadCharData(char);
-    const active = loreCheckCache.entries.filter(e => !e.disable).slice(0, 60);
+    const check = loreCheckCache; // cleared when another character is opened
+    const active = check.entries.filter(e => !e.disable).slice(0, 60);
     const list = active.map((e, i) => `#${i} [${e.book}] ${e.constant ? 'constant' : `keys: ${e.key.join(', ') || '(none)'}${e.keysecondary.length ? ` / secondary: ${e.keysecondary.join(', ')}` : ''}`} · ${e.tokens}tok\nName: ${e.name}\n${truncate(e.content, 700)}`).join('\n\n');
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     try {
@@ -16344,7 +16610,7 @@ async function runLoreAi() {
         const r = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📚 로어북 내용 점검 중…' });
         r.issues = arr(r.issues).filter(x => x && !hasShip(`${x.problem} ${x.fix} ${x.paste}`)).map(x => ({ ...x, entry: active[Number(x.idx)] ? { book: active[Number(x.idx)].book, uid: active[Number(x.idx)].uid, name: active[Number(x.idx)].name } : null }));
         r.missing = arr(r.missing).filter(x => x && x.content && !hasShip(`${x.name} ${x.content}`));
-        loreCheckCache.ai = { time: Date.now(), result: r };
+        check.ai = { time: Date.now(), result: r };
         renderLoreCheck();
         setStatus(`✅ 로어북 내용 점검 완료 — ${r.score ?? '?'}점`);
         scrollPanelTo($id('lore_ai_view'));
@@ -16370,10 +16636,12 @@ async function runLoreAlias() {
     if (!char || !loreCheckCache?.entries?.length) { toastr.warning('먼저 로어북 검사를 해주세요'); return; }
     const s = getSettings();
     const cd = await loadCharData(char);
-    const active = loreCheckCache.entries.filter(e => !e.disable && !e.constant && e.content.trim()).slice(0, 60);
+    const check = loreCheckCache; // cleared when another character is opened
+    const active = check.entries.filter(e => !e.disable && !e.constant && e.content.trim()).slice(0, 60);
     if (!active.length) { toastr.info('키워드로 켜지는 항목이 없어요. 상시 항목에는 키워드가 필요 없어요.'); return; }
     const ref = String(cd.refText || '').trim();
     const list = active.map((e, i) => `#${i} ${e.name}\nkeys: ${e.key.join(', ') || '(none)'}\n${truncate(e.content.replace(/\s+/g, ' '), 500)}`).join('\n\n');
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     try {
@@ -16409,7 +16677,7 @@ async function runLoreAlias() {
             }
             if (add.length) rows.push({ e, add: add.slice(0, 6) });
         }
-        loreCheckCache.alias = { time: Date.now(), ref: !!ref, rows: rows.map(({ e, add }) => ({ entry: { book: e.book, uid: e.uid, name: e.name }, keys: e.key.slice(0, 6), add })) };
+        check.alias = { time: Date.now(), ref: !!ref, rows: rows.map(({ e, add }) => ({ entry: { book: e.book, uid: e.uid, name: e.name }, keys: e.key.slice(0, 6), add })) };
         renderLoreCheck();
         setStatus(`✅ 별명 키워드 찾기 완료 — 항목 ${rows.length}개에 넣을 별명이 있어요`);
         scrollPanelTo($id('lore_alias_view'));
@@ -16667,6 +16935,7 @@ async function runLoreChatCheck() {
         return `[BOT ${k}] (active lorebook entries: ${fired.join(', ') || 'none'})\n${charName}: ${truncate(m.mes, 1500)}`;
     }).join('\n\n');
     const cd = await loadCharData(char);
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     try {
@@ -16724,6 +16993,7 @@ async function runLoreCardCheck() {
     if (!active.length) { toastr.warning('검사할 로어북 항목이 없어요'); return; }
     const s = getSettings();
     const cd = await loadCharData(char);
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     try {
@@ -16944,6 +17214,7 @@ async function grabRoster() {
     if (!char) { btError('캐릭터 채팅을 먼저 열어주세요'); return; }
     const s = getSettings();
     const cd = await loadCharData(char);
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     try {
@@ -16960,6 +17231,13 @@ async function grabRoster() {
         const r = await requestJson({ system, prompt, profileId: s.evalProfile, maxTokens: 4000, label: '👥 등장인물 찾는 중…' });
         const list = arr(r.characters).filter(x => x?.name).map(x => [x.name, x.orig || '', x.note || ''].join(' | ').replace(/\s\|\s*\|\s*$|\s\|\s*$/, ''));
         if (!list.length) throw new Error('등장인물을 찾지 못했어요');
+        if (!isOpenChar(char)) { // another character was opened meanwhile
+            const data = await loadCharData(char);
+            data.rosterText = list.join('\n');
+            await saveCharData(char, data, { hand: ['rosterText'] });
+            setStatus(`✅ ${char.name}의 등장인물 ${list.length}명을 저장했어요. 그 캐릭터를 열면 보여요`);
+            return;
+        }
         $id('roster').value = list.join('\n');
         await saveSourceFromUI(false);
         renderBotKindUI(await loadCharData(char));
@@ -17199,6 +17477,7 @@ async function runKindCheck(mode) {
     const status = (kind === 'sim' || kind === 'rpg') && mode === 'chat' ? trackStatus(msgs.slice(-40), statusTemplate(char)) : null;
     const checks = KIND_CHECKS[kind];
     const roster = rosterOf(cd);
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     try {
@@ -17632,6 +17911,7 @@ async function runDedupAi() {
         T = FIELD_LABEL[side.target]; O = FIELD_LABEL[side.other];
         if (!targetText.trim() || !otherText.trim()) { toastr.info(`${!targetText.trim() ? T : O} 칸이 비어 있어서 겹칠 내용이 없어요`); return; }
     }
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     try {
@@ -18551,7 +18831,12 @@ function renderCustomPromptUI() {
     if (!chips) return;
     chips.innerHTML = Object.entries(PROMPT_SLOTS).map(([k, v]) =>
         `<button type="button" class="bt-cp-chip ${k === cpSlot ? 'active' : ''} ${String(cp[k] || '').trim() ? 'filled' : ''}" data-slot="${k}">${escapeHtml(v.label)}</button>`).join('');
-    chips.querySelectorAll('.bt-cp-chip').forEach(b => b.addEventListener('click', () => { cpSlot = b.dataset.slot; renderCustomPromptUI(); }));
+    chips.querySelectorAll('.bt-cp-chip').forEach(b => b.addEventListener('click', () => {
+        cpSlot = b.dataset.slot;
+        // iPhone keeps the cursor in the box when a button is tapped: without this the old slot's text stayed and was typed over the new slot's
+        $id('cp_text').value = customPrompts()[cpSlot] || '';
+        renderCustomPromptUI();
+    }));
     $id('cp_desc').textContent = PROMPT_SLOTS[cpSlot].desc;
     const ta = $id('cp_text');
     if (document.activeElement !== ta) ta.value = cp[cpSlot] || '';
@@ -19192,6 +19477,7 @@ async function runWholeFix() {
     if (bundles.length > WHOLE_MAX_BUNDLES) { toastr.warning(`한 번에 고치기엔 너무 많아요. 칸을 줄여서 골라 주세요 (글자 수 기준 ${WHOLE_MAX_BUNDLES}묶음까지).`); return; }
     const s = getSettings();
     const cd = await loadCharData(char);
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     stopRequested = false;
     updateRunState();
@@ -19224,7 +19510,7 @@ async function runWholeFix() {
                 for (const r of arr(raw?.parts)) {
                     const p = bundle.find(x => x.id === String(r?.id || ''));
                     if (!p || fixes.parts.some(x => x.id === p.id)) continue;
-                    const text = userNameToMacro(String(r.text ?? ''), char).text;
+                    const text = cardMacros(String(r.text ?? ''), char, { whole: true });
                     if (!text.trim()) continue;
                     const keys = p.kind === 'lore' ? arr(r.keys).map(k => String(k).trim()).filter(Boolean).slice(0, 12) : [];
                     fixes.parts.push({
@@ -19235,7 +19521,7 @@ async function runWholeFix() {
                     });
                 }
                 for (const e of arr(raw?.new_lore)) {
-                    const content = userNameToMacro(String(e?.content || ''), char).text.trim();
+                    const content = cardMacros(String(e?.content || ''), char).trim();
                     const keys = arr(e?.keys).map(k => String(k).trim()).filter(Boolean).slice(0, 8);
                     if (content && keys.length) fixes.newLore.push({ name: String(e.name || keys[0]), keys, content, why: String(e.why || '') });
                 }

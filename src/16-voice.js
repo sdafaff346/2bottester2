@@ -127,8 +127,7 @@ async function runResearch(names) {
     let skipNow;
     const skipP = new Promise(r => { skipNow = r; });
     const me = { trigger: () => { skipped = true; skipNow(); } };
-    currentReroll = me;
-    showRerollUI(true, '자료 찾기 건너뛰기');
+    addReroller(me, '자료 찾기 건너뛰기');
     const show = () => setStatus(`🌐 자료 찾는 중… ${done}/${jobs.length}${rateLimitedHosts.size ? ` · 429로 건너뛴 사이트 ${rateLimitedHosts.size}곳` : ''} · ‘자료 찾기 건너뛰기’를 누르면 모은 자료로 바로 넘어가요`);
     const timeout = (ms) => new Promise((_, rej) => setTimeout(() => rej(new Error('20초 안에 답이 없어서 건너뜀')), ms));
     const worker = async () => {
@@ -150,7 +149,7 @@ async function runResearch(names) {
         try { await Promise.race([Promise.all([worker(), worker(), worker()]), skipP, stop.promise]); } finally { stop.off(); }
         if (stopRequested) throw new Error('중단됨');
     } finally {
-        if (currentReroll === me) { currentReroll = null; showRerollUI(false); }
+        dropReroller(me);
     }
     const tasks = jobs;
     const blocks = [];
@@ -220,12 +219,13 @@ async function buildVoiceProfile() {
     const charData = await loadVoiceData(char);
     readNamesFromUI(charData);
 
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     try {
         if (!charData.names.ja && !charData.names.en && !charData.names.ko) {
             charData.names = await withTimer('✨ 캐릭터 이름 자동 확인 중…', autofillNames(char, charData));
-            writeNamesToUI(charData.names);
+            if (isOpenChar(char)) writeNamesToUI(charData.names);
         }
 
         let research = { text: '', sources: [], okCount: 0, total: 0 };
@@ -285,7 +285,7 @@ async function buildVoiceProfile() {
             searchStat: research.total ? `${research.okCount}/${research.total}` : '검색 안 함',
         };
         await saveVoiceData(char, charData);
-        renderVoiceProfile(charData.voiceProfile);
+        if (isOpenChar(char)) renderVoiceProfile(charData.voiceProfile);
         setStatus('✅ 말투·성격 프로필 완성');
         toastr.success('말투·성격 프로필을 만들었어요');
     } catch (e) {
@@ -637,8 +637,8 @@ function sanitizeVoiceResult(r) {
     r.card_suggestions = arr(r.card_suggestions).filter(sg => !hasShip(`${sg.text} ${sg.reason}`));
     // v4.9.2: text meant for the card never names the persona, also in results saved earlier
     const char = getCurrentCharacter();
-    for (const sg of r.card_suggestions) if (typeof sg.text === 'string') sg.text = userNameToMacro(sg.text, char).text;
-    for (const sp of arr(r.speech)) for (const f of arr(sp?.bot_fixes)) if (f && typeof f.paste === 'string') f.paste = userNameToMacro(f.paste, char).text;
+    for (const sg of r.card_suggestions) if (typeof sg.text === 'string') sg.text = cardMacros(sg.text, char);
+    for (const sp of arr(r.speech)) for (const f of arr(sp?.bot_fixes)) if (f && typeof f.paste === 'string') f.paste = cardMacros(f.paste, char);
     return r;
 }
 
@@ -700,6 +700,7 @@ async function runVoiceCheck(setKey = 'ja_ko') {
     }
     const versions = set.versions;
 
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     stopRequested = false;
     updateRunState();
@@ -900,7 +901,7 @@ function bindVoicePage() {
         try {
             data.names = await withTimer('✨ 이름 자동 확인 중…', autofillNames(char, data));
             await saveVoiceData(char, data);
-            writeNamesToUI(data.names);
+            if (isOpenChar(char)) writeNamesToUI(data.names);
             $id('names_box').open = true;
             setStatus('✅ 이름을 채웠어요. 맞는지 확인해 주세요.');
         } catch (e) {

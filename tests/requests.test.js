@@ -25,8 +25,8 @@ test('v4.11.2: 줄인 답 길이는 그 연결·그 작업에만', async () => {
 });
 
 test('v4.11.2: 429 카운트다운 중에는 시간 줄이 끼어들지 않음', async () => {
-    const f = await load(['withTimer', 'endProgress', 'waitWithSkip'], `
-        let countdownActive = 0; let stopRequested = false; let running = true; let statusRaw = ''; let currentReroll = null;
+    const f = await load(['togetherOn', 'withTimer', 'endProgress', 'rerollers', 'addReroller', 'dropReroller', 'waitWithSkip'], `
+        let countdownActive = 0; let stopRequested = false; let running = true; let statusRaw = '';
         const showRerollUI = () => {}; globalThis.__btLog = []; const setStatus = (t) => { statusRaw = t; globalThis.__btLog.push(t); };`);
     await f.withTimer('🔎 평가 중…', (async () => {
         await new Promise(r => setTimeout(r, 1100));
@@ -46,7 +46,7 @@ const selectPresetByName = async (n) => { W().preset = n; };
 const ctx = () => ({ executeSlashCommandsWithOptions: async (cmd) => { const m = cmd.match(/^\\/profile (.*)$/); if (m) { const p = W().profiles.find(x => x.name === m[1]); W().profile = p.id; if (p.preset) W().preset = p.preset; } } });`;
 
 test('v4.11.1: 테스트용 연결·프리셋이 끝나면(끊긴 뒤 다시 켜도) 원래대로', async () => {
-    const f = await load(['applyTestPrompt', 'restoreInterruptedTestPrompt'], PROMPT_STUBS);
+    const f = await load(['applyTestPrompt', 'restoreInterruptedTestPrompt', 'escapeSlashArg'], PROMPT_STUBS);
     const cases = {
         '원래 프로필에 프리셋이 안 묶임': { profiles: [{ id: 'o', name: 'Orig' }, { id: 't', name: 'Test', preset: 'TP' }], s: { testProfile: 't', testPreset: 'TestPreset' } },
         '테스트 프로필이 테스트 프리셋을 가져옴': { profiles: [{ id: 'o', name: 'Orig' }, { id: 't', name: 'Test', preset: 'TestPreset' }], s: { testProfile: 't', testPreset: 'TestPreset' } },

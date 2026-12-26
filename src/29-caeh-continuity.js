@@ -9,8 +9,15 @@ function renderAnchorMeta(data) {
     if (el) el.textContent = data?.anchorTime ? `${new Date(data.anchorTime).toLocaleDateString()} 기준` : '선택';
 }
 
+async function saveCaehNow() {
+    clearTimeout(caehSaveTimer);
+    caehSaveTimer = null;
+    const data = await saveSourceFromUI(false, sourceFor); // the character being typed about, even if another is open by now
+    if (data && isOpenChar(sourceFor)) renderAnchorMeta(data);
+}
+
 function bindCaehUI() {
-    const save = () => { clearTimeout(caehSaveTimer); caehSaveTimer = setTimeout(async () => { renderAnchorMeta(await saveSourceFromUI(false)); }, 1000); };
+    const save = () => { clearTimeout(caehSaveTimer); caehSaveTimer = setTimeout(saveCaehNow, 1000); };
     for (const id of ['caehbase', 'caehcaution', 'anchor']) $id(id).addEventListener('input', save);
     $id('anchor_grab').addEventListener('click', grabAnchor);
     $id('anchor_pin').addEventListener('click', pinAnchorToChatNote);
@@ -36,6 +43,7 @@ async function grabAnchor() {
     const s = getSettings();
     const { userName, charName } = testerNames();
     const cd = await loadCharData(char);
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     try {
@@ -61,6 +69,14 @@ async function grabAnchor() {
         const out = stripReasoning(await withTimer('🔗 이 채팅의 캐릭터 정리 중…', callLLM({ system, prompt, profileId: s.evalProfile, maxTokens: 6000 })))
             .replace(/^```[a-z]*\s*|```$/g, '').trim();
         if (!out) throw new Error('결과가 비어 있어요');
+        if (!isOpenChar(char)) { // another character was opened meanwhile
+            const data = await loadCharData(char);
+            data.anchorText = out;
+            data.anchorTime = Date.now();
+            await saveCharData(char, data, { hand: ['anchorText', 'anchorTime'] });
+            setStatus(`✅ ${char.name}의 이어가는 채팅 기준을 저장했어요. 그 캐릭터를 열면 보여요`);
+            return;
+        }
         ta.value = out;
         await saveSourceFromUI(false);
         renderAnchorMeta(await loadCharData(char));
@@ -301,6 +317,7 @@ async function runContinuity() {
         return;
     }
 
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     stopRequested = false;
     updateRunState();

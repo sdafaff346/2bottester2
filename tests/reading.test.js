@@ -40,13 +40,13 @@ test('원작 장면: 겹치는 장면은 한 번만, 고른 장면만 켜짐, �
 
 test('읽기: 읽은 부분은 저장하고, 멈췄다 다시 하면 남은 부분만 읽음', async () => {
     const stub = BASE + `
-        let store = { }; let calls = 0; let failAt = 3; let stopRequested = false;
+        let store = { }; let calls = 0; let failAt = 3; let stopRequested = false; const countdownActive = 0; const setStatus = () => {}; const endProgress = () => {};
         const loadCharData = async () => structuredClone(store);
         const saveCharData = async (c, d) => { store = structuredClone(d); };
         const sourceReadSystem = () => '';
         const requestTagged = async () => { calls++; if (calls === failAt) throw new Error('끊김'); return '<notes>\\n- [원작] 사실 ' + calls + '\\n</notes>'; };
         const info = () => ({ calls, store });`;
-    const f = await load([...READ, 'readSource'], stub);
+    const f = await load([...READ, 'togetherOn', 'together', 'readSource'], stub);
     const ref = Array.from({ length: 9000 }, (_, i) => '문장 번호 ' + i).join('\n');
     const n = f.splitSource(ref).length;
     assert.ok(n >= 3);

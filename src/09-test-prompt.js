@@ -15,7 +15,7 @@ async function listPresets() {
 async function selectPresetByName(name) {
     // /preset is the documented way to switch the current API's preset
     try {
-        await ctx().executeSlashCommandsWithOptions(`/preset ${name}`);
+        await ctx().executeSlashCommandsWithOptions(`/preset ${escapeSlashArg(name)}`);
         return;
     } catch (e) { console.warn(LOG, '/preset failed, trying the preset manager', e); }
     const pm = await presetManager();
@@ -43,10 +43,10 @@ async function applyTestPrompt() {
         if (!target) toastr.warning('테스트용 연결 프로필을 찾지 못해서 지금 연결로 테스트해요');
         else if (!cur) toastr.warning('지금 선택된 연결 프로필이 없어서, 끝나고 원래대로 되돌릴 수 없어요. 테스트용 연결 프로필 전환은 건너뛸게요.');
         else if (cur.id !== target.id) {
-            await ctx().executeSlashCommandsWithOptions(`/profile ${target.name}`);
+            await ctx().executeSlashCommandsWithOptions(`/profile ${escapeSlashArg(target.name)}`);
             await sleep(600);
             remember.profile = cur.name;
-            undo.push(async () => { await ctx().executeSlashCommandsWithOptions(`/profile ${cur.name}`); await sleep(400); });
+            undo.push(async () => { await ctx().executeSlashCommandsWithOptions(`/profile ${escapeSlashArg(cur.name)}`); await sleep(400); });
         }
     }
     if (s.testPreset) {
@@ -84,7 +84,7 @@ async function restoreInterruptedTestPrompt({ silent = false } = {}) {
     const r = s.testRestore;
     if (!r || running) return false;
     try {
-        if (r.profile) await ctx().executeSlashCommandsWithOptions(`/profile ${r.profile}`);
+        if (r.profile) await ctx().executeSlashCommandsWithOptions(`/profile ${escapeSlashArg(r.profile)}`);
         if (r.preset) await selectPresetByName(r.preset);
         delete s.testRestore;
         saveSettings();

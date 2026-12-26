@@ -81,6 +81,7 @@ async function grabRoster() {
     if (!char) { btError('캐릭터 채팅을 먼저 열어주세요'); return; }
     const s = getSettings();
     const cd = await loadCharData(char);
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     try {
@@ -97,6 +98,13 @@ async function grabRoster() {
         const r = await requestJson({ system, prompt, profileId: s.evalProfile, maxTokens: 4000, label: '👥 등장인물 찾는 중…' });
         const list = arr(r.characters).filter(x => x?.name).map(x => [x.name, x.orig || '', x.note || ''].join(' | ').replace(/\s\|\s*\|\s*$|\s\|\s*$/, ''));
         if (!list.length) throw new Error('등장인물을 찾지 못했어요');
+        if (!isOpenChar(char)) { // another character was opened meanwhile
+            const data = await loadCharData(char);
+            data.rosterText = list.join('\n');
+            await saveCharData(char, data, { hand: ['rosterText'] });
+            setStatus(`✅ ${char.name}의 등장인물 ${list.length}명을 저장했어요. 그 캐릭터를 열면 보여요`);
+            return;
+        }
         $id('roster').value = list.join('\n');
         await saveSourceFromUI(false);
         renderBotKindUI(await loadCharData(char));
@@ -336,6 +344,7 @@ async function runKindCheck(mode) {
     const status = (kind === 'sim' || kind === 'rpg') && mode === 'chat' ? trackStatus(msgs.slice(-40), statusTemplate(char)) : null;
     const checks = KIND_CHECKS[kind];
     const roster = rosterOf(cd);
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     try {

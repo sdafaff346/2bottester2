@@ -703,7 +703,7 @@ async function runWrite() {
         ].filter(Boolean).join('\n\n');
         const maxTokens = Math.max(6000, Math.round(targetTok * 2.5) + 3000);
         const raw = await requestTagged({ system, prompt, maxTokens, lastTag: 'description', label: '✍️ 봇 만들기 · Description 쓰는 중…' });
-        const text = await toEnglishText(pickTag(raw, 'description'), cd);
+        const text = charNameToMacro(await toEnglishText(pickTag(raw, 'description'), cd), char, { whole: true });
         if (!text) throw new Error('Description 결과가 비어 있어요');
         if (getCurrentCharacter()?.avatar !== char.avatar) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
         const after = await countTokens(text).catch(() => 0);
@@ -771,7 +771,7 @@ async function runReview() {
         ].filter(Boolean).join('\n\n');
         const raw = await requestTagged({ system: buildReviewSystem(), prompt, maxTokens: Math.max(6000, Math.round((r.after || 1000) * 2.5) + 2500), lastTag: 'fixed', label: '🔎 봇 만들기 · 검수하는 중…' });
         if (getCurrentCharacter()?.avatar !== char.avatar || buildResult !== r) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
-        const fixed = pickTag(raw, 'fixed');
+        const fixed = charNameToMacro(pickTag(raw, 'fixed'), char, { whole: true });
         const issues = tagLines(raw, 'issues');
         await takeFixed(r, { issues, fixed, from: 'review' });
         await saveBuildDraft(r);

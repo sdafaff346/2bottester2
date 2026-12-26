@@ -748,6 +748,7 @@ async function runDiet() {
     const persona = [...userName].length >= 2 && userName !== charName && !/^\{\{user\}\}$/i.test(userName) && !names.includes(userName) ? userName : '';
     const quotesStay = !toEnglish || getSettings().pasteKeepLines !== false;
     const msgs = recentChatTexts(20);
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     stopRequested = false;
     updateRunState();

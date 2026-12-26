@@ -6,7 +6,7 @@ const { load } = require('./harness');
 const NAMES = ['stripReasoning', 'truncate', 'pickTag', 'tagLines', 'escapeHtml', 'parseRegexKey', 'keyMatches', 'LORE_LANGS', 'readLangKeys', 'LORE_MAX', 'LORE_MAX_CONSTANT', 'LORE_KEYS_PER_LANG',
     'LORE_SCRIPT', 'LORE_COMMON', 'splitLoreKeys', 'checkLoreKey', 'loreKeyFires', 'loreScripts', 'testLoreKeys', 'parseLoreDraft', 'loreEntryNotes',
     'loreEntryOptions', 'loreFile', 'parseLoreVerify', 'usableLore'];
-const STUBS = 'const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);';
+const STUBS = 'const charNameToMacro = (t) => t; const getCurrentCharacter = () => null; const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);';
 const get = () => load(NAMES, STUBS);
 const entry = (o) => `<entry><name>${o.name ?? '이름'}</name><type>${o.type || 'keyword'}</type><why>이유</why><src>${o.src || 'sheet'}</src><keys_ko>\n${o.ko || ''}\n</keys_ko><keys_en>\n${o.en || ''}\n</keys_en><fire>\n${o.fire || ''}\n</fire><nofire>\n${o.nofire || ''}\n</nofire><ask>\n${o.ask || ''}\n</ask><content>${o.content ?? '내용'}</content></entry>`;
 

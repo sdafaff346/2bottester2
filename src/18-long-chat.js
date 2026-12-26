@@ -67,6 +67,7 @@ async function runMemoryCheck() {
     const validMsgs = logMsgIds(logs.join('\n\n'));
     if (many) toastr.info(`채팅이 길어서 ${logs.length}부분으로 나눠 읽어요. AI를 ${logs.length + 1}번 불러요.`, '봇 테스터', { timeOut: 7000 });
     const chatId = ctx().getCurrentChatId?.() ?? '';
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     try {
@@ -196,6 +197,7 @@ async function runSwipeCheck() {
     const s = getSettings();
     const cd = await loadCharData(char);
     const before = chat.slice(Math.max(0, t.n - 6), t.n).map((m, k) => ({ m, idx: t.n - Math.min(6, t.n) + k })).filter(x => x.m && !x.m.is_system && typeof x.m.mes === 'string');
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
     try {

@@ -313,6 +313,7 @@ async function runWholeFix() {
     if (bundles.length > WHOLE_MAX_BUNDLES) { toastr.warning(`한 번에 고치기엔 너무 많아요. 칸을 줄여서 골라 주세요 (글자 수 기준 ${WHOLE_MAX_BUNDLES}묶음까지).`); return; }
     const s = getSettings();
     const cd = await loadCharData(char);
+    if (running) return; // pressed twice while the lines above were waiting
     running = true;
     stopRequested = false;
     updateRunState();
@@ -345,7 +346,7 @@ async function runWholeFix() {
                 for (const r of arr(raw?.parts)) {
                     const p = bundle.find(x => x.id === String(r?.id || ''));
                     if (!p || fixes.parts.some(x => x.id === p.id)) continue;
-                    const text = userNameToMacro(String(r.text ?? ''), char).text;
+                    const text = cardMacros(String(r.text ?? ''), char, { whole: true });
                     if (!text.trim()) continue;
                     const keys = p.kind === 'lore' ? arr(r.keys).map(k => String(k).trim()).filter(Boolean).slice(0, 12) : [];
                     fixes.parts.push({
@@ -356,7 +357,7 @@ async function runWholeFix() {
                     });
                 }
                 for (const e of arr(raw?.new_lore)) {
-                    const content = userNameToMacro(String(e?.content || ''), char).text.trim();
+                    const content = cardMacros(String(e?.content || ''), char).trim();
                     const keys = arr(e?.keys).map(k => String(k).trim()).filter(Boolean).slice(0, 8);
                     if (content && keys.length) fixes.newLore.push({ name: String(e.name || keys[0]), keys, content, why: String(e.why || '') });
                 }

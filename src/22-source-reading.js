@@ -75,8 +75,11 @@ async function readSource(char, ref, onStep) {
     const parts = splitSource(ref);
     const keys = parts.map(p => readKey(char.name, p));
     let have = (await loadCharData(char)).sourceRead || {};
-    for (const [i, part] of parts.entries()) {
-        if (have[keys[i]]) continue;
+    const queue = parts.map((part, i) => [i, part]).filter(([i]) => !have[keys[i]]);
+    if (!queue.length) return keys.map(k => have[k]).filter(Boolean);
+    let saving = Promise.resolve();
+    let bad = false;
+    const readOne = async (i, part) => {
         if (stopRequested) throw new Error('중단됨');
         onStep?.(i, parts.length);
         const raw = await requestTagged({
@@ -86,11 +89,24 @@ async function readSource(char, ref, onStep) {
         });
         if (stopRequested) throw new Error('중단됨');
         if (!/<(?:scene|notes)>/i.test(raw)) throw new Error('원작 자료를 읽은 결과가 비어 있어요. 다시 시도하면 읽은 데까지는 건너뛰어요');
-        const cd = await loadCharData(char);
-        have = { ...(cd.sourceRead || {}), [keys[i]]: parseSourceRead(raw, part) };
-        cd.sourceRead = Object.fromEntries(Object.entries(have).filter(([k]) => keys.includes(k))); // parts of older material go
-        await saveCharData(char, cd, { hand: ['sourceRead'] });
-    }
+        saving = saving.then(async () => { // one save at a time: each adds its part to what is stored
+            const cd = await loadCharData(char);
+            have = { ...(cd.sourceRead || {}), [keys[i]]: parseSourceRead(raw, part) };
+            cd.sourceRead = Object.fromEntries(Object.entries(have).filter(([k]) => keys.includes(k))); // parts of older material go
+            await saveCharData(char, cd, { hand: ['sourceRead'] });
+        });
+        await saving;
+    };
+    // v4.32.0: up to three parts at the same time; after a failure no new part is started, but the ones under way are kept
+    const worker = async () => {
+        while (queue.length && !bad) {
+            const [i, part] = queue.shift();
+            try { await readOne(i, part); } catch (e) { bad = true; throw e; }
+        }
+    };
+    const count = () => `📖 원작 자료 읽는 중 ${parts.filter((_, i) => have[keys[i]]).length}/${parts.length}`;
+    const failed = (await together(count, Array.from({ length: Math.min(3, queue.length) }, () => worker))).find(x => x.e);
+    if (failed) throw failed.e;
     return keys.map(k => have[k]).filter(Boolean);
 }
 

@@ -3,7 +3,7 @@
 const assert = require('assert');
 const { load } = require('./harness');
 
-const STUBS = `const STORE_PREFIX = 'bot_tester::'; const LOG = ''; const mem = new Map(); globalThis.__btMem = mem;
+const STUBS = `const charNames = new Map(); const STORE_PREFIX = 'bot_tester::'; const LOG = ''; const mem = new Map(); globalThis.__btMem = mem;
 const SillyTavern = { libs: { localforage: {
     getItem: async k => (mem.has(k) ? structuredClone(mem.get(k)) : null),
     setItem: async (k, v) => { await new Promise(r => setTimeout(r, 2)); mem.set(k, structuredClone(v)); },
