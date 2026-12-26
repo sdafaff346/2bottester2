@@ -32,8 +32,8 @@ function botTypeGuide(cd) {
     const roster = rosterOf(cd);
     const list = roster.length ? `\nCharacters / key NPCs in this card:\n${roster.slice(0, 20).map(r => `- ${r.name}${r.orig ? ` (${r.orig})` : ''}${r.note ? ` — ${r.note}` : ''}`).join('\n')}` : '';
     const body = {
-        multi: 'BOT TYPE: multi-character card. One bot plays several characters. Judge and edit EACH character separately: distinct voices (no blending into one tone), consistent who-is-who, fair screen time, each one\'s relationship to {{user}} and to each other, characters reacting to each other, and the bot never merging them or speaking for {{user}}. Every fix must say which character it is for, and must keep per-character sections separate. "Faithful to the original" means each character is faithful to their own canon.',
-        sim: 'BOT TYPE: simulation bot. The bot runs a world or situation as narrator/system: NPCs, time and place, events, often a status window or tracked values (affection, money, days). Judge: world-rule consistency, state tracking (time, place, relationships, values) without silent resets, the status-window format kept identical every reply, NPC variety and memorable NPC voices, meaningful consequences of {{user}}\'s choices, event pacing, and {{user}} agency (never decides for {{user}}). When editing, never break status templates, variable names, tags or formulas.',
+        multi: 'BOT TYPE: multi-character card. One bot plays several characters. Judge and edit EACH character separately: distinct voices (no blending into one tone), consistent who-is-who, fair screen time, each one\'s relationship to {{user}} and to each other, characters reacting to each other, and the bot never merging them. Every fix must say which character it is for, and must keep per-character sections separate. "Faithful to the original" means each character is faithful to their own canon.',
+        sim: 'BOT TYPE: simulation bot. The bot runs a world or situation as narrator/system: NPCs, time and place, events, often a status window or tracked values (affection, money, days). Judge: world-rule consistency, state tracking (time, place, relationships, values) without silent resets, the status-window format kept identical every reply, NPC variety and memorable NPC voices, meaningful consequences of {{user}}\'s choices, and event pacing. When editing, never break status templates, variable names, tags or formulas.',
         rpg: 'BOT TYPE: RPG / game-master bot. Judge: rule clarity and adherence, number consistency (HP/MP/gold/EXP/items change only with a cause and the math is right), checks or dice with real failure states (not everything succeeds), fair challenge and difficulty, inventory/quest/level tracking, the status-window format kept identical every reply, combat clarity and pacing, NPC and enemy personality, {{user}} agency, and how fun it is to PLAY (meaningful choices, rewards, tension). When editing, never break status templates, stat names, tags or formulas; keep numbers exact.',
     }[kind];
     return body + list;
@@ -291,7 +291,7 @@ function statusTableHtml(tr) {
 // --- type-specific AI checks ---
 
 const KIND_CHECKS = {
-    multi: ['캐릭터 구분', '말투 차별화', '분량 배분', '관계·상호작용', '유저 대신 행동 안 함'],
+    multi: ['캐릭터 구분', '말투 차별화', '분량 배분', '관계·상호작용'],
     sim: ['세계 규칙 일관성', '상태 추적', '상태창 형식', 'NPC 다양성', '선택의 결과', '진행 속도', '유저 주도권'],
     rpg: ['규칙 명확성', '수치 일관성', '판정·실패', '난이도', '인벤토리·퀘스트 추적', '상태창 형식', '전투 재미', '유저 주도권'],
 };
@@ -345,12 +345,13 @@ async function runKindCheck(mode) {
                 ? 'Review the CARD (and its lorebook summary): is everything the model needs to run this kind of bot well clearly defined and playable?'
                 : 'Review the CHAT: does the bot actually run this kind of bot well? Quote exact bot lines as evidence and trace each problem to the card when possible.',
             funGuard(cd),
+            STOCK_RULE,
             pasteLangRule(cd),
             NO_SHIP_RULE,
             `Score each of these checks 0-100: ${checks.join(', ')}.`,
             kind === 'multi' && roster.length ? 'Also give per_character: how well each listed character comes through (distinct voice, presence, faithful to their own canon).' : 'per_character may be an empty list.',
             'Everything human-readable in natural Korean. "where" = card field (description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook). "quote" = exact text from the card (card review) or a bot line (chat review). "paste" = ready-to-paste fix.',
-            'Limits: issues ≤ 8, per_character ≤ 10. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
+            'Limits: issues ≤ 12, per_character ≤ 10. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
             `{"score": <0-100>, "summary": "<2-3 sentences>", "checks": [{"name": "", "score": 0, "comment": ""}], "per_character": [{"name": "", "score": 0, "comment": ""}],`,
             ` "issues": [{"severity": "high"|"medium"|"low", "check": "<one of the checks>", "character": "<the character this is about, or empty>", "problem": "", "quote": "", "where": "", "fix": "", "paste": "", ${FUN_IMPACT_DOC}}]}`,
         ].join('\n');
@@ -365,7 +366,7 @@ async function runKindCheck(mode) {
             'Now output the JSON.',
         ].filter(Boolean).join('\n\n');
         const r = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: mode === 'card' ? `🧩 ${BOT_KINDS[kind].short} 카드 검사 중…` : `🧩 ${BOT_KINDS[kind].short} 채팅 검사 중…` });
-        r.issues = arr(r.issues).filter(x => x && !hasShip(`${x.problem} ${x.fix} ${x.paste}`));
+        r.issues = arr(r.issues).filter(x => x && !hasShip(`${x.problem} ${x.fix} ${x.paste}`) && !isStockNote(x.check, x.problem));
         if (kindCache?.char !== char.avatar) kindCache = { char: char.avatar };
         kindCache[mode] = { time: Date.now(), kind, result: r };
         if (status) kindCache.status = { time: Date.now(), ...status };

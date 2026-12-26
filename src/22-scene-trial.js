@@ -21,7 +21,7 @@ const TALK_LINES = [
     '슬슬 가 봐야 하나.',
 ];
 const TALK_KINDS = ['제자리걸음', '뒤로 갈수록 밋밋', '앞말 잊음'];
-const TRIAL_KINDS = ['누구나 할 말', '반전 안 나옴', '약하게 나옴', '먼저 안 움직임', '너무 빨리 풀림', '설정 읊기', '같은 버릇 반복', '겉으로만 사나움', '물러섬', '말투 어긋남'];
+const TRIAL_KINDS = ['누구나 할 말', '반전 안 나옴', '약하게 나옴', '먼저 안 움직임', '너무 빨리 풀림', '설정 읊기', '겉으로만 사나움', '물러섬', '말투 어긋남'];
 const TRIAL_MODES = { short: '짧은 장면', long: '긴 대화', canon: '원작 대사' };
 const trialMode = () => (TRIAL_MODES[getSettings().trialMode] ? getSettings().trialMode : 'short');
 
@@ -54,10 +54,11 @@ function trialJudgeSystem(cd, long = false, canon = false) {
         'You read real replies that a roleplay bot gave when played with the Description below, find why they are flat or off, and fix the DESCRIPTION so the next replies are more alive. You do not rewrite the replies.',
         `Name problems with these Korean labels: ${[...TRIAL_KINDS, ...(long ? TALK_KINDS : [])].map(x => `[${x}]`).join(' ')}.`,
         long ? 'This was ONE conversation of several turns, and {{user}} gave little back on purpose. Read it as a whole, compare the last replies with the first ones, and look first for what wears out: [제자리걸음] turns pass and nothing in the scene changes. [뒤로 갈수록 밋밋] the character fades into a polite stock voice or keeps one trick. [앞말 잊음] contradicts or forgets what was said or done earlier. In the quotes name the turn (#N).' : '',
-        '[누구나 할 말] swap the name and the reply still works for ten other characters. [반전 안 나옴] the moment called for the character\'s other side and it did not show. [약하게 나옴] it showed, but far milder than the facts say. [먼저 안 움직임] only answers; starts nothing. [너무 빨리 풀림] warm, honest or settled within one reply although the facts say otherwise. [설정 읊기] recites profile facts nobody asked about. [같은 버릇 반복] the same gesture or phrase in more than one reply. [겉으로만 사나움] shouting or insults where this character would dodge, needle or scheme. [물러섬] the character would press, refuse, take or cross a line here, and the reply turned careful, polite or asked permission instead. [말투 어긋남] register, address or endings differ from the facts.',
+        '[누구나 할 말] swap the name and the reply still works for ten other characters. [반전 안 나옴] the moment called for the character\'s other side and it did not show. [약하게 나옴] it showed, but far milder than the facts say. [먼저 안 움직임] only answers; starts nothing. [너무 빨리 풀림] warm, honest or settled within one reply although the facts say otherwise. [설정 읊기] recites profile facts nobody asked about. [겉으로만 사나움] shouting or insults where this character would dodge, needle or scheme. [물러섬] the character would press, refuse, take or cross a line here, and the reply turned careful, polite or asked permission instead. [말투 어긋남] register, address or endings differ from the facts.',
         canon ? CANON_JUDGE_RULES : '',
         'Judge against the facts and the creator\'s direction, not your own taste. A quiet, curt or cold reply can be exactly right. If a reply is good, leave what caused it alone. Do not invent problems: no real problem means empty <issues> and <fixed>.',
         'FIX: for each problem find the line of the Description that caused it (vague, missing, buried, too mild) and change or add only that: write what brings the reaction out, how strong it is, what it looks or sounds like, and when it does not show. Do not write rules for these three scenes only; the fix must help in other scenes too. Do not add events, relationships or habits without grounds. Directives say what to do; "Never…" only for a real character break, with what to do instead. Length may grow by at most 20%. Keep the format, the language and everything that already works.',
+        STOCK_RULE,
         REVIEW_BASIS_RULE,
         BUILD_DEPTH_RULE, funStyleBlock(), caehGuide(cd), chosenDirectionBlock(cd), pickedRepliesBlock(cd), botTypeGuide(cd), NO_SHIP_RULE, macroNameRule(),
         'Output format (no markdown fences, Korean in the notes):',

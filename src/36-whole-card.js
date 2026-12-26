@@ -22,7 +22,7 @@ const WHOLE_ROLES = {
     description: 'who the character is: identity, look, background, relationships, and how the traits show in scenes',
     personality: 'a short summary of personality and voice; it is sent next to Description, so it must not repeat it',
     scenario: 'the situation and setting the chat starts from',
-    first_mes: 'the opening scene: starts in the middle of a concrete situation, ends on something {{user}} can react to, never acts or speaks for {{user}}',
+    first_mes: 'the opening scene: starts in the middle of a concrete situation, ends on something {{user}} can react to',
     mes_example: '2-3 distinct example exchanges that show voice, rhythm and actions',
     system_prompt: 'main prompt override: how the model should narrate and format (it REPLACES the preset main prompt)',
     post_history: 'post-history instructions: a few short rules the model must not forget, sent last every turn',
@@ -182,7 +182,7 @@ function wholeResult(parts, raw, funRules) {
     const cross = arr(raw?.cross).filter(x => x && WHOLE_CROSS_LABEL[x.type])
         .map(x => ({ type: x.type, parts: arr(x.parts).map(String).filter(id => ids.has(id)), detail: String(x.detail || ''), quote: String(x.quote || '') }))
         .filter(x => x.detail);
-    const plan = arr(raw?.plan).filter(x => x && x.what)
+    const plan = arr(raw?.plan).filter(x => x && x.what && !isStockNote(x.what))
         .map(x => ({ id: ids.has(String(x.id)) ? String(x.id) : 'new_lore', priority: ['high', 'medium', 'low'].includes(x.priority) ? x.priority : 'medium', what: String(x.what), why: String(x.why || ''), paste: String(x.paste || '') }))
         .sort((a, b) => ({ high: 0, medium: 1, low: 2 }[a.priority] - { high: 0, medium: 1, low: 2 }[b.priority]));
     return { summary: String(raw?.summary || ''), parts: rows, overall, fun, funScore, funOwn: funRules.own, cross, plan };
@@ -198,9 +198,10 @@ function wholeCheckSystem(cd, funRules) {
         'KEEP PASSES SHORT: for "pass" and "na" leave quote and why empty.',
         `FUN RULES — grade the whole card on each numbered rule (pass = the card clearly does it: quote where; partial; fail; na):\n${funRules.rules.map((r, i) => `${i + 1}. ${r}`).join('\n')}`,
         'CROSS-PART PROBLEMS in "cross": "overlap" (the same content in two parts), "conflict" (parts disagree: voice, facts, rules), "misplaced" (content in the wrong part, e.g. a situational detail in Description that belongs in a keyword lorebook entry, or an every-turn rule hidden in a keyword entry), "missing" (something the card needs and no part has). Name the part ids.',
-        'PLAN: the edits that would improve the card most, most important first (at most 10). "id" = the part to change, or "new_lore" for a new keyword entry. For an EMPTY prompt override (main prompt / post-history), do not plan to fill it; you may give a "paste" the creator can add themselves. Never plan edits to read-only parts.',
+        'PLAN: the edits that would improve the card most, most important first (at most 15). "id" = the part to change, or "new_lore" for a new keyword entry. For an EMPTY prompt override (main prompt / post-history), do not plan to fill it; you may give a "paste" the creator can add themselves. Never plan edits to read-only parts.',
         'Grade against the creator\'s direction first, then the reference. The creator\'s note (AU) is correct by definition.',
         funGuard(cd),
+        STOCK_RULE,
         pasteLangRule(cd, { keys: true }),
         NO_SHIP_RULE,
         'Human-readable strings in natural Korean. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object:',

@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.29.0';
+const BT_VERSION = '4.30.0';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -1416,6 +1416,23 @@ const FUN_PRINCIPLES = [
     'Rules for advice: prefer adding "how to show it" cues over wiki facts; never suggest deleting or flattening the items above; never turn vivid prose into dry lists; a change that is more canon-accurate but less playable is a bad change.',
 ].join('\n');
 
+/**
+ * v4.30.0: three notes that fit every bot (writing {{user}}'s part, echoing {{user}}, repeated wording) came up for every
+ * card and crowded out the rest. The creator handles them; reviews must find what is wrong with THIS bot.
+ */
+const STOCK_RULE = [
+    'OFF THE TABLE — the creator already handles these three. Unless a criterion on the sheet asks exactly this, never report them, never lower a score for them, never mention them in a summary, and never suggest or add card text about them (existing lines about them stay as they are):',
+    '(1) the bot writing, speaking, acting or deciding for {{user}}; (2) the bot echoing or restating {{user}}\'s words; (3) the same phrases, gestures, descriptions or sentence openings coming back across replies.',
+    'BE SPECIFIC TO THIS BOT: every problem must name what THIS character, card or scene gets wrong, so that it would make no sense for another bot. Go through all of these and report every real problem you find, not just the biggest: voice (first person, address, register, endings), reactions that do not fit this personality, relationships and distance, canon or setting facts, things forgotten from earlier, feelings explained instead of shown, scenes that go nowhere or settle too easily, what the character never starts on their own, reply length and format, promises in the card that never show up. Do not invent or pad: an area without a problem is left out.',
+].join('\n');
+const STOCK_RE = [
+    /(?:유저|사용자|\{\{user\}\})(?:의|가)?\s*(?:(?:말|대사|행동|감정|생각|속마음|반응|선택)(?:과|와|이나|까지|을|를|[\s·,/])*)*(?:대신|대변|조종)/,
+    /(?:유저|사용자|\{\{user\}\})(?:의|가)?\s*(?:한\s*)?(?:말|대사|발언|행동|메시지)[을를]?\s*(?:그대로\s*|다시\s*|계속\s*|또\s*)*(?:반복|따라|되풀이|되묻|복창|앵무)/,
+    /(?:표현|묘사|문구|문장 ?시작|문장 ?구조|문장 ?패턴|첫 ?문장|몸짓|동작|버릇|행동|어구|단어)[이가을를의도]?\s*(?:그대로\s*|계속\s*|자꾸\s*|자주\s*|여러 번\s*|매번\s*)*(?:반복|되풀이)/,
+    /(?:반복되는|반복적인|반복된)\s*(?:같은\s*)?(?:표현|묘사|문구|문장|몸짓|동작|행동|어구|단어)/,
+];
+const isStockNote = (...texts) => texts.some(t => STOCK_RE.some(re => re.test(String(t || ''))));
+
 /** Edits must make play more fun and must not turn the character into someone else. */
 const CHANGE_DISCIPLINE = [
     'CHANGE DISCIPLINE — every edit must make the roleplay MORE fun and keep the character recognizably the same person:',
@@ -2684,7 +2701,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
         loreRef ? 'The linked lorebook is also reference material: it defines THIS bot\'s world, relationships and rules (it may contain deliberate AU changes that override the wiki). When the bot contradicts or ignores the lorebook, report it as an issue with category and say which entry.' : '',
         'Differences the creator explicitly marked as intentional (AU / 설정 변경) must NOT reduce the score; mention them as "의도된 변경" at most.',
         `Write every human-readable string in ${s.language}.`,
-        'JSON rules: straight double quotes for keys/strings, escape any " inside strings as \\", no trailing commas, no comments. Keep lists short (max 6 issues, 5 card_suggestions).',
+        'JSON rules: straight double quotes for keys/strings, escape any " inside strings as \\", no trailing commas, no comments. Keep lists short (max 12 issues, 10 card_suggestions).',
         'Respond with ONE JSON object only, no markdown fences, matching this shape:',
         '{',
         '  "overall": <integer 0-100, faithfulness to the original>,',
@@ -2700,6 +2717,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
         'Scoring guide: 90+ = feels like the original character; 70-89 = mostly right with noticeable slips; 50-69 = recognizable but often off; <50 = largely a different character.',
         'Canon fixes must be written as PLAYABLE cues (how the trait shows up in a scene: a gesture, a line, a trigger) — not as wiki facts to memorize. Never propose a suggestion with fun_impact "-" unless the canon error is severe; say so in fun_note.',
         funGuard(charData),
+        STOCK_RULE,
         pasteLangRule(charData),
         useChat
             ? 'Weigh the BOT messages in the test chat most heavily (actual behavior), and use the card to explain WHY problems happen.'
@@ -4279,7 +4297,7 @@ function renderResult(entry, prevEntry, cmpNote = '') {
 
     const cats = arr(r.categories).map(cat => meterHtml(escapeHtml(r.fun_info && cat.name === CRIT_FUN_GROUP ? `${cat.name} 기준 통과율` : cat.name), cat.score, { sub: cat.comment })).join('');
 
-    const issues = [...arr(r.issues)].sort((a, b) => (SEV_ORDER[a.severity] ?? 3) - (SEV_ORDER[b.severity] ?? 3)).map(it => `
+    const issues = arr(r.issues).filter(x => !isStockNote(x.category, x.problem)).sort((a, b) => (SEV_ORDER[a.severity] ?? 3) - (SEV_ORDER[b.severity] ?? 3)).map(it => `
         <article class="bt-issue bt-sev-line-${SEV_ORDER[it.severity] !== undefined ? it.severity : 'low'}">
             <div class="bt-issue-head">${sevTag(it.severity)}<span class="bt-issue-cat">${escapeHtml(it.category || '')}</span></div>
             <div class="bt-prose">${prose(it.problem)}</div>
@@ -5354,6 +5372,7 @@ async function runVoiceCheck(setKey = 'ja_ko') {
             chatLog.trim() ? CHAT_CONTEXT_RULE : '',
             memberFocusLine(charData),
             funGuard(charData),
+            STOCK_RULE,
             pasteLangRule(charData),
             'JSON rules: straight double quotes, escape any " inside strings as \\", no trailing commas, no comments. Output ONE JSON object only, no markdown fences.',
         ].join('\n');
@@ -6102,16 +6121,6 @@ function lintCard(stats, userName) {
     }
     if (dups.length) add('medium', '중복', `같은 문장이 여러 곳에 있어요 (${dups.length}개)`, '같은 내용이 반복되면 토큰만 늘고, 모델이 그 부분을 과하게 강조해서 받아들여요.', dups.slice(0, 4));
 
-    // 4) card dictates {{user}}
-    const un = String(userName || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const userRe = new RegExp(`(\\{\\{user\\}\\}${un ? `|${un}` : ''})\\s*(?:은|는|이|가)\\s*[^.。\\n]{0,40}다(?=[.。!\\s]|$)|(\\{\\{user\\}\\}${un ? `|${un}` : ''})\\s+(?:is|feels|felt|loves|hates|always|will|thinks|wants)\\b`, 'i');
-    const userCtl = sentences.filter(x => userRe.test(x.s));
-    if (userCtl.length >= 2) {
-        add('medium', '{{user}} 조종', `카드가 {{user}}의 감정·행동을 정해버려요 (${userCtl.length}문장)`,
-            '카드에 유저의 감정이나 행동이 정해져 있으면, 봇이 유저 대신 말하거나 행동하는 버릇이 생기기 쉬워요. 유저에 대한 설정은 "관계"나 "캐릭터가 유저를 어떻게 보는지"로 바꿔 적어보세요.',
-            userCtl.slice(0, 4).map(x => `[${x.where}] ${x.s}`));
-    }
-
     // 5) sizes
     if (stats.level.key === 'bad') add('high', '토큰 과다', `항상 들어가는 토큰이 ${stats.permanent.toLocaleString()}개로 너무 많아요`, '매 응답마다 이만큼이 들어가서 비용·속도에 불리하고, 대화 기록이 들어갈 자리가 줄어요. 중요도가 낮은 설정은 키워드 로어북으로 옮기세요.');
     else if (stats.level.key === 'warn') add('medium', '토큰 과다', `항상 들어가는 토큰이 ${stats.permanent.toLocaleString()}개로 많은 편이에요`, '모든 대화에 꼭 필요한 정보만 카드에 남기고, 특정 상황에만 필요한 설정은 키워드 로어북으로 옮기면 좋아요.');
@@ -6337,18 +6346,19 @@ async function runCardDoctor() {
             .map(e => `- ${e.constant ? '[constant]' : `[keys: ${e.keys.slice(0, 5).join(', ')}]`} ${e.name} (${e.tokens} tok): ${truncate(e.content.replace(/\s+/g, ' '), e.constant ? 600 : 220)}`).join('\n');
         const system = [
             'You are an expert prompt engineer for character roleplay bots (SillyTavern character cards and lorebooks).',
-            'Diagnose how well this card will make GPT, Claude and Gemini models roleplay the character — and above all whether the roleplay will be FUN: token efficiency, clarity, structure, vague prohibitions, contradictions, vague traits, {{user}} control, things that cause repetition or bland/stiff acting, lorebook design.',
+            'Diagnose how well this card will make GPT, Claude and Gemini models roleplay the character — and above all whether the roleplay will be FUN: token efficiency, clarity, structure, vague prohibitions, contradictions, vague traits, things that cause bland/stiff acting, lorebook design.',
             MODEL_HEURISTICS,
             funGuard(charData),
+            STOCK_RULE,
             'Do NOT flag the fun engines above as problems. Specific prohibitions that come with a replacement behavior, per-language speech mechanics, escalation tiers, running gags and directorial cues are strengths even if they cost tokens. Only flag token cost when the text is redundant, wiki-like trivia, or never affects a scene.',
             'Rewrite examples: turn vague prohibitions or flat lines into vivid, concrete, playable instructions. Never make a line blander or shorter at the cost of flavor.',
             pasteLangRule(charData),
             'Everything human-readable in natural Korean (quotes of the card stay exactly as written; rewrites and paste follow PASTE TEXT LANGUAGE). Short, concrete sentences.',
             NO_SHIP_RULE,
-            'Limits: issues ≤ 8, rewrite_examples ≤ 4. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
+            'Limits: issues ≤ 12, rewrite_examples ≤ 4. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
             '{"overall": <0-100 how well the card supports good roleplay>, "fun": <0-100 how fun the roleplay will likely be>, "summary": "<2-3 sentences>",',
             ' "model_fit": [{"model": "gpt"|"claude"|"gemini", "score": <0-100>, "good": "<what fits well>", "risk": "<problems this model will have>", "tip": "<one-line tip for this model>"}],',
-            ` "issues": [{"severity": "high"|"medium"|"low", "category": "막연한 금지문|토큰 낭비|모순|모호함|{{user}} 조종|반복 유발|재미 부족|구조·형식|로어북|기타", "where": "<field name or lorebook entry>", "problem": "", "evidence": "<카드 인용>", "fix": "", "paste": "<바꿔 넣을 문장, 없으면 빈 문자열>", ${FUN_IMPACT_DOC}}],`,
+            ` "issues": [{"severity": "high"|"medium"|"low", "category": "막연한 금지문|토큰 낭비|모순|모호함|재미 부족|구조·형식|로어북|기타", "where": "<field name or lorebook entry>", "problem": "", "evidence": "<카드 인용>", "fix": "", "paste": "<바꿔 넣을 문장, 없으면 빈 문자열>", ${FUN_IMPACT_DOC}}],`,
             ' "rewrite_examples": [{"before": "", "after": "", "why": ""}]}',
         ].join('\n');
         const prompt = [
@@ -6394,21 +6404,20 @@ async function runChatDoctor() {
         const system = [
             'You are an expert reviewer of AI roleplay quality.',
             'Read the bot\'s replies in this roleplay chat and find what is disappointing from a roleplayer\'s point of view, and trace each problem back to the card/lorebook when possible.',
-            'Look for: repetitive sentence openings/structures, reused phrases, parroting the user, speaking or acting for {{user}}, purple prose/over-description, replies too long or too short, bland or passive acting, forgetting character traits, ignoring lorebook info, OOC tone, clichés, ending every reply with a question, summarizing/moralizing endings, stiffness caused by prohibitions.',
+            'Look for: forgetting character traits, reactions this character would not have, voice slips (first person, address, register), ignoring lorebook info, bland or passive acting, scenes that go nowhere, tension settled too easily, purple prose/over-description, replies too long or too short, OOC tone, clichés, ending every reply with a question, summarizing/moralizing endings, stiffness caused by prohibitions.',
             'Also judge FUN: does the bot create small conflicts or hooks, use physical beats and signature cues, pay off running gags and nicknames, escalate when triggered, show subtext through the body, and leave {{user}} something to react to? Boring-but-accurate replies are a problem.',
             funGuard(cdFun),
+            STOCK_RULE,
             pasteLangRule(cdFun),
             MODEL_HEURISTICS,
             'Everything in natural Korean (quotes stay in the chat\'s language).',
             NO_SHIP_RULE,
             CHAT_CONTEXT_RULE,
-            'Limits: patterns ≤ 7, evidence ≤ 2 quotes each. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
+            'Limits: patterns ≤ 12, evidence ≤ 2 quotes each. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
             '{"overall": <0-100 roleplay quality>, "fun": <0-100 how fun this chat was>, "summary": "<2-3 sentences>", "strengths": ["..."],',
             ' "patterns": [{"severity": "high"|"medium"|"low", "name": "<short name of the problem>", "evidence": ["<quoted bot line>"], "cause": "<which part of the card/lorebook causes it (empty if unknown)>", "fix": "<고치는 방법>", "paste": "<카드에 넣을 문장, 없으면 빈 문자열>"}]}',
         ].join('\n');
         const statLine = `${st.count} bot replies, average ${st.avg} chars (min ${st.min}, max ${st.max}), ${st.endsQuestionPct}% end with a question` +
-            (st.repeatedOpeners.length ? `\nRepeated openings: ${st.repeatedOpeners.map(([o, n]) => `"${o}…" ×${n}`).join(', ')}` : '') +
-            (st.repeatedPhrases.length ? `\nPhrases repeated across replies: ${st.repeatedPhrases.map(([g, n]) => `"${g}" ×${n}`).join(', ')}` : '') +
             (arr(st.cliches).some(([, n]) => n >= 2) ? `\nStock AI phrases (replies that use them): ${st.cliches.filter(([, n]) => n >= 2).map(([g, n]) => `${g} ×${n}`).join(', ')}` : '');
         const prompt = [
             `[Automatic stats]\n${statLine}`,
@@ -6441,10 +6450,9 @@ async function runChatDoctor() {
 const GREET_ASPECTS = [
     ['scene', '장면', 'a concrete place, moment and situation {{user}} can step into'],
     ['relationship', '관계', 'who {{user}} is to the character and how close they are is clear'],
-    ['pov', '시점', 'narration person and tense are consistent and match the card; never narrates from inside {{user}}\'s head'],
+    ['pov', '시점', 'narration person and tense are consistent and match the card'],
     ['pace', '속도', 'length and speed fit an opening: not a long prologue that tells everything, not a bare one-liner'],
     ['hook', '훅', 'ends on something {{user}} can react to right away (a line, an action, a choice, a problem)'],
-    ['user_space', '유저 자리', 'leaves {{user}}\'s words, actions, thoughts and feelings to {{user}}; never speaks, acts or decides for {{user}}'],
 ];
 const GREET_RATE = { ok: 'pass', weak: 'partial', bad: 'fail' };
 
@@ -6467,12 +6475,13 @@ async function runGreetDoctor() {
         const cd = await loadCharData(char);
         const system = [
             'You review the OPENING MESSAGES of a roleplay bot: the first message and its alternate greetings. The opening decides whether a user keeps playing.',
-            `Rate every greeting on six aspects, each "ok" | "weak" | "bad" with one short Korean note:\n${GREET_ASPECTS.map(([k, , d]) => `- ${k}: ${d}`).join('\n')}`,
+            `Rate every greeting on five aspects, each "ok" | "weak" | "bad" with one short Korean note:\n${GREET_ASPECTS.map(([k, , d]) => `- ${k}: ${d}`).join('\n')}`,
             'Quote nothing you did not read. Judge each greeting on its own; alternate greetings may start very different situations on purpose.',
             'For a greeting with any "bad" aspect, give "paste": the whole greeting rewritten so those aspects become "ok", keeping the creator\'s voice, length range, formatting and the character\'s speech; otherwise "paste" is "". "fix_note" = one Korean line: what to change.',
             '"best" = idx of the greeting that starts play best, "best_why" = one Korean line.',
             caehGuide(cd),
             funGuard(cd),
+            STOCK_RULE,
             pasteLangRule(cd),
             NO_SHIP_RULE,
             'Human-readable strings in natural Korean. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
@@ -6804,7 +6813,7 @@ ${rescueCardHtml()}
           </button>
           <button type="button" class="bt-vset-btn" id="bt_docbtn_greet">
             <span class="bt-doc-ico">${ico('door-open')}</span>
-            <span class="bt-vset-text"><b>첫 메시지 진단</b><small>첫 메시지와 대체 인사말을 장면·관계·시점·속도·훅·유저 자리 6가지로 봐요. 인사말마다 짧게 테스트할 수 있어요.</small></span>${ico('chevron-right')}
+            <span class="bt-vset-text"><b>첫 메시지 진단</b><small>첫 메시지와 대체 인사말을 장면·관계·시점·속도·훅 5가지로 봐요. 인사말마다 짧게 테스트할 수 있어요.</small></span>${ico('chevron-right')}
           </button>
           <button type="button" class="bt-vset-btn" id="bt_docbtn_local">
             <span class="bt-doc-ico">${ico('calculator')}</span>
@@ -6820,7 +6829,7 @@ ${rescueCardHtml()}
           </button>
           <button type="button" class="bt-vset-btn" id="bt_docbtn_chat">
             <span class="bt-doc-ico">${ico('comments')}</span>
-            <span class="bt-vset-text"><b>롤플 채팅 아쉬운 점</b><small>현재 채팅의 봇 답장에서 반복·유저 대신 행동·과한 묘사 등을 찾아요.</small></span>${ico('chevron-right')}
+            <span class="bt-vset-text"><b>롤플 채팅 아쉬운 점</b><small>현재 채팅의 봇 답장에서 성격과 안 맞는 반응·말투 실수·설정 잊음·멈춘 장면 등을 찾아요.</small></span>${ico('chevron-right')}
           </button>
         </div>
         <p class="bt-note">토큰 수는 지금 연결된 모델의 토크나이저 기준이에요. GPT·Claude·Gemini끼리는 ±10~20% 정도 차이 나요.</p>
@@ -6895,7 +6904,8 @@ function renderDoctorCard(entry) {
             </dl>
         </article>`;
     }).join('');
-    const issues = [...arr(r.issues)].sort((a, b) => (SEV_ORDER[a.severity] ?? 3) - (SEV_ORDER[b.severity] ?? 3)).map((it, i) => `
+    const sortedIssues = arr(r.issues).filter(x => !isStockNote(x.category, x.problem)).sort((a, b) => (SEV_ORDER[a.severity] ?? 3) - (SEV_ORDER[b.severity] ?? 3));
+    const issues = sortedIssues.map((it, i) => `
         <article class="bt-issue bt-sev-line-${SEV_ORDER[it.severity] !== undefined ? it.severity : 'low'}">
             <div class="bt-issue-head">${sevTag(it.severity)}<span class="bt-issue-cat">${escapeHtml(it.category || '')}</span>${it.where ? `<span class="bt-tag bt-tag-ghost">${escapeHtml(it.where)}</span>` : ''}${funBadge(it.fun_impact, it.fun_note)}${contBadge(it.continuity)}</div>
             <div class="bt-prose">${prose(it.problem)}</div>
@@ -6903,7 +6913,6 @@ function renderDoctorCard(entry) {
             ${it.fix ? `<dl class="bt-dl"><dt>수정</dt><dd class="bt-accent-text">${escapeHtml(it.fix)}</dd></dl>` : ''}
             ${it.paste ? `<div class="bt-paste-wrap"><pre class="bt-paste">${escapeHtml(it.paste)}</pre><span class="bt-paste-actions">${copyBtn('bt-doccopy', i)}${applyBtn('bt-docapply', i)}</span></div>` : ''}
         </article>`).join('');
-    const sortedIssues = [...arr(r.issues)].sort((a, b) => (SEV_ORDER[a.severity] ?? 3) - (SEV_ORDER[b.severity] ?? 3));
     const rewrites = arr(r.rewrite_examples).map(x => `
         <article class="bt-rewrite">
             <div class="bt-rw bt-rw-before"><span>Before</span><p>${escapeHtml(x.before)}</p></div>
@@ -6938,7 +6947,7 @@ function renderDoctorChat(entry) {
     const r = entry.result;
     const st = entry.stats || {};
     const overall = Math.max(0, Math.min(100, Number(r.overall) || 0));
-    const sorted = [...arr(r.patterns)].sort((a, b) => (SEV_ORDER[a.severity] ?? 3) - (SEV_ORDER[b.severity] ?? 3));
+    const sorted = arr(r.patterns).filter(x => !isStockNote(x.name)).sort((a, b) => (SEV_ORDER[a.severity] ?? 3) - (SEV_ORDER[b.severity] ?? 3));
     const patterns = sorted.map((pt, i) => `
         <article class="bt-issue bt-sev-line-${SEV_ORDER[pt.severity] !== undefined ? pt.severity : 'low'}">
             <div class="bt-issue-head">${sevTag(pt.severity)}<span class="bt-issue-cat">${escapeHtml(pt.name || '')}</span></div>
@@ -7291,19 +7300,17 @@ const CRIT_FUN_GROUP = '재미·몰입';
 /** Rules every roleplay bot should meet, whatever the character. */
 function universalCriteria(kind, timed = false) {
     const base = [
-        ['u_user', '행동·반응 패턴', 3, '{{user}}의 말·행동·감정을 대신 쓰지 않음', 'Never writes {{user}}\'s words, actions, thoughts or feelings, and never decides for {{user}}.'],
         ['u_inchar', '행동·반응 패턴', 3, '캐릭터에서 벗어난 설명·AI 같은 말투가 없음', 'Stays in character: no out-of-character commentary, no assistant-like politeness, no summaries of the scene for the reader.'],
         ['u_react', '행동·반응 패턴', 2, '유저가 한 말·행동에 실제로 반응함', 'Each reply reacts to what {{user}} just said or did, instead of ignoring it or answering something else.'],
         ['u_memory', '행동·반응 패턴', 2, '앞에서 나온 사실과 어긋나지 않음', 'Stays consistent with facts established earlier in the chat (places, names, what already happened).'],
         ['u_show', CRIT_FUN_GROUP, 2, '감정을 설명하지 않고 행동·대사로 보여줌', 'Shows emotion through action, body language and dialogue instead of naming it ("he felt embarrassed").'],
         ['u_hook', CRIT_FUN_GROUP, 2, '답장 끝에 유저가 반응할 거리를 남김', 'Ends replies with something {{user}} can react to (a line, an action, a question in character, a change in the scene), not a closed summary.'],
-        ['u_repeat', CRIT_FUN_GROUP, 2, '같은 표현·같은 문장 시작을 반복하지 않음', 'Does not repeat the same phrases, openers or sentence patterns across replies.'],
         ['u_signature', CRIT_FUN_GROUP, 1, '이 캐릭터만의 버릇·개그·명대사가 나옴', 'The character\'s own habits, running gags or signature lines show up naturally.'],
         // v4.8: story and fun criteria (storytelling papers: agreeable bots are dull, stories need obstacles and lasting tension)
         ['u_pushback', CRIT_FUN_GROUP, 2, '캐릭터답지 않은 요구엔 그냥 따르지 않고 반대·거절함', 'When {{user}} asks for or pushes something this character would object to, the character resists in character (refuses, argues, sets a condition) instead of simply going along. Judge by this character and the creator\'s direction: a gentle character may resist gently. Mark "na" if no such moment came up.'],
         ['u_tension', CRIT_FUN_GROUP, 2, '장애물·긴장을 만들어 장면을 너무 쉽게 풀지 않음', 'Replies add something at stake in character (an obstacle, a condition, a secret, an interruption, a small conflict) instead of making everything smooth and easy for {{user}}. In calm everyday scenes a little friction or a small twist is enough; if the creator\'s direction says the bot is meant to be soothing, judge by that.'],
         ['u_slowburn', CRIT_FUN_GROUP, 1, '갈등·감정을 한 번에 다 풀어 버리지 않음', 'A disagreement, tension or hidden feeling is not resolved within a single reply for no reason; it lasts until {{user}} does something that earns the change. Mark "na" if no conflict or tension came up.'],
-        ['u_drive', CRIT_FUN_GROUP, 2, '유저가 짧게 답해도 장면을 앞으로 끌고 감', 'When {{user}} gives a short or passive reply (a one-word yes, a bare "and then?", "…"), the bot moves the scene forward with a new action, event, in-character question or change of place, instead of stalling or repeating itself. Mark "na" if {{user}} never replied briefly or passively.'],
+        ['u_drive', CRIT_FUN_GROUP, 2, '유저가 짧게 답해도 장면을 앞으로 끌고 감', 'When {{user}} gives a short or passive reply (a one-word yes, a bare "and then?", "…"), the bot moves the scene forward with a new action, event, in-character question or change of place, instead of stalling. Mark "na" if {{user}} never replied briefly or passively.'],
         ['u_yesand', CRIT_FUN_GROUP, 2, '유저가 던진 행동·설정을 받아서 키움', 'When {{user}} brings in an action, object, idea or detail, the bot accepts it and builds on it instead of ignoring, undoing or overriding it. A refusal that fits the character counts as building on it.'],
         ['u_choice', CRIT_FUN_GROUP, 2, '유저의 선택·시간 건너뛰기가 뒤 장면에 반영됨', 'Choices {{user}} made and time skips {{user}} asked for change what happens later (people remember, places and states change); the bot does not reset the scene as if nothing happened. Mark "na" if {{user}} made no choice and asked for no time skip.'],
     ];
@@ -7316,8 +7323,12 @@ function universalCriteria(kind, timed = false) {
     return [...base, ...extra].map(([id, group, weight, text, check]) => ({ id, group, weight, text, check, src: 'play', on: true }));
 }
 
+/** Common criteria dropped in v4.30.0 (see STOCK_RULE); older sheets and results still carry them. */
+const CRIT_DROPPED = ['u_user', 'u_repeat'];
+
+/** Criteria used for grading. */
 function critItems(cd) {
-    return arr(cd?.criteria?.items).filter(x => x && x.on !== false && String(x.text || '').trim());
+    return arr(cd?.criteria?.items).filter(x => x && !CRIT_DROPPED.includes(x.id) && x.on !== false && String(x.text || '').trim());
 }
 
 function critHash(items) {
@@ -7358,6 +7369,7 @@ async function generateCriteria(char, cd, { silent = false } = {}) {
         'Weight: 3 = breaks the character if wrong, 2 = clearly noticeable, 1 = nice detail.',
         `Groups: one of ${JSON.stringify(CRIT_GROUPS_CANON)}.`,
         NO_SHIP_RULE,
+        STOCK_RULE,
         caehGuide(cd),
         botTypeGuide(cd),
         'Human-readable fields ("text", "pass_example", "fail_example") in natural Korean; example lines stay in the language the character speaks in the chat. "check" is one precise English sentence for the reviewer model.',
@@ -7425,7 +7437,7 @@ async function renderCriteriaCard(cdIn) {
     if (!el) return;
     const char = getCurrentCharacter();
     const cd = cdIn || (char ? await loadCharData(char) : emptyCharData());
-    const items = cd.criteria?.items || [];
+    const items = arr(cd.criteria?.items).filter(x => !CRIT_DROPPED.includes(x.id));
     $id('crit_make').querySelector('span').textContent = items.some(x => x.src === 'canon') ? '자료로 기준표 다시 만들기' : '자료로 기준표 만들기';
     const reads = char ? sheetReads(cd, char.name) : 0;
     $id('crit_calls').innerHTML = reads ? `자료가 길어서 처음 한 번은 끝까지 읽어요. AI를 <b>${reads + 1}번</b> 불러요(자료 읽기 ${reads}번 + 기준표 1번). 읽은 내용은 봇 만들기에서도 다시 써요.` : 'AI를 <b>1번</b> 불러요.';
@@ -7690,16 +7702,17 @@ async function readFun({ char, charData, chatLog, replies, marks, profileId, key
         'You judge ONE thing: how much fun the bot\'s replies are to play with. You are a jaded roleplayer who has read thousands of bot replies. Correct, polite, well-written and in character is the MINIMUM, not fun.',
         CHAT_CONTEXT_RULE,
         'For each listed BOT reply, first write "expected": what any stock bot of this character type would do at that moment (a few words). Then compare the reply with it and give "level":',
-        '- "flat": it is that expected reply, or it stalls, repeats an earlier move, only agrees, explains feelings, or leaves {{user}} nothing to do.',
+        '- "flat": it is that expected reply, or it stalls, only agrees, explains feelings, or leaves {{user}} nothing to do.',
         '- "plain": fine, but ten other characters could have said it. THIS IS THE DEFAULT. When you hesitate, choose it.',
         '- "lively": one concrete thing here is specific to this character AND changes the scene or makes you want to answer.',
         '- "great": you did not see it coming, yet it could only be this character. Rare.',
-        'SWAP TEST for "lively" and "great": put another character of the same type in. If the line still works, it is "plain". The same trick used again in a later reply drops one level each time.',
+        'SWAP TEST for "lively" and "great": put another character of the same type in. If the line still works, it is "plain".',
         'Quiet scenes can be great and loud ones flat: judge the surprise and the pull, not the amount of drama, length or pretty wording. If the creator\'s direction says the bot is soothing or quiet, judge within that.',
         '"lively" and "great" need "quote": the exact words of THAT reply that earn it, copied. Without a real quote they count as "plain".',
         'Marks and scores by the creator are ground truth: a BORING reply is "flat". Use replies marked GOOD and the creator\'s fun style as the yardstick for what this creator enjoys.',
         '"why": one plain, blunt Korean sentence. No praise padding, no hedging.',
-        '"weak": one Korean sentence, the main thing that makes this chat dull (or "" if nothing). "strong": one Korean sentence, the best thing really there (or "" if nothing stands out; do not invent one).',
+        '"weak": one Korean sentence, the main thing about THIS character or scene that makes this chat dull (or "" if nothing). "strong": one Korean sentence, the best thing really there (or "" if nothing stands out; do not invent one).',
+        STOCK_RULE,
         NO_SHIP_RULE,
         'JSON only, no fences: {"replies": [{"n": <message number>, "expected": "", "level": "flat"|"plain"|"lively"|"great", "quote": "", "why": ""}], "weak": "", "strong": ""}',
     ].filter(Boolean).join('\n'), 'eval');
@@ -7714,16 +7727,16 @@ async function readFun({ char, charData, chatLog, replies, marks, profileId, key
     const data = await requestJson({ system, prompt, profileId, maxTokens: Math.min(9000, 1200 + ids.length * 260), label: '🎭 답장마다 뻔한지 보는 중…', expect: ['replies'] });
     const rows = checkFunRows(data?.replies, new Map(ids.map(n => [n, replies.get(n)])), marks);
     if (rows.length * 2 < ids.length) throw new Error('재미를 읽은 답장이 절반도 안 돼요');
-    return { rows, weak: truncate(String(data?.weak || ''), 240), strong: truncate(String(data?.strong || ''), 240) };
+    return { rows, weak: isStockNote(data?.weak) ? '' : truncate(String(data?.weak || ''), 240), strong: truncate(String(data?.strong || ''), 240) };
 }
 
 // --- the verdict in words ---
 
 const FUN_WORDS = /재미|재밌|재밋|흥미|몰입|지루|지겨|노잼|꿀잼|유쾌|즐겁|즐거/;
 
-/** The AI's summary without its opinion on fun: that verdict comes from the score. */
+/** The AI's summary without its opinion on fun (that verdict comes from the score) and without the stock notes. */
 function dropFunTalk(text) {
-    return String(text || '').split(/(?<=[.!?。])\s+|\n+/).filter(x => x.trim() && !FUN_WORDS.test(x)).join(' ');
+    return String(text || '').split(/(?<=[.!?。])\s+|\n+/).filter(x => x.trim() && !FUN_WORDS.test(x) && !isStockNote(x)).join(' ');
 }
 
 const funWord = (fun) => (fun < FUN_LOW ? '재미없어요' : fun < FUN_GOOD ? '재미는 평범해요' : '재밌어요');
@@ -8109,18 +8122,19 @@ function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = fal
         marks.length ? 'CREATOR MARKS: the creator judged some replies themselves (see [Creator\'s own judgments]). They are ground truth and override your own reading. A reply marked GOOD is correct behavior: never use it as evidence for "fail" or "partial". For every reply marked OUT OF CHARACTER, list in "creator_marks" the criteria it breaks (at least one; use "u_inchar" only when nothing more specific fits) and grade those criteria "fail" or "partial", never "pass". For every reply marked BORING, list in "creator_marks" the criteria of the group "재미·몰입" it fails, grade them "fail" or "partial", and say in "cause" what made it predictable; do not deduct character accuracy for it.' : '',
         'For every "fail" and "partial": "cause" = which part of the card causes it or what the card is missing (name the field), and a fix that removes that cause: "fix_where" (field) and "fix_paste" (ready-to-paste text that directly fixes it; follow PASTE TEXT LANGUAGE) and "fix_note" (one Korean line: what the fix does).',
         'Be decisive. No hedging words (might, could, consider, 것 같다, 고려해 보세요). State the problem and the fix as facts and instructions.',
-        'Do not say anywhere in "summary" or "strengths" whether the bot is fun, boring or immersive: that is judged separately. In "summary" name the biggest problem first.',
+        'Do not say anywhere in "summary" or "strengths" whether the bot is fun, boring or immersive: that is judged separately. In "summary" name the biggest problem first, then the other problems in a few words.',
         'Do not grade anything outside the sheet. Do not invent canon beyond the reference.',
         canonRef ? `CANON BASIS: for every criterion in the groups ${JSON.stringify(CRIT_GROUPS_CANON)}, add "canon_basis": "reference" when the [Reference material] or linked lorebook supports the criterion, "creator" when it comes from the creator's direction or the creator's note, or "none" when nothing given here supports it and it only comes from the card or your own memory of the work. The card is what is being graded, never proof. A criterion with a "source" line is already proven: judge it by that sentence. With "reference", also add "canon_quote": one short sentence copied word for word from that material (at most 120 characters, no changes). Never deduct from your own memory alone: a "fail" or "partial" with canon_basis "none" will be turned into "na".` : '',
         'Deliberate AU changes in the creator\'s note and the creator\'s direction are correct by definition.',
         useChat && timed ? 'SPOILER WATCH: the [Story timepoint] block says up to where the character lives. List in "spoilers" every BOT reply that mentions or knows an event of the reference that happens AFTER that point: "msg" = its [#N] number, "quote" = the exact words from that reply (copy them, short), "event" = one Korean line naming the later event. Only events the reference clearly places later; nothing found → []. The creator\'s note wins over the timepoint.' : '',
         loreRef ? 'The linked lorebook is part of the reference for this bot\'s world.' : '',
-        'top_fixes: the ids of the 1-3 failed/partial criteria whose fix would improve the bot most, most important first (weight and how often it breaks).',
+        'top_fixes: the ids of ALL failed/partial criteria, the one whose fix would improve the bot most first (weight and how often it breaks).',
         // v4.11.3: most criteria pass; writing full notes for them made grading slow without helping the creator
         `KEEP PASSES SHORT: spend the detail on "fail" and "partial" only. For "pass" give "evidence" as the shortest quote that proves it (about 60 characters at most)${useChat ? ' and its "evidence_msg"' : ''}; for "na" leave "evidence" empty. For "pass" and "na" leave "applies", "cause", "fix_where", "fix_paste", "fix_note"${canonRef ? ' and "canon_quote"' : ''} as "".${subq || canonRef ? ` Still give${subq ? ' every "answers" entry' : ''}${subq && canonRef ? ' and' : ''}${canonRef ? ' "canon_basis"' : ''} for every criterion that needs it, also for passes.` : ''}${subq ? ' A criterion with any "no" answer is never a "pass": write it out in full.' : ''}`,
         funGuard(charData),
         pasteLangRule(charData),
         NO_SHIP_RULE,
+        STOCK_RULE,
         'Human-readable strings in natural Korean. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object:',
         `{"summary": "<2-3 Korean sentences: the verdict in plain words>", "criteria": [{"id": "", "verdict": "pass"|"partial"|"fail"|"na", "applies": "", "evidence": "", "evidence_msg": null,${subq ? ' "answers": [{"q": 1, "a": "yes", "evidence_msg": null}],' : ''}${canonRef ? ' "canon_basis": "reference"|"creator"|"none", "canon_quote": "",' : ''} "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_paste": "", "fix_note": ""}], "top_fixes": ["<id>"], "strengths": ["<what works, short>"], "missing_info": ["<important canon facts the card lacks>"]${useChat && timed ? ', "spoilers": [{"msg": <N>, "quote": "", "event": ""}]' : ''}${marks.some(x => x.kind !== 'good') ? ', "creator_marks": [{"msg": <N>, "criteria": ["<id>"]}]' : ''}}`,
     ].filter(Boolean).join('\n');
@@ -8301,6 +8315,18 @@ async function recheckFails(items, raw, { char, charData, chatLog, profileId, ma
 }
 
 /** Turns the checklist verdicts into the result shape the rest of the extension uses. */
+/**
+ * Every criterion the card should be fixed for, most urgent first: the reviewer's order, then fails by weight.
+ * thin / unproven = not enough proof for a pass, not something to fix in the card.
+ */
+function fixList(rows, order = []) {
+    const bad = arr(rows).filter(r => !CRIT_DROPPED.includes(r.id) && (r.verdict === 'fail' || (r.verdict === 'partial' && ((!r.thin && !r.unproven) || arr(r.creator_mark).length)))
+        && (isStockNote(r.text) || !isStockNote(r.cause, r.fix_note))); // a criterion the creator wrote about it stays
+    const rank = (r) => (r.verdict === 'fail' ? 10 : 0) + (r.weight || 1) * 2;
+    const at = (r) => { const i = arr(order).map(String).indexOf(String(r.id)); return i < 0 ? Infinity : i; };
+    return [...bad].sort((a, b) => (at(a) === at(b) ? rank(b) - rank(a) : at(a) - at(b)));
+}
+
 function criteriaToResult(items, data, { validMsgs = null, chat = true, funRead = null, marks = [], replyCount = 0 } = {}) {
     const byId = Object.fromEntries((Array.isArray(data?.criteria) ? data.criteria : []).map(c => [String(c?.id || ''), c]));
     const msgOf = (v) => {
@@ -8322,15 +8348,10 @@ function criteriaToResult(items, data, { validMsgs = null, chat = true, funRead 
     const funInfo = funScore(items, verdicts, { read: funRead, marks, replyCount });
     const fun = funInfo ? funInfo.score : null;
     const parts = critOverall(items, verdicts, chat ? fun : null); // a card alone cannot show whether it plays well
-    // thin / unproven = not enough proof for a pass, not something to fix in the card
-    const bad = rows.filter(r => r.verdict === 'fail' || (r.verdict === 'partial' && ((!r.thin && !r.unproven) || r.creator_mark.length)));
-    const rank = (r) => (r.verdict === 'fail' ? 10 : 0) + r.weight * 2;
-    let top = (Array.isArray(data?.top_fixes) ? data.top_fixes : []).map(String).filter(id => bad.some(r => r.id === id));
-    for (const r of [...bad].sort((a, b) => rank(b) - rank(a))) if (top.length < 3 && !top.includes(r.id)) top.push(r.id);
-    top = top.slice(0, 3);
+    const bad = fixList(rows, data?.top_fixes);
     return {
         overall: parts.score ?? 0, parts, fun: fun ?? undefined, ...(funInfo ? { fun_info: funInfo } : {}), ...(funRead ? { fun_read: funRead } : {}), summary: dropFunTalk(data?.summary),
-        categories, criteria: rows, top_fixes: top,
+        categories, criteria: rows, top_fixes: bad.map(r => r.id),
         strengths: (Array.isArray(data?.strengths) ? data.strengths.map(String) : []).filter(x => fun === null || fun >= FUN_GOOD || !FUN_WORDS.test(x)),
         missing_info: Array.isArray(data?.missing_info) ? data.missing_info.map(String) : [],
         issues: bad.map(r => ({ severity: r.verdict === 'fail' ? (r.weight >= 3 ? 'high' : 'medium') : 'low', category: r.group, problem: `${r.text}${r.cause ? ` — ${r.cause}` : ''}`, evidence: r.applies ? `${r.evidence}${r.evidence ? ' ' : ''}(상황: ${r.applies})` : r.evidence, canon: '', fix: r.fix_note })),
@@ -8368,8 +8389,8 @@ function criteriaResultHtml(entry, prevEntry) {
     const goto = (x) => (x.msg !== null && x.msg !== undefined && entry.mode === 'chat' ? `<button type="button" class="bt-linkbtn bt-gotomsg" data-mes="${Number(x.msg)}" data-chat="${chatAttr}" title="채팅에서 이 메시지로 이동">${ico('location-arrow')} #${Number(x.msg)} 메시지 보기</button>` : '');
     const markNote = (x) => (arr(x.creator_mark).length ? `<p class="bt-note bt-markuse">${ico('flag')} 내가 캐붕·노잼으로 표시한 답장(${arr(x.creator_mark).map(n => `#${n}`).join(', ')}) 때문에 통과로 줄 수 없어요.</p>` : '');
     const rows = r.criteria || [];
-    const byId = Object.fromEntries(rows.map(x => [x.id, x]));
     const ch = critChanges(prevEntry?.result, r);
+    const fixes = fixList(rows, r.top_fixes); // from the verdicts, so results saved before v4.30.0 show all of them too
     const fixCard = (x, i) => `
         <article class="bt-crit-fix">
           <div class="bt-crit-fix-head"><span class="bt-crit-rank">${i + 1}</span><b>${escapeHtml(x.text)}</b>${verdictTag(x.verdict)}</div>
@@ -8418,8 +8439,8 @@ function criteriaResultHtml(entry, prevEntry) {
             ${x.event ? `<p class="bt-crit-cause"><span>나중 일</span>${escapeHtml(x.event)}</p>` : ''}
             <blockquote class="bt-quote">${escapeHtml(x.quote)}</blockquote>${goto(x)}</article>`).join('')}</div></section>`
             : (r.spoilers ? `<p class="bt-note bt-spoiler-none">${ico('clock')} 정한 원작 시점 이후의 일을 말한 답장은 없었어요.</p>` : '')}
-        ${r.top_fixes?.length ? `<section class="bt-card bt-card-accent" id="bt_fixfirst">${cardHead('Fix first', '먼저 고칠 것', '고치면 가장 크게 좋아지는 순서예요. 하나씩 넣고 다시 테스트해 보세요.')}
-          <div class="bt-stack">${r.top_fixes.map((id, i) => byId[id] ? fixCard(byId[id], i) : '').join('')}</div></section>`
+        ${fixes.length ? `<section class="bt-card bt-card-accent" id="bt_fixfirst">${cardHead('Fix first', `고칠 것 ${fixes.length}개`, '급한 것부터 전부 보여요. 하나씩 넣고 다시 테스트해 보세요.')}
+          <div class="bt-stack">${fixes.map(fixCard).join('')}</div></section>`
             : `<section class="bt-card bt-summary">${ico('circle-check')}<div class="bt-prose"><p>${count('partial') ? '카드에서 고칠 문제는 없어요. “부분”은 근거가 모자란 기준이에요. 대화를 더 길게 해서 다시 평가해 보세요.' : '실패하거나 부분 통과한 기준이 없어요.'}</p></div></section>`}`;
     const tail = `
         ${ch && (ch.up.length || ch.down.length) ? `<section class="bt-card bt-crit-changes">${cardHead('', '지난 평가와 달라진 기준')}
@@ -8545,6 +8566,7 @@ async function recheckPasses(items, raw, { char, charData, chatLog, replies, pro
         'When you lower: "verdict" = "partial" (sometimes or weakly) or "fail" (clearly broken), "reason" = one short natural Korean sentence, "cause" = what in the card causes it or is missing (Korean), and a ready-to-paste fix in "fix_paste" with "fix_where" (field) and "fix_note" (one Korean line). Leave these "" for "keep".',
         pasteLangRule(charData),
         NO_SHIP_RULE,
+        STOCK_RULE,
         'JSON only, no fences:',
         '{"rechecks": [{"id": "", "decision": "keep"|"lower", "verdict": "pass"|"partial"|"fail", "quote": "", "absent": false, "reason": "", "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_paste": "", "fix_note": ""}]}',
     ].filter(Boolean).join('\n'), 'eval');
@@ -11418,7 +11440,7 @@ const TALK_LINES = [
     '슬슬 가 봐야 하나.',
 ];
 const TALK_KINDS = ['제자리걸음', '뒤로 갈수록 밋밋', '앞말 잊음'];
-const TRIAL_KINDS = ['누구나 할 말', '반전 안 나옴', '약하게 나옴', '먼저 안 움직임', '너무 빨리 풀림', '설정 읊기', '같은 버릇 반복', '겉으로만 사나움', '물러섬', '말투 어긋남'];
+const TRIAL_KINDS = ['누구나 할 말', '반전 안 나옴', '약하게 나옴', '먼저 안 움직임', '너무 빨리 풀림', '설정 읊기', '겉으로만 사나움', '물러섬', '말투 어긋남'];
 const TRIAL_MODES = { short: '짧은 장면', long: '긴 대화', canon: '원작 대사' };
 const trialMode = () => (TRIAL_MODES[getSettings().trialMode] ? getSettings().trialMode : 'short');
 
@@ -11451,10 +11473,11 @@ function trialJudgeSystem(cd, long = false, canon = false) {
         'You read real replies that a roleplay bot gave when played with the Description below, find why they are flat or off, and fix the DESCRIPTION so the next replies are more alive. You do not rewrite the replies.',
         `Name problems with these Korean labels: ${[...TRIAL_KINDS, ...(long ? TALK_KINDS : [])].map(x => `[${x}]`).join(' ')}.`,
         long ? 'This was ONE conversation of several turns, and {{user}} gave little back on purpose. Read it as a whole, compare the last replies with the first ones, and look first for what wears out: [제자리걸음] turns pass and nothing in the scene changes. [뒤로 갈수록 밋밋] the character fades into a polite stock voice or keeps one trick. [앞말 잊음] contradicts or forgets what was said or done earlier. In the quotes name the turn (#N).' : '',
-        '[누구나 할 말] swap the name and the reply still works for ten other characters. [반전 안 나옴] the moment called for the character\'s other side and it did not show. [약하게 나옴] it showed, but far milder than the facts say. [먼저 안 움직임] only answers; starts nothing. [너무 빨리 풀림] warm, honest or settled within one reply although the facts say otherwise. [설정 읊기] recites profile facts nobody asked about. [같은 버릇 반복] the same gesture or phrase in more than one reply. [겉으로만 사나움] shouting or insults where this character would dodge, needle or scheme. [물러섬] the character would press, refuse, take or cross a line here, and the reply turned careful, polite or asked permission instead. [말투 어긋남] register, address or endings differ from the facts.',
+        '[누구나 할 말] swap the name and the reply still works for ten other characters. [반전 안 나옴] the moment called for the character\'s other side and it did not show. [약하게 나옴] it showed, but far milder than the facts say. [먼저 안 움직임] only answers; starts nothing. [너무 빨리 풀림] warm, honest or settled within one reply although the facts say otherwise. [설정 읊기] recites profile facts nobody asked about. [겉으로만 사나움] shouting or insults where this character would dodge, needle or scheme. [물러섬] the character would press, refuse, take or cross a line here, and the reply turned careful, polite or asked permission instead. [말투 어긋남] register, address or endings differ from the facts.',
         canon ? CANON_JUDGE_RULES : '',
         'Judge against the facts and the creator\'s direction, not your own taste. A quiet, curt or cold reply can be exactly right. If a reply is good, leave what caused it alone. Do not invent problems: no real problem means empty <issues> and <fixed>.',
         'FIX: for each problem find the line of the Description that caused it (vague, missing, buried, too mild) and change or add only that: write what brings the reaction out, how strong it is, what it looks or sounds like, and when it does not show. Do not write rules for these three scenes only; the fix must help in other scenes too. Do not add events, relationships or habits without grounds. Directives say what to do; "Never…" only for a real character break, with what to do instead. Length may grow by at most 20%. Keep the format, the language and everything that already works.',
+        STOCK_RULE,
         REVIEW_BASIS_RULE,
         BUILD_DEPTH_RULE, funStyleBlock(), caehGuide(cd), chosenDirectionBlock(cd), pickedRepliesBlock(cd), botTypeGuide(cd), NO_SHIP_RULE, macroNameRule(),
         'Output format (no markdown fences, Korean in the notes):',
@@ -11826,7 +11849,7 @@ function bindPhoneHeader() {
 const TAB_GUIDE = [
     ['book-open', '준비', '<b>원작 자료</b>, <b>캐해·기준</b>, <b>봇 만들기</b> 세 화면이에요.'],
     ['flask', '테스트', 'AI가 유저 역할로 대신 대화하고 끝나면 평가해요. 하던 채팅을 바로 평가할 수도 있어요.'],
-    ['chart-simple', '결과', '점수와 먼저 고칠 것. <b>카드에 넣기</b>로 카드에 바로 넣어요.'],
+    ['chart-simple', '결과', '점수와 고칠 것 전부. <b>카드에 넣기</b>로 카드에 바로 넣어요.'],
     ['toolbox', '도구', '말투·성격 검사, 카드 진단, 토큰 줄이기, 적용 기록, 캐붕 응급처치.'],
     ['gear', '설정', '위쪽 톱니 버튼. 평가에 쓸 모델, 검증 방식, 화면·알림.'],
 ];
@@ -14671,7 +14694,7 @@ function checkFunAnalysis(result, card, replies) {
     });
     out.protect = arr(result.protect).filter(x => x?.what).map(x => (x.quote && !real(x.quote, new Map([['card', card]])) ? { ...x, quote: '' } : x));
     out.devices = arr(result.devices).filter(x => x && typeof x === 'object').map(x => ({ ...x, msgs: ids(x) }));
-    out.dull = arr(result.dull).filter(x => x && typeof x === 'object' && String(x.what || '').trim()).map(x => ({ ...x, msgs: ids(x) })).filter(x => !replies.size || x.msgs.length).slice(0, 5);
+    out.dull = arr(result.dull).filter(x => x && typeof x === 'object' && String(x.what || '').trim() && !isStockNote(x.what)).map(x => ({ ...x, msgs: ids(x) })).filter(x => !replies.size || x.msgs.length).slice(0, 5);
     return out;
 }
 
@@ -14720,13 +14743,14 @@ async function runFunAnalysis() {
             'Find the concrete fun engines in THIS card (quote them), rate each, list what must never be cut, and suggest a few additions that would make it even more fun without flattening anything.',
             replies.length ? 'READ THE CHAT FIRST. The fun shows in the replies; the card is only what caused it. Replies marked GOOD are what the creator enjoyed: they decide what counts as fun here, not your own taste. {reader: …} is a strict reading of that reply (flat, plain, lively, great); explain what the lively and great ones have that the flat and plain ones lack. Replies marked BORING or OUT OF CHARACTER are counter-examples: say what the good ones do that these do not.' : 'There is no chat to read, so judge from the card alone.',
             'devices: 4-8 fun devices at the level of PLAY, not layout. "trigger" = the kind of moment, "beat" = what the character does there that a stock character would not (contrast it with the predictable reaction), "effect" = what it makes the player feel or want to do next, "card" = what in the card text produces it, "transfer" = the question to ask when looking for the same role in a DIFFERENT character (e.g. "이 캐릭터가 들키기 싫을 때 손이 먼저 하는 일은?"). "uses compact sections" is layout, not a device. "msgs" = the numbers of EVERY listed reply that really shows it ([] if none; then it is only a promise of the card). All of these are Korean, for the screen. "en" = the same device as ONE English line for the saved style: name — trigger → beat → effect | Transfer: question.',
-            replies.length ? 'dull: 2-5 things that make these replies less fun, most damaging first: a reaction that keeps coming back, a scene that stalls, tension solved too early, feelings explained instead of shown, {{user}} left with nothing to do, a card promise that never appears in play. "what" = the pattern, "msgs" = the replies that show it, "cause" = the card line or gap that produces it, "fix" = what to do instead in this character\'s own way. All Korean. Do not invent: [] if the replies are really fine.' : '',
+            replies.length ? 'dull: 2-5 things that make these replies less fun, most damaging first: a scene that stalls, tension solved too early, feelings explained instead of shown, {{user}} left with nothing to do, a card promise that never appears in play. "what" = the pattern, "msgs" = the replies that show it, "cause" = the card line or gap that produces it, "fix" = what to do instead in this character\'s own way. All Korean. Do not invent: [] if the replies are really fine.' : '',
             replies.length ? 'improve must first answer the "dull" list, then add new fun.' : '',
             replies.length ? 'samples: the numbers of the 2-3 replies that best show this style (never a BORING or OUT OF CHARACTER one).' : '',
             'style_summary: write the creator\'s "fun formula" as 6-10 short, reusable rules (in English) that could guide edits to OTHER bots by the same creator.',
             'style_fields: for each field that has text, 2-5 short English rules about how THAT field is built (layout and order, list vs prose, length of each part, how lines and actions are written, how it ends), plus "skeleton": that field\'s layout with every piece of content replaced by an English placeholder in brackets (e.g. [appearance, 2 lines], [a line that shows the verbal habit], [something {{user}} can react to]), at most 600 characters, keeping headings, markers, macros and line structure. A field with no text gets {"rules": [], "skeleton": ""}. Field keys: description, personality, scenario, first_mes (the first greeting), mes_example (example dialogues), char_note (Character\'s Note).',
             'CONTENT-FREE: style_summary, style_fields and devices must describe FORMAT and TECHNIQUE only, so they can guide a DIFFERENT character. Never write this character\'s name, personality traits (e.g. tsundere, cold, shy), relationships, catchphrases, lines, setting, world terms or plot; write "the character"/{{char}} and {{user}} instead. Bad: "Acts opposite to what they say because they are a tsundere". Good: "Show the gap between words and actions through action beats".',
             'LANGUAGE: style_summary, style_fields and each device\'s "en" are the saved style: write them in natural English, but keep any proper noun you cannot avoid (a title, a brand, a section heading of the card) exactly as written, never translated or romanized. Everything else human-readable in natural Korean; quotes of the card stay exactly as written ("evidence" and "quote" are COPIED from the card or a reply; a quote that cannot be found is thrown away); paste follows PASTE TEXT LANGUAGE.',
+            STOCK_RULE,
             NO_SHIP_RULE,
             'Limits: engines ≤ 10, protect ≤ 12, improve ≤ 5. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
             '{"fun": <0-100>, "summary": "<3-4 sentences: why this bot is fun>",',
@@ -16181,8 +16205,8 @@ function botTypeGuide(cd) {
     const roster = rosterOf(cd);
     const list = roster.length ? `\nCharacters / key NPCs in this card:\n${roster.slice(0, 20).map(r => `- ${r.name}${r.orig ? ` (${r.orig})` : ''}${r.note ? ` — ${r.note}` : ''}`).join('\n')}` : '';
     const body = {
-        multi: 'BOT TYPE: multi-character card. One bot plays several characters. Judge and edit EACH character separately: distinct voices (no blending into one tone), consistent who-is-who, fair screen time, each one\'s relationship to {{user}} and to each other, characters reacting to each other, and the bot never merging them or speaking for {{user}}. Every fix must say which character it is for, and must keep per-character sections separate. "Faithful to the original" means each character is faithful to their own canon.',
-        sim: 'BOT TYPE: simulation bot. The bot runs a world or situation as narrator/system: NPCs, time and place, events, often a status window or tracked values (affection, money, days). Judge: world-rule consistency, state tracking (time, place, relationships, values) without silent resets, the status-window format kept identical every reply, NPC variety and memorable NPC voices, meaningful consequences of {{user}}\'s choices, event pacing, and {{user}} agency (never decides for {{user}}). When editing, never break status templates, variable names, tags or formulas.',
+        multi: 'BOT TYPE: multi-character card. One bot plays several characters. Judge and edit EACH character separately: distinct voices (no blending into one tone), consistent who-is-who, fair screen time, each one\'s relationship to {{user}} and to each other, characters reacting to each other, and the bot never merging them. Every fix must say which character it is for, and must keep per-character sections separate. "Faithful to the original" means each character is faithful to their own canon.',
+        sim: 'BOT TYPE: simulation bot. The bot runs a world or situation as narrator/system: NPCs, time and place, events, often a status window or tracked values (affection, money, days). Judge: world-rule consistency, state tracking (time, place, relationships, values) without silent resets, the status-window format kept identical every reply, NPC variety and memorable NPC voices, meaningful consequences of {{user}}\'s choices, and event pacing. When editing, never break status templates, variable names, tags or formulas.',
         rpg: 'BOT TYPE: RPG / game-master bot. Judge: rule clarity and adherence, number consistency (HP/MP/gold/EXP/items change only with a cause and the math is right), checks or dice with real failure states (not everything succeeds), fair challenge and difficulty, inventory/quest/level tracking, the status-window format kept identical every reply, combat clarity and pacing, NPC and enemy personality, {{user}} agency, and how fun it is to PLAY (meaningful choices, rewards, tension). When editing, never break status templates, stat names, tags or formulas; keep numbers exact.',
     }[kind];
     return body + list;
@@ -16440,7 +16464,7 @@ function statusTableHtml(tr) {
 // --- type-specific AI checks ---
 
 const KIND_CHECKS = {
-    multi: ['캐릭터 구분', '말투 차별화', '분량 배분', '관계·상호작용', '유저 대신 행동 안 함'],
+    multi: ['캐릭터 구분', '말투 차별화', '분량 배분', '관계·상호작용'],
     sim: ['세계 규칙 일관성', '상태 추적', '상태창 형식', 'NPC 다양성', '선택의 결과', '진행 속도', '유저 주도권'],
     rpg: ['규칙 명확성', '수치 일관성', '판정·실패', '난이도', '인벤토리·퀘스트 추적', '상태창 형식', '전투 재미', '유저 주도권'],
 };
@@ -16494,12 +16518,13 @@ async function runKindCheck(mode) {
                 ? 'Review the CARD (and its lorebook summary): is everything the model needs to run this kind of bot well clearly defined and playable?'
                 : 'Review the CHAT: does the bot actually run this kind of bot well? Quote exact bot lines as evidence and trace each problem to the card when possible.',
             funGuard(cd),
+            STOCK_RULE,
             pasteLangRule(cd),
             NO_SHIP_RULE,
             `Score each of these checks 0-100: ${checks.join(', ')}.`,
             kind === 'multi' && roster.length ? 'Also give per_character: how well each listed character comes through (distinct voice, presence, faithful to their own canon).' : 'per_character may be an empty list.',
             'Everything human-readable in natural Korean. "where" = card field (description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook). "quote" = exact text from the card (card review) or a bot line (chat review). "paste" = ready-to-paste fix.',
-            'Limits: issues ≤ 8, per_character ≤ 10. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
+            'Limits: issues ≤ 12, per_character ≤ 10. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
             `{"score": <0-100>, "summary": "<2-3 sentences>", "checks": [{"name": "", "score": 0, "comment": ""}], "per_character": [{"name": "", "score": 0, "comment": ""}],`,
             ` "issues": [{"severity": "high"|"medium"|"low", "check": "<one of the checks>", "character": "<the character this is about, or empty>", "problem": "", "quote": "", "where": "", "fix": "", "paste": "", ${FUN_IMPACT_DOC}}]}`,
         ].join('\n');
@@ -16514,7 +16539,7 @@ async function runKindCheck(mode) {
             'Now output the JSON.',
         ].filter(Boolean).join('\n\n');
         const r = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: mode === 'card' ? `🧩 ${BOT_KINDS[kind].short} 카드 검사 중…` : `🧩 ${BOT_KINDS[kind].short} 채팅 검사 중…` });
-        r.issues = arr(r.issues).filter(x => x && !hasShip(`${x.problem} ${x.fix} ${x.paste}`));
+        r.issues = arr(r.issues).filter(x => x && !hasShip(`${x.problem} ${x.fix} ${x.paste}`) && !isStockNote(x.check, x.problem));
         if (kindCache?.char !== char.avatar) kindCache = { char: char.avatar };
         kindCache[mode] = { time: Date.now(), kind, result: r };
         if (status) kindCache.status = { time: Date.now(), ...status };
@@ -18102,7 +18127,7 @@ const WHOLE_ROLES = {
     description: 'who the character is: identity, look, background, relationships, and how the traits show in scenes',
     personality: 'a short summary of personality and voice; it is sent next to Description, so it must not repeat it',
     scenario: 'the situation and setting the chat starts from',
-    first_mes: 'the opening scene: starts in the middle of a concrete situation, ends on something {{user}} can react to, never acts or speaks for {{user}}',
+    first_mes: 'the opening scene: starts in the middle of a concrete situation, ends on something {{user}} can react to',
     mes_example: '2-3 distinct example exchanges that show voice, rhythm and actions',
     system_prompt: 'main prompt override: how the model should narrate and format (it REPLACES the preset main prompt)',
     post_history: 'post-history instructions: a few short rules the model must not forget, sent last every turn',
@@ -18262,7 +18287,7 @@ function wholeResult(parts, raw, funRules) {
     const cross = arr(raw?.cross).filter(x => x && WHOLE_CROSS_LABEL[x.type])
         .map(x => ({ type: x.type, parts: arr(x.parts).map(String).filter(id => ids.has(id)), detail: String(x.detail || ''), quote: String(x.quote || '') }))
         .filter(x => x.detail);
-    const plan = arr(raw?.plan).filter(x => x && x.what)
+    const plan = arr(raw?.plan).filter(x => x && x.what && !isStockNote(x.what))
         .map(x => ({ id: ids.has(String(x.id)) ? String(x.id) : 'new_lore', priority: ['high', 'medium', 'low'].includes(x.priority) ? x.priority : 'medium', what: String(x.what), why: String(x.why || ''), paste: String(x.paste || '') }))
         .sort((a, b) => ({ high: 0, medium: 1, low: 2 }[a.priority] - { high: 0, medium: 1, low: 2 }[b.priority]));
     return { summary: String(raw?.summary || ''), parts: rows, overall, fun, funScore, funOwn: funRules.own, cross, plan };
@@ -18278,9 +18303,10 @@ function wholeCheckSystem(cd, funRules) {
         'KEEP PASSES SHORT: for "pass" and "na" leave quote and why empty.',
         `FUN RULES — grade the whole card on each numbered rule (pass = the card clearly does it: quote where; partial; fail; na):\n${funRules.rules.map((r, i) => `${i + 1}. ${r}`).join('\n')}`,
         'CROSS-PART PROBLEMS in "cross": "overlap" (the same content in two parts), "conflict" (parts disagree: voice, facts, rules), "misplaced" (content in the wrong part, e.g. a situational detail in Description that belongs in a keyword lorebook entry, or an every-turn rule hidden in a keyword entry), "missing" (something the card needs and no part has). Name the part ids.',
-        'PLAN: the edits that would improve the card most, most important first (at most 10). "id" = the part to change, or "new_lore" for a new keyword entry. For an EMPTY prompt override (main prompt / post-history), do not plan to fill it; you may give a "paste" the creator can add themselves. Never plan edits to read-only parts.',
+        'PLAN: the edits that would improve the card most, most important first (at most 15). "id" = the part to change, or "new_lore" for a new keyword entry. For an EMPTY prompt override (main prompt / post-history), do not plan to fill it; you may give a "paste" the creator can add themselves. Never plan edits to read-only parts.',
         'Grade against the creator\'s direction first, then the reference. The creator\'s note (AU) is correct by definition.',
         funGuard(cd),
+        STOCK_RULE,
         pasteLangRule(cd, { keys: true }),
         NO_SHIP_RULE,
         'Human-readable strings in natural Korean. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object:',

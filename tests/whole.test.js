@@ -3,7 +3,7 @@
 const assert = require('assert');
 const { load } = require('./harness');
 
-const NAMES = ['truncate', 'quoteKey', 'WHOLE_CHECKS', 'WHOLE_VERDICT', 'WHOLE_CROSS_LABEL', 'WHOLE_FUN_DEFAULT', 'WHOLE_LORE_CHARS',
+const NAMES = ['truncate', 'STOCK_RE', 'isStockNote', 'quoteKey', 'WHOLE_CHECKS', 'WHOLE_VERDICT', 'WHOLE_CROSS_LABEL', 'WHOLE_FUN_DEFAULT', 'WHOLE_LORE_CHARS',
     'WHOLE_BUNDLE_CHARS', 'wholePartScore', 'wholeResult', 'wholeBundles', 'wholeLoreSplit', 'wholeFunRules'];
 const STUBS = `const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);
 const getSettings = () => globalThis.__btWholeSettings || {};`;

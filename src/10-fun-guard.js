@@ -27,6 +27,23 @@ const FUN_PRINCIPLES = [
     'Rules for advice: prefer adding "how to show it" cues over wiki facts; never suggest deleting or flattening the items above; never turn vivid prose into dry lists; a change that is more canon-accurate but less playable is a bad change.',
 ].join('\n');
 
+/**
+ * v4.30.0: three notes that fit every bot (writing {{user}}'s part, echoing {{user}}, repeated wording) came up for every
+ * card and crowded out the rest. The creator handles them; reviews must find what is wrong with THIS bot.
+ */
+const STOCK_RULE = [
+    'OFF THE TABLE — the creator already handles these three. Unless a criterion on the sheet asks exactly this, never report them, never lower a score for them, never mention them in a summary, and never suggest or add card text about them (existing lines about them stay as they are):',
+    '(1) the bot writing, speaking, acting or deciding for {{user}}; (2) the bot echoing or restating {{user}}\'s words; (3) the same phrases, gestures, descriptions or sentence openings coming back across replies.',
+    'BE SPECIFIC TO THIS BOT: every problem must name what THIS character, card or scene gets wrong, so that it would make no sense for another bot. Go through all of these and report every real problem you find, not just the biggest: voice (first person, address, register, endings), reactions that do not fit this personality, relationships and distance, canon or setting facts, things forgotten from earlier, feelings explained instead of shown, scenes that go nowhere or settle too easily, what the character never starts on their own, reply length and format, promises in the card that never show up. Do not invent or pad: an area without a problem is left out.',
+].join('\n');
+const STOCK_RE = [
+    /(?:유저|사용자|\{\{user\}\})(?:의|가)?\s*(?:(?:말|대사|행동|감정|생각|속마음|반응|선택)(?:과|와|이나|까지|을|를|[\s·,/])*)*(?:대신|대변|조종)/,
+    /(?:유저|사용자|\{\{user\}\})(?:의|가)?\s*(?:한\s*)?(?:말|대사|발언|행동|메시지)[을를]?\s*(?:그대로\s*|다시\s*|계속\s*|또\s*)*(?:반복|따라|되풀이|되묻|복창|앵무)/,
+    /(?:표현|묘사|문구|문장 ?시작|문장 ?구조|문장 ?패턴|첫 ?문장|몸짓|동작|버릇|행동|어구|단어)[이가을를의도]?\s*(?:그대로\s*|계속\s*|자꾸\s*|자주\s*|여러 번\s*|매번\s*)*(?:반복|되풀이)/,
+    /(?:반복되는|반복적인|반복된)\s*(?:같은\s*)?(?:표현|묘사|문구|문장|몸짓|동작|행동|어구|단어)/,
+];
+const isStockNote = (...texts) => texts.some(t => STOCK_RE.some(re => re.test(String(t || ''))));
+
 /** Edits must make play more fun and must not turn the character into someone else. */
 const CHANGE_DISCIPLINE = [
     'CHANGE DISCIPLINE — every edit must make the roleplay MORE fun and keep the character recognizably the same person:',

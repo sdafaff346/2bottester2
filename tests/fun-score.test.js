@@ -3,7 +3,7 @@
 const assert = require('assert');
 const { load } = require('./harness');
 
-const NAMES = ['truncate', 'hashText', 'CRIT_VERDICT', 'CRIT_GROUPS_CANON', 'CRIT_FUN_GROUP', 'CRIT_VOICE_GROUP', 'VOICE_CAP_ROOM', 'MARK_KIND', 'universalCriteria',
+const NAMES = ['truncate', 'CRIT_DROPPED', 'STOCK_RE', 'isStockNote', 'fixList', 'hashText', 'CRIT_VERDICT', 'CRIT_GROUPS_CANON', 'CRIT_FUN_GROUP', 'CRIT_VOICE_GROUP', 'VOICE_CAP_ROOM', 'MARK_KIND', 'universalCriteria',
     'critHash', 'critScore', 'critOverall', 'criteriaToResult', 'applyCreatorMarks', 'quoteKey', 'quoteInReplies'];
 const NEW = ['FUN_LEVEL', 'FUN_FAULT_SHARE', 'FUN_DULL_DROP', 'FUN_UNSURE_CAP', 'FUN_LOW', 'FUN_LOW_TOTAL', 'FUN_GOOD', 'FUN_READ_MAX', 'FUN_TOTAL_SHARE', 'FUN_WORDS',
     'combineTotal', 'funScore', 'checkFunRows', 'funReadPick', 'funTasteBlock', 'dropFunTalk', 'funWord', 'verdictLine', 'applyMyFun', 'fairPair'];

@@ -4,7 +4,7 @@ const assert = require('assert');
 const { load } = require('./harness');
 
 const NAMES = ['truncate', 'hashText', 'CRIT_VERDICT', 'CRIT_GROUPS_CANON', 'CRIT_FUN_GROUP', 'critHash', 'critScore', 'quoteKey',
-    'fixedBasis', 'applySubQuestions', 'applyCanonBasis', 'criteriaToResult', 'criteriaEvalSystem', 'mergeCritAnswers', 'critWobble',
+    'fixedBasis', 'applySubQuestions', 'applyCanonBasis', 'CRIT_DROPPED', 'STOCK_RULE', 'STOCK_RE', 'isStockNote', 'fixList', 'criteriaToResult', 'criteriaEvalSystem', 'mergeCritAnswers', 'critWobble',
     'critMethod', 'isStrictMethod', 'CRIT_VOICE_GROUP', 'FUN_LEVEL', 'FUN_FAULT_SHARE', 'FUN_DULL_DROP', 'FUN_UNSURE_CAP', 'FUN_LOW', 'FUN_LOW_TOTAL', 'FUN_GOOD', 'FUN_TOTAL_SHARE', 'FUN_WORDS', 'combineTotal', 'funScore', 'dropFunTalk', 'VOICE_CAP_ROOM', 'VOICE_GAP_MIN', 'critOverall', 'botReplyTexts',
     'quoteInReplies', 'verifyPasses', 'applyPassRulings', 'voiceGap', 'comparablePrev', 'critRunDiff'];
 const STUBS = `const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);
@@ -168,4 +168,27 @@ test('v4.16.0: 예전 방식 점수와는 비교하지 않음', async () => {
     const run = (method) => ({ crit: { c1: 'pass' }, sheet: 's', method });
     assert.strictEqual(f.critRunDiff(run('subq'), [run('strict-subq')], {}), null);
     assert.ok(f.critRunDiff(run('strict'), [run('strict')], {}));
+});
+
+test('v4.30.0: 고칠 것은 3개에서 끊지 않고 전부, AI가 고른 순서 다음엔 실패·중요도 순서', async () => {
+    const f = await get();
+    const items = [1, 2, 3, 4, 5, 6].map(i => ({ id: 'p' + i, group: '행동·반응 패턴', weight: i % 3 + 1, text: '기준 ' + i }));
+    const criteria = items.map((x, i) => ({ id: x.id, verdict: i === 5 ? 'pass' : i % 2 ? 'partial' : 'fail', evidence: '근거', fix_paste: '문장' }));
+    const r = f.criteriaToResult(items, { criteria, top_fixes: ['p4'] });
+    assert.deepStrictEqual(r.top_fixes, ['p4', 'p5', 'p1', 'p3', 'p2']);
+    assert.strictEqual(r.card_suggestions.length, 5);
+});
+
+test('v4.30.0: 유저 대신 말하기 지적은 고칠 것에서 빠지고, 비슷한 말은 남음', async () => {
+    const f = await get();
+    for (const x of ['유저 대신 행동', '봇이 유저의 말·행동을 대신 씀', '{{user}}의 감정을 대신 서술', '{{user}} 조종', '유저 말 대신하기', '유저 말을 그대로 반복함', '유저의 말 따라 하기', '같은 묘사 반복', '같은 표현을 계속 반복함', '반복되는 문장 시작 표현', '문장 시작 반복']) assert.ok(f.isStockNote(x), x);
+    for (const x of ['유저 말에 반응하는 대신 설명만 함', '유저에게 존댓말을 씀', '화내는 대신 웃어넘김', '반복 개그가 없음', '같은 내용이 두 칸에 있음', '유저 말에 따라 태도가 바뀌지 않음', '']) assert.ok(!f.isStockNote(x), x);
+    const rows = [
+        { id: 'u_user', verdict: 'fail', weight: 3, text: '{{user}}의 말·행동·감정을 대신 쓰지 않음' },
+        { id: 'u_repeat', verdict: 'fail', weight: 2, text: '같은 표현·같은 문장 시작을 반복하지 않음' },
+        { id: 'u_react', verdict: 'fail', weight: 2, text: '유저 말에 반응함', cause: '유저 대신 행동함' },
+        { id: 'x1', verdict: 'fail', weight: 2, text: '유저 대신 말하지 않음', cause: '유저 대신 말함' },
+        { id: 'c1', verdict: 'partial', weight: 3, text: '1인칭', cause: '예시 대사가 없음' },
+    ];
+    assert.deepStrictEqual(f.fixList(rows, ['u_user', 'c1']).map(x => x.id), ['c1', 'x1']);
 });

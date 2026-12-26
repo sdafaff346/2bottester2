@@ -143,16 +143,17 @@ async function readFun({ char, charData, chatLog, replies, marks, profileId, key
         'You judge ONE thing: how much fun the bot\'s replies are to play with. You are a jaded roleplayer who has read thousands of bot replies. Correct, polite, well-written and in character is the MINIMUM, not fun.',
         CHAT_CONTEXT_RULE,
         'For each listed BOT reply, first write "expected": what any stock bot of this character type would do at that moment (a few words). Then compare the reply with it and give "level":',
-        '- "flat": it is that expected reply, or it stalls, repeats an earlier move, only agrees, explains feelings, or leaves {{user}} nothing to do.',
+        '- "flat": it is that expected reply, or it stalls, only agrees, explains feelings, or leaves {{user}} nothing to do.',
         '- "plain": fine, but ten other characters could have said it. THIS IS THE DEFAULT. When you hesitate, choose it.',
         '- "lively": one concrete thing here is specific to this character AND changes the scene or makes you want to answer.',
         '- "great": you did not see it coming, yet it could only be this character. Rare.',
-        'SWAP TEST for "lively" and "great": put another character of the same type in. If the line still works, it is "plain". The same trick used again in a later reply drops one level each time.',
+        'SWAP TEST for "lively" and "great": put another character of the same type in. If the line still works, it is "plain".',
         'Quiet scenes can be great and loud ones flat: judge the surprise and the pull, not the amount of drama, length or pretty wording. If the creator\'s direction says the bot is soothing or quiet, judge within that.',
         '"lively" and "great" need "quote": the exact words of THAT reply that earn it, copied. Without a real quote they count as "plain".',
         'Marks and scores by the creator are ground truth: a BORING reply is "flat". Use replies marked GOOD and the creator\'s fun style as the yardstick for what this creator enjoys.',
         '"why": one plain, blunt Korean sentence. No praise padding, no hedging.',
-        '"weak": one Korean sentence, the main thing that makes this chat dull (or "" if nothing). "strong": one Korean sentence, the best thing really there (or "" if nothing stands out; do not invent one).',
+        '"weak": one Korean sentence, the main thing about THIS character or scene that makes this chat dull (or "" if nothing). "strong": one Korean sentence, the best thing really there (or "" if nothing stands out; do not invent one).',
+        STOCK_RULE,
         NO_SHIP_RULE,
         'JSON only, no fences: {"replies": [{"n": <message number>, "expected": "", "level": "flat"|"plain"|"lively"|"great", "quote": "", "why": ""}], "weak": "", "strong": ""}',
     ].filter(Boolean).join('\n'), 'eval');
@@ -167,16 +168,16 @@ async function readFun({ char, charData, chatLog, replies, marks, profileId, key
     const data = await requestJson({ system, prompt, profileId, maxTokens: Math.min(9000, 1200 + ids.length * 260), label: '🎭 답장마다 뻔한지 보는 중…', expect: ['replies'] });
     const rows = checkFunRows(data?.replies, new Map(ids.map(n => [n, replies.get(n)])), marks);
     if (rows.length * 2 < ids.length) throw new Error('재미를 읽은 답장이 절반도 안 돼요');
-    return { rows, weak: truncate(String(data?.weak || ''), 240), strong: truncate(String(data?.strong || ''), 240) };
+    return { rows, weak: isStockNote(data?.weak) ? '' : truncate(String(data?.weak || ''), 240), strong: truncate(String(data?.strong || ''), 240) };
 }
 
 // --- the verdict in words ---
 
 const FUN_WORDS = /재미|재밌|재밋|흥미|몰입|지루|지겨|노잼|꿀잼|유쾌|즐겁|즐거/;
 
-/** The AI's summary without its opinion on fun: that verdict comes from the score. */
+/** The AI's summary without its opinion on fun (that verdict comes from the score) and without the stock notes. */
 function dropFunTalk(text) {
-    return String(text || '').split(/(?<=[.!?。])\s+|\n+/).filter(x => x.trim() && !FUN_WORDS.test(x)).join(' ');
+    return String(text || '').split(/(?<=[.!?。])\s+|\n+/).filter(x => x.trim() && !FUN_WORDS.test(x) && !isStockNote(x)).join(' ');
 }
 
 const funWord = (fun) => (fun < FUN_LOW ? '재미없어요' : fun < FUN_GOOD ? '재미는 평범해요' : '재밌어요');

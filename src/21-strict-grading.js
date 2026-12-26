@@ -101,6 +101,7 @@ async function recheckPasses(items, raw, { char, charData, chatLog, replies, pro
         'When you lower: "verdict" = "partial" (sometimes or weakly) or "fail" (clearly broken), "reason" = one short natural Korean sentence, "cause" = what in the card causes it or is missing (Korean), and a ready-to-paste fix in "fix_paste" with "fix_where" (field) and "fix_note" (one Korean line). Leave these "" for "keep".',
         pasteLangRule(charData),
         NO_SHIP_RULE,
+        STOCK_RULE,
         'JSON only, no fences:',
         '{"rechecks": [{"id": "", "decision": "keep"|"lower", "verdict": "pass"|"partial"|"fail", "quote": "", "absent": false, "reason": "", "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_paste": "", "fix_note": ""}]}',
     ].filter(Boolean).join('\n'), 'eval');

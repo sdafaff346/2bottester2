@@ -725,6 +725,7 @@ async function runVoiceCheck(setKey = 'ja_ko') {
             chatLog.trim() ? CHAT_CONTEXT_RULE : '',
             memberFocusLine(charData),
             funGuard(charData),
+            STOCK_RULE,
             pasteLangRule(charData),
             'JSON rules: straight double quotes, escape any " inside strings as \\", no trailing commas, no comments. Output ONE JSON object only, no markdown fences.',
         ].join('\n');

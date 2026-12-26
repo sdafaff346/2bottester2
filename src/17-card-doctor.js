@@ -223,16 +223,6 @@ function lintCard(stats, userName) {
     }
     if (dups.length) add('medium', '중복', `같은 문장이 여러 곳에 있어요 (${dups.length}개)`, '같은 내용이 반복되면 토큰만 늘고, 모델이 그 부분을 과하게 강조해서 받아들여요.', dups.slice(0, 4));
 
-    // 4) card dictates {{user}}
-    const un = String(userName || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const userRe = new RegExp(`(\\{\\{user\\}\\}${un ? `|${un}` : ''})\\s*(?:은|는|이|가)\\s*[^.。\\n]{0,40}다(?=[.。!\\s]|$)|(\\{\\{user\\}\\}${un ? `|${un}` : ''})\\s+(?:is|feels|felt|loves|hates|always|will|thinks|wants)\\b`, 'i');
-    const userCtl = sentences.filter(x => userRe.test(x.s));
-    if (userCtl.length >= 2) {
-        add('medium', '{{user}} 조종', `카드가 {{user}}의 감정·행동을 정해버려요 (${userCtl.length}문장)`,
-            '카드에 유저의 감정이나 행동이 정해져 있으면, 봇이 유저 대신 말하거나 행동하는 버릇이 생기기 쉬워요. 유저에 대한 설정은 "관계"나 "캐릭터가 유저를 어떻게 보는지"로 바꿔 적어보세요.',
-            userCtl.slice(0, 4).map(x => `[${x.where}] ${x.s}`));
-    }
-
     // 5) sizes
     if (stats.level.key === 'bad') add('high', '토큰 과다', `항상 들어가는 토큰이 ${stats.permanent.toLocaleString()}개로 너무 많아요`, '매 응답마다 이만큼이 들어가서 비용·속도에 불리하고, 대화 기록이 들어갈 자리가 줄어요. 중요도가 낮은 설정은 키워드 로어북으로 옮기세요.');
     else if (stats.level.key === 'warn') add('medium', '토큰 과다', `항상 들어가는 토큰이 ${stats.permanent.toLocaleString()}개로 많은 편이에요`, '모든 대화에 꼭 필요한 정보만 카드에 남기고, 특정 상황에만 필요한 설정은 키워드 로어북으로 옮기면 좋아요.');
@@ -458,18 +448,19 @@ async function runCardDoctor() {
             .map(e => `- ${e.constant ? '[constant]' : `[keys: ${e.keys.slice(0, 5).join(', ')}]`} ${e.name} (${e.tokens} tok): ${truncate(e.content.replace(/\s+/g, ' '), e.constant ? 600 : 220)}`).join('\n');
         const system = [
             'You are an expert prompt engineer for character roleplay bots (SillyTavern character cards and lorebooks).',
-            'Diagnose how well this card will make GPT, Claude and Gemini models roleplay the character — and above all whether the roleplay will be FUN: token efficiency, clarity, structure, vague prohibitions, contradictions, vague traits, {{user}} control, things that cause repetition or bland/stiff acting, lorebook design.',
+            'Diagnose how well this card will make GPT, Claude and Gemini models roleplay the character — and above all whether the roleplay will be FUN: token efficiency, clarity, structure, vague prohibitions, contradictions, vague traits, things that cause bland/stiff acting, lorebook design.',
             MODEL_HEURISTICS,
             funGuard(charData),
+            STOCK_RULE,
             'Do NOT flag the fun engines above as problems. Specific prohibitions that come with a replacement behavior, per-language speech mechanics, escalation tiers, running gags and directorial cues are strengths even if they cost tokens. Only flag token cost when the text is redundant, wiki-like trivia, or never affects a scene.',
             'Rewrite examples: turn vague prohibitions or flat lines into vivid, concrete, playable instructions. Never make a line blander or shorter at the cost of flavor.',
             pasteLangRule(charData),
             'Everything human-readable in natural Korean (quotes of the card stay exactly as written; rewrites and paste follow PASTE TEXT LANGUAGE). Short, concrete sentences.',
             NO_SHIP_RULE,
-            'Limits: issues ≤ 8, rewrite_examples ≤ 4. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
+            'Limits: issues ≤ 12, rewrite_examples ≤ 4. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
             '{"overall": <0-100 how well the card supports good roleplay>, "fun": <0-100 how fun the roleplay will likely be>, "summary": "<2-3 sentences>",',
             ' "model_fit": [{"model": "gpt"|"claude"|"gemini", "score": <0-100>, "good": "<what fits well>", "risk": "<problems this model will have>", "tip": "<one-line tip for this model>"}],',
-            ` "issues": [{"severity": "high"|"medium"|"low", "category": "막연한 금지문|토큰 낭비|모순|모호함|{{user}} 조종|반복 유발|재미 부족|구조·형식|로어북|기타", "where": "<field name or lorebook entry>", "problem": "", "evidence": "<카드 인용>", "fix": "", "paste": "<바꿔 넣을 문장, 없으면 빈 문자열>", ${FUN_IMPACT_DOC}}],`,
+            ` "issues": [{"severity": "high"|"medium"|"low", "category": "막연한 금지문|토큰 낭비|모순|모호함|재미 부족|구조·형식|로어북|기타", "where": "<field name or lorebook entry>", "problem": "", "evidence": "<카드 인용>", "fix": "", "paste": "<바꿔 넣을 문장, 없으면 빈 문자열>", ${FUN_IMPACT_DOC}}],`,
             ' "rewrite_examples": [{"before": "", "after": "", "why": ""}]}',
         ].join('\n');
         const prompt = [
@@ -515,21 +506,20 @@ async function runChatDoctor() {
         const system = [
             'You are an expert reviewer of AI roleplay quality.',
             'Read the bot\'s replies in this roleplay chat and find what is disappointing from a roleplayer\'s point of view, and trace each problem back to the card/lorebook when possible.',
-            'Look for: repetitive sentence openings/structures, reused phrases, parroting the user, speaking or acting for {{user}}, purple prose/over-description, replies too long or too short, bland or passive acting, forgetting character traits, ignoring lorebook info, OOC tone, clichés, ending every reply with a question, summarizing/moralizing endings, stiffness caused by prohibitions.',
+            'Look for: forgetting character traits, reactions this character would not have, voice slips (first person, address, register), ignoring lorebook info, bland or passive acting, scenes that go nowhere, tension settled too easily, purple prose/over-description, replies too long or too short, OOC tone, clichés, ending every reply with a question, summarizing/moralizing endings, stiffness caused by prohibitions.',
             'Also judge FUN: does the bot create small conflicts or hooks, use physical beats and signature cues, pay off running gags and nicknames, escalate when triggered, show subtext through the body, and leave {{user}} something to react to? Boring-but-accurate replies are a problem.',
             funGuard(cdFun),
+            STOCK_RULE,
             pasteLangRule(cdFun),
             MODEL_HEURISTICS,
             'Everything in natural Korean (quotes stay in the chat\'s language).',
             NO_SHIP_RULE,
             CHAT_CONTEXT_RULE,
-            'Limits: patterns ≤ 7, evidence ≤ 2 quotes each. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
+            'Limits: patterns ≤ 12, evidence ≤ 2 quotes each. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
             '{"overall": <0-100 roleplay quality>, "fun": <0-100 how fun this chat was>, "summary": "<2-3 sentences>", "strengths": ["..."],',
             ' "patterns": [{"severity": "high"|"medium"|"low", "name": "<short name of the problem>", "evidence": ["<quoted bot line>"], "cause": "<which part of the card/lorebook causes it (empty if unknown)>", "fix": "<고치는 방법>", "paste": "<카드에 넣을 문장, 없으면 빈 문자열>"}]}',
         ].join('\n');
         const statLine = `${st.count} bot replies, average ${st.avg} chars (min ${st.min}, max ${st.max}), ${st.endsQuestionPct}% end with a question` +
-            (st.repeatedOpeners.length ? `\nRepeated openings: ${st.repeatedOpeners.map(([o, n]) => `"${o}…" ×${n}`).join(', ')}` : '') +
-            (st.repeatedPhrases.length ? `\nPhrases repeated across replies: ${st.repeatedPhrases.map(([g, n]) => `"${g}" ×${n}`).join(', ')}` : '') +
             (arr(st.cliches).some(([, n]) => n >= 2) ? `\nStock AI phrases (replies that use them): ${st.cliches.filter(([, n]) => n >= 2).map(([g, n]) => `${g} ×${n}`).join(', ')}` : '');
         const prompt = [
             `[Automatic stats]\n${statLine}`,
@@ -562,10 +552,9 @@ async function runChatDoctor() {
 const GREET_ASPECTS = [
     ['scene', '장면', 'a concrete place, moment and situation {{user}} can step into'],
     ['relationship', '관계', 'who {{user}} is to the character and how close they are is clear'],
-    ['pov', '시점', 'narration person and tense are consistent and match the card; never narrates from inside {{user}}\'s head'],
+    ['pov', '시점', 'narration person and tense are consistent and match the card'],
     ['pace', '속도', 'length and speed fit an opening: not a long prologue that tells everything, not a bare one-liner'],
     ['hook', '훅', 'ends on something {{user}} can react to right away (a line, an action, a choice, a problem)'],
-    ['user_space', '유저 자리', 'leaves {{user}}\'s words, actions, thoughts and feelings to {{user}}; never speaks, acts or decides for {{user}}'],
 ];
 const GREET_RATE = { ok: 'pass', weak: 'partial', bad: 'fail' };
 
@@ -588,12 +577,13 @@ async function runGreetDoctor() {
         const cd = await loadCharData(char);
         const system = [
             'You review the OPENING MESSAGES of a roleplay bot: the first message and its alternate greetings. The opening decides whether a user keeps playing.',
-            `Rate every greeting on six aspects, each "ok" | "weak" | "bad" with one short Korean note:\n${GREET_ASPECTS.map(([k, , d]) => `- ${k}: ${d}`).join('\n')}`,
+            `Rate every greeting on five aspects, each "ok" | "weak" | "bad" with one short Korean note:\n${GREET_ASPECTS.map(([k, , d]) => `- ${k}: ${d}`).join('\n')}`,
             'Quote nothing you did not read. Judge each greeting on its own; alternate greetings may start very different situations on purpose.',
             'For a greeting with any "bad" aspect, give "paste": the whole greeting rewritten so those aspects become "ok", keeping the creator\'s voice, length range, formatting and the character\'s speech; otherwise "paste" is "". "fix_note" = one Korean line: what to change.',
             '"best" = idx of the greeting that starts play best, "best_why" = one Korean line.',
             caehGuide(cd),
             funGuard(cd),
+            STOCK_RULE,
             pasteLangRule(cd),
             NO_SHIP_RULE,
             'Human-readable strings in natural Korean. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',

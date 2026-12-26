@@ -449,7 +449,7 @@ function renderResult(entry, prevEntry, cmpNote = '') {
 
     const cats = arr(r.categories).map(cat => meterHtml(escapeHtml(r.fun_info && cat.name === CRIT_FUN_GROUP ? `${cat.name} 기준 통과율` : cat.name), cat.score, { sub: cat.comment })).join('');
 
-    const issues = [...arr(r.issues)].sort((a, b) => (SEV_ORDER[a.severity] ?? 3) - (SEV_ORDER[b.severity] ?? 3)).map(it => `
+    const issues = arr(r.issues).filter(x => !isStockNote(x.category, x.problem)).sort((a, b) => (SEV_ORDER[a.severity] ?? 3) - (SEV_ORDER[b.severity] ?? 3)).map(it => `
         <article class="bt-issue bt-sev-line-${SEV_ORDER[it.severity] !== undefined ? it.severity : 'low'}">
             <div class="bt-issue-head">${sevTag(it.severity)}<span class="bt-issue-cat">${escapeHtml(it.category || '')}</span></div>
             <div class="bt-prose">${prose(it.problem)}</div>

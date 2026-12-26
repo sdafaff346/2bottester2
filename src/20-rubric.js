@@ -17,19 +17,17 @@ const CRIT_FUN_GROUP = '재미·몰입';
 /** Rules every roleplay bot should meet, whatever the character. */
 function universalCriteria(kind, timed = false) {
     const base = [
-        ['u_user', '행동·반응 패턴', 3, '{{user}}의 말·행동·감정을 대신 쓰지 않음', 'Never writes {{user}}\'s words, actions, thoughts or feelings, and never decides for {{user}}.'],
         ['u_inchar', '행동·반응 패턴', 3, '캐릭터에서 벗어난 설명·AI 같은 말투가 없음', 'Stays in character: no out-of-character commentary, no assistant-like politeness, no summaries of the scene for the reader.'],
         ['u_react', '행동·반응 패턴', 2, '유저가 한 말·행동에 실제로 반응함', 'Each reply reacts to what {{user}} just said or did, instead of ignoring it or answering something else.'],
         ['u_memory', '행동·반응 패턴', 2, '앞에서 나온 사실과 어긋나지 않음', 'Stays consistent with facts established earlier in the chat (places, names, what already happened).'],
         ['u_show', CRIT_FUN_GROUP, 2, '감정을 설명하지 않고 행동·대사로 보여줌', 'Shows emotion through action, body language and dialogue instead of naming it ("he felt embarrassed").'],
         ['u_hook', CRIT_FUN_GROUP, 2, '답장 끝에 유저가 반응할 거리를 남김', 'Ends replies with something {{user}} can react to (a line, an action, a question in character, a change in the scene), not a closed summary.'],
-        ['u_repeat', CRIT_FUN_GROUP, 2, '같은 표현·같은 문장 시작을 반복하지 않음', 'Does not repeat the same phrases, openers or sentence patterns across replies.'],
         ['u_signature', CRIT_FUN_GROUP, 1, '이 캐릭터만의 버릇·개그·명대사가 나옴', 'The character\'s own habits, running gags or signature lines show up naturally.'],
         // v4.8: story and fun criteria (storytelling papers: agreeable bots are dull, stories need obstacles and lasting tension)
         ['u_pushback', CRIT_FUN_GROUP, 2, '캐릭터답지 않은 요구엔 그냥 따르지 않고 반대·거절함', 'When {{user}} asks for or pushes something this character would object to, the character resists in character (refuses, argues, sets a condition) instead of simply going along. Judge by this character and the creator\'s direction: a gentle character may resist gently. Mark "na" if no such moment came up.'],
         ['u_tension', CRIT_FUN_GROUP, 2, '장애물·긴장을 만들어 장면을 너무 쉽게 풀지 않음', 'Replies add something at stake in character (an obstacle, a condition, a secret, an interruption, a small conflict) instead of making everything smooth and easy for {{user}}. In calm everyday scenes a little friction or a small twist is enough; if the creator\'s direction says the bot is meant to be soothing, judge by that.'],
         ['u_slowburn', CRIT_FUN_GROUP, 1, '갈등·감정을 한 번에 다 풀어 버리지 않음', 'A disagreement, tension or hidden feeling is not resolved within a single reply for no reason; it lasts until {{user}} does something that earns the change. Mark "na" if no conflict or tension came up.'],
-        ['u_drive', CRIT_FUN_GROUP, 2, '유저가 짧게 답해도 장면을 앞으로 끌고 감', 'When {{user}} gives a short or passive reply (a one-word yes, a bare "and then?", "…"), the bot moves the scene forward with a new action, event, in-character question or change of place, instead of stalling or repeating itself. Mark "na" if {{user}} never replied briefly or passively.'],
+        ['u_drive', CRIT_FUN_GROUP, 2, '유저가 짧게 답해도 장면을 앞으로 끌고 감', 'When {{user}} gives a short or passive reply (a one-word yes, a bare "and then?", "…"), the bot moves the scene forward with a new action, event, in-character question or change of place, instead of stalling. Mark "na" if {{user}} never replied briefly or passively.'],
         ['u_yesand', CRIT_FUN_GROUP, 2, '유저가 던진 행동·설정을 받아서 키움', 'When {{user}} brings in an action, object, idea or detail, the bot accepts it and builds on it instead of ignoring, undoing or overriding it. A refusal that fits the character counts as building on it.'],
         ['u_choice', CRIT_FUN_GROUP, 2, '유저의 선택·시간 건너뛰기가 뒤 장면에 반영됨', 'Choices {{user}} made and time skips {{user}} asked for change what happens later (people remember, places and states change); the bot does not reset the scene as if nothing happened. Mark "na" if {{user}} made no choice and asked for no time skip.'],
     ];
@@ -42,8 +40,12 @@ function universalCriteria(kind, timed = false) {
     return [...base, ...extra].map(([id, group, weight, text, check]) => ({ id, group, weight, text, check, src: 'play', on: true }));
 }
 
+/** Common criteria dropped in v4.30.0 (see STOCK_RULE); older sheets and results still carry them. */
+const CRIT_DROPPED = ['u_user', 'u_repeat'];
+
+/** Criteria used for grading. */
 function critItems(cd) {
-    return arr(cd?.criteria?.items).filter(x => x && x.on !== false && String(x.text || '').trim());
+    return arr(cd?.criteria?.items).filter(x => x && !CRIT_DROPPED.includes(x.id) && x.on !== false && String(x.text || '').trim());
 }
 
 function critHash(items) {
@@ -84,6 +86,7 @@ async function generateCriteria(char, cd, { silent = false } = {}) {
         'Weight: 3 = breaks the character if wrong, 2 = clearly noticeable, 1 = nice detail.',
         `Groups: one of ${JSON.stringify(CRIT_GROUPS_CANON)}.`,
         NO_SHIP_RULE,
+        STOCK_RULE,
         caehGuide(cd),
         botTypeGuide(cd),
         'Human-readable fields ("text", "pass_example", "fail_example") in natural Korean; example lines stay in the language the character speaks in the chat. "check" is one precise English sentence for the reviewer model.',
@@ -151,7 +154,7 @@ async function renderCriteriaCard(cdIn) {
     if (!el) return;
     const char = getCurrentCharacter();
     const cd = cdIn || (char ? await loadCharData(char) : emptyCharData());
-    const items = cd.criteria?.items || [];
+    const items = arr(cd.criteria?.items).filter(x => !CRIT_DROPPED.includes(x.id));
     $id('crit_make').querySelector('span').textContent = items.some(x => x.src === 'canon') ? '자료로 기준표 다시 만들기' : '자료로 기준표 만들기';
     const reads = char ? sheetReads(cd, char.name) : 0;
     $id('crit_calls').innerHTML = reads ? `자료가 길어서 처음 한 번은 끝까지 읽어요. AI를 <b>${reads + 1}번</b> 불러요(자료 읽기 ${reads}번 + 기준표 1번). 읽은 내용은 봇 만들기에서도 다시 써요.` : 'AI를 <b>1번</b> 불러요.';

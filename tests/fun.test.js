@@ -5,7 +5,7 @@ const { load } = require('./harness');
 
 const STUBS = `const toInput = (t) => t; const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);
 const getSettings = () => globalThis.__btFun; const ctx = () => ({ chat: [] }); const CRIT_VERDICT = { pass: 1, partial: 1, fail: 1, na: 1 };`;
-const get = () => load(['truncate', 'hashText', 'pickTag', 'tagLines', 'funStyleBlock', 'MARK_KIND', 'resolveMark', 'funReplies', 'deviceLines', 'applyCreatorMarks', 'CRIT_FUN_GROUP', 'DIR_FIELDS', 'koreanLines', 'DIR_KEYS', 'takeDirEnglish', 'dirIsEnglish', 'dirText', 'englishDirection', 'parseDirections', 'chosenDirectionBlock', 'familiarity'], STUBS);
+const get = () => load(['truncate', 'STOCK_RE', 'isStockNote', 'hashText', 'pickTag', 'tagLines', 'funStyleBlock', 'MARK_KIND', 'resolveMark', 'funReplies', 'deviceLines', 'applyCreatorMarks', 'CRIT_FUN_GROUP', 'DIR_FIELDS', 'koreanLines', 'DIR_KEYS', 'takeDirEnglish', 'dirIsEnglish', 'dirText', 'englishDirection', 'parseDirections', 'chosenDirectionBlock', 'familiarity'], STUBS);
 
 test('기준 스타일: 재미 장치는 늘, 실제 답장은 글 쓰는 작업에만, 예전 스타일도 그대로 동작', async () => {
     const f = await get();
@@ -115,7 +115,7 @@ test('기준 스타일 영어: 되돌려 넣기, 매크로가 빠지거나 답�
 });
 
 test('v4.22.0 재미 분석: 점수는 답장에서, 근거 없는 말은 거름', async () => {
-    const f = await load(['truncate', 'quoteKey', 'quoteInReplies', 'FUN_LEVEL', 'FUN_DULL_DROP', 'funEvidence', 'funOfReplies', 'checkFunAnalysis'], STUBS);
+    const f = await load(['truncate', 'STOCK_RE', 'isStockNote', 'quoteKey', 'quoteInReplies', 'FUN_LEVEL', 'FUN_DULL_DROP', 'funEvidence', 'funOfReplies', 'checkFunAnalysis'], STUBS);
     assert.strictEqual(f.funOfReplies(null), null);
     assert.strictEqual(f.funOfReplies({ rows: [{ level: 'plain' }, { level: 'great' }] }), 75);
     assert.strictEqual(f.funOfReplies({ rows: [{ level: 'great', mine: true }, { level: 'great', mine: true }] }), 20);

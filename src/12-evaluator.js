@@ -252,7 +252,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
         loreRef ? 'The linked lorebook is also reference material: it defines THIS bot\'s world, relationships and rules (it may contain deliberate AU changes that override the wiki). When the bot contradicts or ignores the lorebook, report it as an issue with category and say which entry.' : '',
         'Differences the creator explicitly marked as intentional (AU / 설정 변경) must NOT reduce the score; mention them as "의도된 변경" at most.',
         `Write every human-readable string in ${s.language}.`,
-        'JSON rules: straight double quotes for keys/strings, escape any " inside strings as \\", no trailing commas, no comments. Keep lists short (max 6 issues, 5 card_suggestions).',
+        'JSON rules: straight double quotes for keys/strings, escape any " inside strings as \\", no trailing commas, no comments. Keep lists short (max 12 issues, 10 card_suggestions).',
         'Respond with ONE JSON object only, no markdown fences, matching this shape:',
         '{',
         '  "overall": <integer 0-100, faithfulness to the original>,',
@@ -268,6 +268,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
         'Scoring guide: 90+ = feels like the original character; 70-89 = mostly right with noticeable slips; 50-69 = recognizable but often off; <50 = largely a different character.',
         'Canon fixes must be written as PLAYABLE cues (how the trait shows up in a scene: a gesture, a line, a trigger) — not as wiki facts to memorize. Never propose a suggestion with fun_impact "-" unless the canon error is severe; say so in fun_note.',
         funGuard(charData),
+        STOCK_RULE,
         pasteLangRule(charData),
         useChat
             ? 'Weigh the BOT messages in the test chat most heavily (actual behavior), and use the card to explain WHY problems happen.'
