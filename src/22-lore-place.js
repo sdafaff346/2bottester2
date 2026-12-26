@@ -81,9 +81,9 @@ function placeHtml(p, { kind = '', rec = null, was = null, readonly = false } = 
             ${p.position === LORE_AT_DEPTH ? `<label class="bt-dir-f"><span>깊이</span><input type="number" class="bt-input" data-act="depth" min="0" max="999" inputmode="numeric" value="${p.depth}"${off}></label>` : ''}
             <label class="bt-dir-f"><span>순서</span><input type="number" class="bt-input" data-act="order" min="0" max="9999" inputmode="numeric" value="${p.order}"${off}></label>
         </div>
-        ${was && !samePlace(was, p) ? `<p class="bt-note">지금: ${placeText(was)}<br><b>바꾸면: ${placeText(p)}</b></p>` : ''}
+        ${was && !samePlace(was, p) ? `<p class="bt-note">${readonly ? '바꾸기 전' : '지금'}: ${placeText(was)}<br><b>${readonly ? '바꾼 뒤' : '바꾸면'}: ${placeText(p)}</b></p>` : ''}
         ${k && rec ? `<p class="bt-note">${k.label}: ${k.why}${samePlace(rec, { ...p, constant: rec.constant }) ? '' : ` (추천: ${placeText(rec)})`}</p>` : ''}
-        ${was && was.whole !== p.whole ? '<p class="bt-note">“낱말 전체 일치”를 꺼요. 켜져 있으면 조사가 붙은 한국어와 일본어·중국어 키워드가 안 켜져요.</p>' : ''}
+        ${was && was.whole !== p.whole ? `<p class="bt-note">“낱말 전체 일치”를 ${readonly ? '껐어요' : '꺼요'}. 켜져 있으면 조사가 붙은 한국어와 일본어·중국어 키워드가 안 켜져요.</p>` : ''}
         ${readonly || !rec ? '' : `<div class="bt-place-btns">${samePlace(rec, was ? p : { ...p, constant: rec.constant }) ? '' : '<button type="button" class="bt-btn bt-btn-sm" data-act="prec"><span>추천대로</span></button>'}${was && !samePlace(was, p) ? '<button type="button" class="bt-btn bt-btn-sm" data-act="pwas"><span>지금 설정 그대로 두기</span></button>' : ''}</div>`}`;
 }
 

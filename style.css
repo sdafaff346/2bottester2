@@ -33,7 +33,7 @@
 
     --bt-radius: 14px;
     --bt-radius-sm: 10px;
-    --bt-font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+    --bt-font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', monospace;
 
     position: fixed;
     top: calc(var(--topBarBlockSize, 40px) + 12px);
@@ -1844,7 +1844,7 @@
 #bt_panel .bt-place-row .bt-input { width: 100%; min-width: 0; }
 #bt_panel .bt-place-btns { display: flex; flex-wrap: wrap; gap: 8px; }
 #bt_panel .bt-place-btns:empty { display: none; }
-#bt_panel .bt-blore-keys { font-family: ui-monospace, Consolas, monospace; }
+#bt_panel .bt-blore-keys { font-family: var(--bt-font-mono); }
 #bt_panel .bt-blore .bt-note { margin: 6px 0 0; }
 #bt_panel .bt-dirs .bt-stack, #bt_panel .bt-blore .bt-stack { margin-top: 12px; }
 #bt_panel #bt_blore_card .bt-note { margin-top: 8px; }
@@ -2222,7 +2222,7 @@
 .bt-ailog-body { display: grid; gap: 6px; padding-bottom: 12px; }
 .bt-ailog-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 0.88em; font-weight: 650; }
 .bt-ailog-head .menu_button { width: auto; margin: 0; padding: 4px 10px; display: inline-flex; gap: 6px; align-items: center; font-size: 0.95em; }
-.bt-ailog-pre { margin: 0; max-height: 320px; overflow: auto; padding: 10px 12px; border-radius: 8px; background: rgba(127, 127, 127, 0.12); font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 0.82em; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bt-ailog-pre { margin: 0; max-height: 320px; overflow: auto; padding: 10px 12px; border-radius: 8px; background: rgba(127, 127, 127, 0.12); font-family: ui-monospace, 'SF Mono', Menlo, Consolas, 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', monospace; font-size: 0.82em; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .bt-ailog .bt-apply-warn { margin: 0; color: #d9902e; }
 .bt-mark-dialog blockquote { margin: 0; padding: 8px 12px; border-left: 3px solid rgba(127, 127, 127, 0.5); border-radius: 0 8px 8px 0; background: rgba(127, 127, 127, 0.12); max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.92em; }
 .bt-mark-choices { display: grid; gap: 6px; }
@@ -3571,3 +3571,23 @@
 #bt_panel#bt_panel[data-scheme] .bt-ask-bar textarea { flex: 1; min-width: 0; height: 50px; min-height: 50px; max-height: 160px; margin: 0; padding: 12px 14px; resize: none; line-height: 1.5; }
 #bt_panel#bt_panel[data-scheme] .bt-ask-bar .bt-btn { flex: none; width: 52px; min-width: 52px; min-height: 50px; padding: 0; justify-content: center; }
 @container bt-body (max-width: 420px) { #bt_panel .bt-ask-chips button { grid-template-columns: minmax(0, 1fr); gap: 2px; } }
+
+/* ---------- SillyTavern and its themes restyle every element: keep that out of the panel ---------- */
+#bt_panel#bt_panel#bt_panel :is(.bt-switch, .bt-fixcheck, .bt-diet-row) input[type="checkbox"] {
+    appearance: none !important; position: absolute !important; width: 1px !important; min-width: 0 !important; height: 1px !important; min-height: 0 !important;
+    opacity: 0 !important; clip-path: inset(50%) !important; border: 0 !important; outline: 0 !important; background: none !important; box-shadow: none !important; transform: none !important; filter: none !important;
+}
+#bt_panel#bt_panel#bt_panel :is(.bt-switch, .bt-fixcheck, .bt-diet-row) input[type="checkbox"]:is(*, :checked)::before,
+#bt_panel#bt_panel#bt_panel :is(.bt-switch, .bt-fixcheck, .bt-diet-row) input[type="checkbox"]:is(*, :checked)::after { content: none !important; display: none !important; }
+#bt_panel, #bt_panel :where(*) { text-shadow: none; }
+#bt_panel :where(small) { opacity: 1; color: inherit; }
+#bt_panel :where(b, strong, h3, h4, summary) { color: inherit; }
+#bt_panel :where(h3, h4) { text-align: inherit; }
+#bt_panel :where(button) { text-transform: none; letter-spacing: normal; }
+#bt_panel code { color: inherit; line-height: inherit; border: 0; }
+#bt_panel .bt-range { filter: none; box-shadow: none; }
+#bt_panel #bt_result > .bt-actions { padding-bottom: 20px; }
+.bt-apply-dialog, .bt-apply-dialog :where(*) { text-shadow: none; }
+#bt_panel .bt-hist-item { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+#bt_panel .bt-hist-score { flex: none; min-width: 54px; }
+#bt_panel .bt-hist-date { flex: 1 1 120px; min-width: 0; }

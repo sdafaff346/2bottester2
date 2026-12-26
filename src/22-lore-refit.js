@@ -186,6 +186,13 @@ async function runLoreFit({ more = false } = {}) {
         const seen = new Set(old.map(fitId));
         const first = Math.max(0, ...old.map(x => x.id)) + 1;
         const todo = found.items.filter(x => !seen.has(fitId(x))).map((x, i) => ({ ...x, id: first + i }));
+        if (!todo.length) { // the entries that were left are gone from the lorebook by now
+            loreFit.rest = 0;
+            await saveLoreFit();
+            renderLoreFit();
+            toastr.info('남은 항목이 없어요. 모두 비교했어요.');
+            return;
+        }
         const g = wiGlobals(await worldInfoModule().catch(() => null));
         for (const x of todo) { x.wholeOn = x.was.whole ?? g.wholeWords; x.dupRows = descDupRows(x.before, desc.text); }
         const repeats = todo.filter(x => x.dupRows.length).length;
@@ -254,6 +261,7 @@ async function fillLoreFit(char) {
     if (loreFit?.avatar !== char?.avatar) {
         if (loreFitTimer) await saveLoreFit();
         const cd = char ? await loadCharData(char) : null;
+        if (getCurrentCharacter()?.avatar !== char?.avatar) return; // another character was opened meanwhile
         loreFit = cd?.buildLoreFit?.avatar === char?.avatar && arr(cd?.buildLoreFit?.items).length ? cd.buildLoreFit : null;
         if (loreFit) markFitApplied(cd);
     }
@@ -306,7 +314,7 @@ function renderLoreFit() {
             <div class="bt-blore-tags"><span class="bt-tag${label[x.verdict][1]}">${label[x.verdict][0]}</span>${x.constant ? '<span class="bt-tag">🔵 상시</span>' : ''}${arr(x.dup).length ? `<span class="bt-tag warn">Description과 겹침 ${x.dup.length}</span>` : ''}${x.verdict !== 'off' && !samePlace(x.was, x.place) ? '<span class="bt-tag">설정 제안</span>' : ''}${add ? `<span class="bt-tag">키워드 +${add}</span>` : ''}${cut ? `<span class="bt-tag">키워드 −${cut}</span>` : ''}${x.applied ? '<span class="bt-tag">적용했어요</span>' : ''}</div>
             ${x.why ? `<p class="bt-note">${escapeHtml(x.why)}</p>` : ''}
             ${arr(x.dup).length ? `<details class="bt-disclosure bt-disclosure-sm"><summary><span>겹치는 문장 ${x.dup.length}개</span>${ico('chevron-down')}</summary><ul class="bt-list">${x.dup.map(d => `<li>${escapeHtml(truncate(d, 300))}</li>`).join('')}</ul></details>` : ''}
-            ${x.verdict === 'off' ? '<p class="bt-note">체크하고 적용하면 이 항목을 <b>꺼요</b>. 지우지는 않아요.</p>' : `
+            ${x.verdict === 'off' ? `<p class="bt-note">${x.applied ? '이 항목을 <b>껐어요</b>. 지우지는 않았어요.' : '체크하고 적용하면 이 항목을 <b>꺼요</b>. 지우지는 않아요.'}</p>` : `
             <div class="bt-fit-notes">${fitNotes(x)}</div>
             <label class="bt-dir-f"><span>키워드 <small>한 줄에 하나. /…/ 는 정규식</small></span><textarea class="bt-input bt-read bt-editing bt-blore-keys" rows="${Math.min(8, Math.max(2, x.keys.length))}" data-act="keys" spellcheck="false"${x.applied ? ' readonly' : ''}>${escapeHtml(x.keys.join('\n'))}</textarea></label>
             ${x.verdict === 'fix' ? `<label class="bt-dir-f"><span>고친 내용</span><textarea class="bt-input bt-read bt-editing" rows="3" data-act="text"${x.applied ? ' readonly' : ''}>${escapeHtml(x.text)}</textarea></label>` : ''}

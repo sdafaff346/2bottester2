@@ -55,4 +55,6 @@ test('테스: 답은 안전하게 바꿔서 그림', async () => {
     assert.match(h, /<ul><li>하나<\/li><li>둘<\/li><\/ul><ol start="1"><li>가<\/li><li>나<\/li><\/ol>/);
     assert.match(h, /<pre>\{\{char\}\} looks &lt;b&gt;away&lt;\/b&gt;\.<\/pre>/);
     assert.match(f.tessHtml('```\ncut off'), /<pre>cut off<\/pre>/);
+    assert.match(f.tessHtml('넣을 문장: ```{{char}} hums.```'), /<pre>\{\{char\}\} hums\.<\/pre>/); // one line: the text is not a language name
+    assert.match(f.tessHtml('**`depth` 먼저** `a**b**`'), /<b><code>depth<\/code> 먼저<\/b> <code>a\*\*b\*\*<\/code>/);
 });

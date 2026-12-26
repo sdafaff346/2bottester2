@@ -187,7 +187,7 @@ async function renderCriteriaCard(cdIn) {
         <div class="bt-crit-group"><h5>${escapeHtml(g)}</h5>
         ${items.filter(x => x.group === g).map(x => `
           <div class="bt-crit-item ${x.on === false ? 'off' : ''}" data-id="${escapeHtml(x.id)}">
-            <label class="bt-crit-on" title="이 기준으로 채점하기"><input type="checkbox" ${x.on === false ? '' : 'checked'}></label>
+            <label class="bt-fixcheck bt-crit-on" title="이 기준으로 채점하기"><input type="checkbox" aria-label="이 기준으로 채점하기" ${x.on === false ? '' : 'checked'}><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span></label>
             <div class="bt-crit-main">
               <input class="bt-crit-text" type="text" value="${escapeHtml(x.text)}">
               ${x.pass_example || x.fail_example ? `<small>${x.pass_example ? `${ico('check')} ${escapeHtml(x.pass_example)}` : ''}${x.fail_example ? ` &nbsp;${ico('xmark')} ${escapeHtml(x.fail_example)}` : ''}</small>` : ''}

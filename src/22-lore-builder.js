@@ -84,7 +84,7 @@ function testLoreKeys(list, { nofire = [], charName = '', userName = '' } = {}) 
         const wrong = (k) => { const x = arr(nofire).find(y => loreKeyFires(k, y)); return x ? `켜지면 안 될 문장에서 켜져요: “${truncate(x, 60)}”` : ''; };
         const cutDown = trimRegexKey(r.key, (k) => checkLoreKey(k, { charName, userName }).why || wrong(k));
         dropped.push(...cutDown.cut);
-        if (!cutDown.key) continue;
+        if (!cutDown.key) { dropped.push({ key: raw, why: '쓸 수 있는 낱말이 남지 않았어요' }); continue; }
         r.key = cutDown.key;
         const bad = arr(nofire).find(x => loreKeyFires(r.key, x));
         const guarded = bad ? guardLoreKey(r.key, nofire) : '';
@@ -197,12 +197,17 @@ async function fillLoreMaker(char) {
     const langs = arr(s.loreKeyLangs).filter(l => LORE_LANGS[l]);
     if ($id('blore_name')) $id('blore_name').value = loreNameLang();
     document.querySelectorAll('#bt_blore_langs input').forEach(cb => { cb.checked = (langs.length ? langs : ['ko', 'en']).includes(cb.value); });
-    document.querySelectorAll('#bt_blore_src input').forEach(cb => { cb.checked = cb.value !== 'ai' || s.buildKnow !== false; });
+    const src = $id('blore_src');
+    if (!src.dataset.set) { // only once: what the creator picked stays when the screen is filled again
+        src.dataset.set = '1';
+        src.querySelectorAll('input').forEach(cb => { cb.checked = cb.value !== 'ai' || s.buildKnow !== false; });
+    }
     if (loreView?.avatar !== char?.avatar) {
         await flushLoreSave();
         loreView = null;
         if (buildProgress?.where !== 'blore_prog') $id('blore_prog').innerHTML = '';
         const cd = char ? await loadCharData(char) : null;
+        if (getCurrentCharacter()?.avatar !== char?.avatar) return; // another character was opened meanwhile
         if (arr(cd?.buildLoreSet?.entries).length) {
             loreView = { avatar: char.avatar, set: cd.buildLoreSet, conflicts: [] };
             markLoreApplied(cd);
@@ -218,17 +223,21 @@ function saveLoreSoon() {
     loreSaveTimer = setTimeout(flushLoreSave, 500);
 }
 
-/** Saves the draft. Written to the character it belongs to, even when another one was opened meanwhile. */
+/** Writes a draft to the character it belongs to, even when another one is open. */
+async function saveLoreView(v) {
+    const char = { avatar: v.avatar };
+    const cd = await loadCharData(char);
+    cd.buildLoreSet = v.set;
+    await saveCharData(char, cd, { hand: ['buildLoreSet'] });
+}
+
+/** Saves the draft on screen when an edit is waiting. */
 async function flushLoreSave() {
     const pending = loreSaveTimer;
     clearTimeout(loreSaveTimer);
     loreSaveTimer = 0;
     const v = loreView;
-    if (!pending || !v) return;
-    const char = { avatar: v.avatar };
-    const cd = await loadCharData(char);
-    cd.buildLoreSet = v.set;
-    await saveCharData(char, cd, { hand: ['buildLoreSet'] });
+    if (pending && v) await saveLoreView(v);
 }
 
 /** "넣었어요" follows 적용 기록: undone entries can be added again. */
@@ -558,7 +567,7 @@ async function runLoreVerify() {
         if (loreView !== v) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
         const n = list.filter(e => got[e.id]);
         if (!n.length) throw new Error('비교 결과가 비어 있어요');
-        for (const e of n) e.check = got[e.id];
+        for (const e of n) e.check = { ...got[e.id], fixed: charNameToMacro(got[e.id].fixed, char) };
         saveLoreSoon();
         endBuildProgress();
         $id('blore_prog').innerHTML = '';
@@ -622,7 +631,7 @@ async function applyLoreSet() {
     } finally {
         running = false;
         updateRunState();
-        saveLoreSoon();
+        await saveLoreView(v); // also when another character was opened while adding: else the entries could be added twice
         if (loreView === v) { await findLoreConflicts(char); renderLoreSet(); }
     }
 }

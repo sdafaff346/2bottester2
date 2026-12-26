@@ -184,7 +184,10 @@ function tessPrompt({ material, talk, question, lang }) {
 
 /** Tess's answer as HTML: everything is escaped first, then a few marks are drawn. */
 function tessHtml(text) {
-    const inline = (s) => escapeHtml(s).split(/(`[^`\n]+`)/).map((p, i) => (i % 2 ? `<code>${p.slice(1, -1)}</code>` : p.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>'))).join('');
+    const inline = (s) => {
+        const codes = []; // set aside first: bold may go around `code`, and stars inside code stay
+        return escapeHtml(s).replace(/`([^`\n]+)`/g, (_, c) => `\x01${codes.push(c) - 1}\x01`).replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/\x01(\d+)\x01/g, (_, n) => `<code>${codes[n]}</code>`);
+    };
     const out = [];
     let list = '';
     const close = () => { if (list) { out.push(`</${list}>`); list = ''; } };
@@ -204,7 +207,7 @@ function tessHtml(text) {
         }
         close();
     };
-    String(text || '').split(/```[^\n`]*\n?([\s\S]*?)(?:```|$)/).forEach((part, i) => {
+    String(text || '').split(/```(?:[\w+-]*[ \t]*\n)?([\s\S]*?)(?:```|$)/).forEach((part, i) => {
         if (i % 2 === 0) prosePart(part);
         else if (part.trim()) out.push(`<div class="bt-ask-paste"><pre>${escapeHtml(part.trim())}</pre><button type="button" class="bt-btn bt-btn-sm" data-ask="copy">${ico('copy')}<span>복사</span></button></div>`);
     });
@@ -230,6 +233,12 @@ async function tessLoad() {
     renderTess();
 }
 
+/** The talk of this character: from the screen when it is the open one, else as saved. */
+async function tessLog(key) {
+    if (tessView.key === key) return tessView.log;
+    return arr(await SillyTavern.libs.localforage.getItem(key)); // a failure stops the question: saving over an unread talk would erase it
+}
+
 /** Adds to the talk it belongs to, even when another character is open by now. */
 async function tessSave(key, log) {
     const list = log.slice(-TESS_KEEP);
@@ -251,7 +260,7 @@ async function askTess() {
         updateRunState();
         runStartedAt = Infinity; // no finish sound for a chat answer
         if (tessView.key !== key) await tessLoad();
-        const log = tessView.key === key ? tessView.log : [];
+        const log = await tessLog(key);
         tessBusy = { key, question };
         box.value = '';
         tessGrow();
@@ -259,7 +268,7 @@ async function askTess() {
         const material = await tessMaterial(char, question);
         const lang = tessLang(question, log.findLast?.(m => m.lang)?.lang || 'ko');
         const raw = await withTimer('🧪 테스가 답을 쓰는 중', callLLM({
-            ...tessPrompt({ material: material.text, talk: log, question: userNameToMacro(question, char).text, lang }),
+            ...tessPrompt({ material: material.text, talk: log.map(m => ({ ...m, text: userNameToMacro(m.text, char).text })), question: userNameToMacro(question, char).text, lang }),
             profileId: getSettings().askProfile, maxTokens: evalTokens(),
         }));
         answer = userNameToMacro(stripReasoning(raw).replace(/^\s*(?:Tess|테스|テス|苔丝)\s*[:：]\s*/, ''), char).text.trim();
@@ -267,7 +276,7 @@ async function askTess() {
         await tessSave(key, [...log, { who: 'me', text: question, lang }, { who: 'tess', text: answer }]);
         setStatus('');
     } catch (e) {
-        if (box && !box.value) { box.value = question; tessGrow(); } // the question is not lost
+        if (box && !box.value.includes(question)) { box.value = [question, box.value].filter(x => x.trim()).join('\n'); tessGrow(); } // the question is not lost
         setStatus(`❌ 테스 답변 실패: ${e.message}`);
         btError(`테스 답변 실패: ${e.message}`);
     } finally {

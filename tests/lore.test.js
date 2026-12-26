@@ -130,6 +130,7 @@ test('v4.33.0 활용: 사전형 하나로 네 언어의 바뀐 꼴에 켜지고,
 
 test('v4.33.0 정규식: 나쁜 낱말 하나 때문에 통째로 버리지 않고 그 낱말만 뺌', async () => {
     const f = await get();
+    assert.deepStrictEqual(f.readLangKeys('<keys_ko>온실</keys_ko><keys_en>/\\b(friend|Robin)\\b/i</keys_en>', ['ko', 'en'], { charName: 'Robin' }).missing, ['en']); // no word left = the language is still missing
     const r = f.testLoreKeys(['/\\b(friend|greenhouse(s)?|Robin)\\b/i'], { charName: 'Robin' });
     assert.deepStrictEqual(r.keys, ['/\\b(greenhouse(s)?)\\b/i']);
     assert.deepStrictEqual(r.dropped.map(d => d.key).sort(), ['Robin', 'friend']);

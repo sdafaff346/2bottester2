@@ -289,6 +289,7 @@ async function refreshPanelForChar() {
     const data = await loadCharData(char);
     if (seq !== refreshSeq) return;
     resolveCharWorld(char).catch(() => {});
+    if (!running && sourceFor?.avatar !== char?.avatar) clearRetry(); // 다시 하기 belongs to the bot that was open before
     sourceFor = char;
     renderBotKindUI(data);
     $id('urls').value = arr(data.urls).join('\n');

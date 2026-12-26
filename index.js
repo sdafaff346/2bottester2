@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.34.0';
+const BT_VERSION = '4.34.1';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -4343,6 +4343,7 @@ async function refreshPanelForChar() {
     const data = await loadCharData(char);
     if (seq !== refreshSeq) return;
     resolveCharWorld(char).catch(() => {});
+    if (!running && sourceFor?.avatar !== char?.avatar) clearRetry(); // 다시 하기 belongs to the bot that was open before
     sourceFor = char;
     renderBotKindUI(data);
     $id('urls').value = arr(data.urls).join('\n');
@@ -7758,7 +7759,7 @@ async function renderCriteriaCard(cdIn) {
         <div class="bt-crit-group"><h5>${escapeHtml(g)}</h5>
         ${items.filter(x => x.group === g).map(x => `
           <div class="bt-crit-item ${x.on === false ? 'off' : ''}" data-id="${escapeHtml(x.id)}">
-            <label class="bt-crit-on" title="이 기준으로 채점하기"><input type="checkbox" ${x.on === false ? '' : 'checked'}></label>
+            <label class="bt-fixcheck bt-crit-on" title="이 기준으로 채점하기"><input type="checkbox" aria-label="이 기준으로 채점하기" ${x.on === false ? '' : 'checked'}><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span></label>
             <div class="bt-crit-main">
               <input class="bt-crit-text" type="text" value="${escapeHtml(x.text)}">
               ${x.pass_example || x.fail_example ? `<small>${x.pass_example ? `${ico('check')} ${escapeHtml(x.pass_example)}` : ''}${x.fail_example ? ` &nbsp;${ico('xmark')} ${escapeHtml(x.fail_example)}` : ''}</small>` : ''}
@@ -10777,7 +10778,7 @@ function testLoreKeys(list, { nofire = [], charName = '', userName = '' } = {}) 
         const wrong = (k) => { const x = arr(nofire).find(y => loreKeyFires(k, y)); return x ? `켜지면 안 될 문장에서 켜져요: “${truncate(x, 60)}”` : ''; };
         const cutDown = trimRegexKey(r.key, (k) => checkLoreKey(k, { charName, userName }).why || wrong(k));
         dropped.push(...cutDown.cut);
-        if (!cutDown.key) continue;
+        if (!cutDown.key) { dropped.push({ key: raw, why: '쓸 수 있는 낱말이 남지 않았어요' }); continue; }
         r.key = cutDown.key;
         const bad = arr(nofire).find(x => loreKeyFires(r.key, x));
         const guarded = bad ? guardLoreKey(r.key, nofire) : '';
@@ -10890,12 +10891,17 @@ async function fillLoreMaker(char) {
     const langs = arr(s.loreKeyLangs).filter(l => LORE_LANGS[l]);
     if ($id('blore_name')) $id('blore_name').value = loreNameLang();
     document.querySelectorAll('#bt_blore_langs input').forEach(cb => { cb.checked = (langs.length ? langs : ['ko', 'en']).includes(cb.value); });
-    document.querySelectorAll('#bt_blore_src input').forEach(cb => { cb.checked = cb.value !== 'ai' || s.buildKnow !== false; });
+    const src = $id('blore_src');
+    if (!src.dataset.set) { // only once: what the creator picked stays when the screen is filled again
+        src.dataset.set = '1';
+        src.querySelectorAll('input').forEach(cb => { cb.checked = cb.value !== 'ai' || s.buildKnow !== false; });
+    }
     if (loreView?.avatar !== char?.avatar) {
         await flushLoreSave();
         loreView = null;
         if (buildProgress?.where !== 'blore_prog') $id('blore_prog').innerHTML = '';
         const cd = char ? await loadCharData(char) : null;
+        if (getCurrentCharacter()?.avatar !== char?.avatar) return; // another character was opened meanwhile
         if (arr(cd?.buildLoreSet?.entries).length) {
             loreView = { avatar: char.avatar, set: cd.buildLoreSet, conflicts: [] };
             markLoreApplied(cd);
@@ -10911,17 +10917,21 @@ function saveLoreSoon() {
     loreSaveTimer = setTimeout(flushLoreSave, 500);
 }
 
-/** Saves the draft. Written to the character it belongs to, even when another one was opened meanwhile. */
+/** Writes a draft to the character it belongs to, even when another one is open. */
+async function saveLoreView(v) {
+    const char = { avatar: v.avatar };
+    const cd = await loadCharData(char);
+    cd.buildLoreSet = v.set;
+    await saveCharData(char, cd, { hand: ['buildLoreSet'] });
+}
+
+/** Saves the draft on screen when an edit is waiting. */
 async function flushLoreSave() {
     const pending = loreSaveTimer;
     clearTimeout(loreSaveTimer);
     loreSaveTimer = 0;
     const v = loreView;
-    if (!pending || !v) return;
-    const char = { avatar: v.avatar };
-    const cd = await loadCharData(char);
-    cd.buildLoreSet = v.set;
-    await saveCharData(char, cd, { hand: ['buildLoreSet'] });
+    if (pending && v) await saveLoreView(v);
 }
 
 /** "넣었어요" follows 적용 기록: undone entries can be added again. */
@@ -11251,7 +11261,7 @@ async function runLoreVerify() {
         if (loreView !== v) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
         const n = list.filter(e => got[e.id]);
         if (!n.length) throw new Error('비교 결과가 비어 있어요');
-        for (const e of n) e.check = got[e.id];
+        for (const e of n) e.check = { ...got[e.id], fixed: charNameToMacro(got[e.id].fixed, char) };
         saveLoreSoon();
         endBuildProgress();
         $id('blore_prog').innerHTML = '';
@@ -11315,7 +11325,7 @@ async function applyLoreSet() {
     } finally {
         running = false;
         updateRunState();
-        saveLoreSoon();
+        await saveLoreView(v); // also when another character was opened while adding: else the entries could be added twice
         if (loreView === v) { await findLoreConflicts(char); renderLoreSet(); }
     }
 }
@@ -11623,9 +11633,9 @@ function placeHtml(p, { kind = '', rec = null, was = null, readonly = false } = 
             ${p.position === LORE_AT_DEPTH ? `<label class="bt-dir-f"><span>깊이</span><input type="number" class="bt-input" data-act="depth" min="0" max="999" inputmode="numeric" value="${p.depth}"${off}></label>` : ''}
             <label class="bt-dir-f"><span>순서</span><input type="number" class="bt-input" data-act="order" min="0" max="9999" inputmode="numeric" value="${p.order}"${off}></label>
         </div>
-        ${was && !samePlace(was, p) ? `<p class="bt-note">지금: ${placeText(was)}<br><b>바꾸면: ${placeText(p)}</b></p>` : ''}
+        ${was && !samePlace(was, p) ? `<p class="bt-note">${readonly ? '바꾸기 전' : '지금'}: ${placeText(was)}<br><b>${readonly ? '바꾼 뒤' : '바꾸면'}: ${placeText(p)}</b></p>` : ''}
         ${k && rec ? `<p class="bt-note">${k.label}: ${k.why}${samePlace(rec, { ...p, constant: rec.constant }) ? '' : ` (추천: ${placeText(rec)})`}</p>` : ''}
-        ${was && was.whole !== p.whole ? '<p class="bt-note">“낱말 전체 일치”를 꺼요. 켜져 있으면 조사가 붙은 한국어와 일본어·중국어 키워드가 안 켜져요.</p>' : ''}
+        ${was && was.whole !== p.whole ? `<p class="bt-note">“낱말 전체 일치”를 ${readonly ? '껐어요' : '꺼요'}. 켜져 있으면 조사가 붙은 한국어와 일본어·중국어 키워드가 안 켜져요.</p>` : ''}
         ${readonly || !rec ? '' : `<div class="bt-place-btns">${samePlace(rec, was ? p : { ...p, constant: rec.constant }) ? '' : '<button type="button" class="bt-btn bt-btn-sm" data-act="prec"><span>추천대로</span></button>'}${was && !samePlace(was, p) ? '<button type="button" class="bt-btn bt-btn-sm" data-act="pwas"><span>지금 설정 그대로 두기</span></button>' : ''}</div>`}`;
 }
 
@@ -11826,6 +11836,13 @@ async function runLoreFit({ more = false } = {}) {
         const seen = new Set(old.map(fitId));
         const first = Math.max(0, ...old.map(x => x.id)) + 1;
         const todo = found.items.filter(x => !seen.has(fitId(x))).map((x, i) => ({ ...x, id: first + i }));
+        if (!todo.length) { // the entries that were left are gone from the lorebook by now
+            loreFit.rest = 0;
+            await saveLoreFit();
+            renderLoreFit();
+            toastr.info('남은 항목이 없어요. 모두 비교했어요.');
+            return;
+        }
         const g = wiGlobals(await worldInfoModule().catch(() => null));
         for (const x of todo) { x.wholeOn = x.was.whole ?? g.wholeWords; x.dupRows = descDupRows(x.before, desc.text); }
         const repeats = todo.filter(x => x.dupRows.length).length;
@@ -11894,6 +11911,7 @@ async function fillLoreFit(char) {
     if (loreFit?.avatar !== char?.avatar) {
         if (loreFitTimer) await saveLoreFit();
         const cd = char ? await loadCharData(char) : null;
+        if (getCurrentCharacter()?.avatar !== char?.avatar) return; // another character was opened meanwhile
         loreFit = cd?.buildLoreFit?.avatar === char?.avatar && arr(cd?.buildLoreFit?.items).length ? cd.buildLoreFit : null;
         if (loreFit) markFitApplied(cd);
     }
@@ -11946,7 +11964,7 @@ function renderLoreFit() {
             <div class="bt-blore-tags"><span class="bt-tag${label[x.verdict][1]}">${label[x.verdict][0]}</span>${x.constant ? '<span class="bt-tag">🔵 상시</span>' : ''}${arr(x.dup).length ? `<span class="bt-tag warn">Description과 겹침 ${x.dup.length}</span>` : ''}${x.verdict !== 'off' && !samePlace(x.was, x.place) ? '<span class="bt-tag">설정 제안</span>' : ''}${add ? `<span class="bt-tag">키워드 +${add}</span>` : ''}${cut ? `<span class="bt-tag">키워드 −${cut}</span>` : ''}${x.applied ? '<span class="bt-tag">적용했어요</span>' : ''}</div>
             ${x.why ? `<p class="bt-note">${escapeHtml(x.why)}</p>` : ''}
             ${arr(x.dup).length ? `<details class="bt-disclosure bt-disclosure-sm"><summary><span>겹치는 문장 ${x.dup.length}개</span>${ico('chevron-down')}</summary><ul class="bt-list">${x.dup.map(d => `<li>${escapeHtml(truncate(d, 300))}</li>`).join('')}</ul></details>` : ''}
-            ${x.verdict === 'off' ? '<p class="bt-note">체크하고 적용하면 이 항목을 <b>꺼요</b>. 지우지는 않아요.</p>' : `
+            ${x.verdict === 'off' ? `<p class="bt-note">${x.applied ? '이 항목을 <b>껐어요</b>. 지우지는 않았어요.' : '체크하고 적용하면 이 항목을 <b>꺼요</b>. 지우지는 않아요.'}</p>` : `
             <div class="bt-fit-notes">${fitNotes(x)}</div>
             <label class="bt-dir-f"><span>키워드 <small>한 줄에 하나. /…/ 는 정규식</small></span><textarea class="bt-input bt-read bt-editing bt-blore-keys" rows="${Math.min(8, Math.max(2, x.keys.length))}" data-act="keys" spellcheck="false"${x.applied ? ' readonly' : ''}>${escapeHtml(x.keys.join('\n'))}</textarea></label>
             ${x.verdict === 'fix' ? `<label class="bt-dir-f"><span>고친 내용</span><textarea class="bt-input bt-read bt-editing" rows="3" data-act="text"${x.applied ? ' readonly' : ''}>${escapeHtml(x.text)}</textarea></label>` : ''}
@@ -19526,7 +19544,10 @@ function tessPrompt({ material, talk, question, lang }) {
 
 /** Tess's answer as HTML: everything is escaped first, then a few marks are drawn. */
 function tessHtml(text) {
-    const inline = (s) => escapeHtml(s).split(/(`[^`\n]+`)/).map((p, i) => (i % 2 ? `<code>${p.slice(1, -1)}</code>` : p.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>'))).join('');
+    const inline = (s) => {
+        const codes = []; // set aside first: bold may go around `code`, and stars inside code stay
+        return escapeHtml(s).replace(/`([^`\n]+)`/g, (_, c) => `\x01${codes.push(c) - 1}\x01`).replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/\x01(\d+)\x01/g, (_, n) => `<code>${codes[n]}</code>`);
+    };
     const out = [];
     let list = '';
     const close = () => { if (list) { out.push(`</${list}>`); list = ''; } };
@@ -19546,7 +19567,7 @@ function tessHtml(text) {
         }
         close();
     };
-    String(text || '').split(/```[^\n`]*\n?([\s\S]*?)(?:```|$)/).forEach((part, i) => {
+    String(text || '').split(/```(?:[\w+-]*[ \t]*\n)?([\s\S]*?)(?:```|$)/).forEach((part, i) => {
         if (i % 2 === 0) prosePart(part);
         else if (part.trim()) out.push(`<div class="bt-ask-paste"><pre>${escapeHtml(part.trim())}</pre><button type="button" class="bt-btn bt-btn-sm" data-ask="copy">${ico('copy')}<span>복사</span></button></div>`);
     });
@@ -19572,6 +19593,12 @@ async function tessLoad() {
     renderTess();
 }
 
+/** The talk of this character: from the screen when it is the open one, else as saved. */
+async function tessLog(key) {
+    if (tessView.key === key) return tessView.log;
+    return arr(await SillyTavern.libs.localforage.getItem(key)); // a failure stops the question: saving over an unread talk would erase it
+}
+
 /** Adds to the talk it belongs to, even when another character is open by now. */
 async function tessSave(key, log) {
     const list = log.slice(-TESS_KEEP);
@@ -19593,7 +19620,7 @@ async function askTess() {
         updateRunState();
         runStartedAt = Infinity; // no finish sound for a chat answer
         if (tessView.key !== key) await tessLoad();
-        const log = tessView.key === key ? tessView.log : [];
+        const log = await tessLog(key);
         tessBusy = { key, question };
         box.value = '';
         tessGrow();
@@ -19601,7 +19628,7 @@ async function askTess() {
         const material = await tessMaterial(char, question);
         const lang = tessLang(question, log.findLast?.(m => m.lang)?.lang || 'ko');
         const raw = await withTimer('🧪 테스가 답을 쓰는 중', callLLM({
-            ...tessPrompt({ material: material.text, talk: log, question: userNameToMacro(question, char).text, lang }),
+            ...tessPrompt({ material: material.text, talk: log.map(m => ({ ...m, text: userNameToMacro(m.text, char).text })), question: userNameToMacro(question, char).text, lang }),
             profileId: getSettings().askProfile, maxTokens: evalTokens(),
         }));
         answer = userNameToMacro(stripReasoning(raw).replace(/^\s*(?:Tess|테스|テス|苔丝)\s*[:：]\s*/, ''), char).text.trim();
@@ -19609,7 +19636,7 @@ async function askTess() {
         await tessSave(key, [...log, { who: 'me', text: question, lang }, { who: 'tess', text: answer }]);
         setStatus('');
     } catch (e) {
-        if (box && !box.value) { box.value = question; tessGrow(); } // the question is not lost
+        if (box && !box.value.includes(question)) { box.value = [question, box.value].filter(x => x.trim()).join('\n'); tessGrow(); } // the question is not lost
         setStatus(`❌ 테스 답변 실패: ${e.message}`);
         btError(`테스 답변 실패: ${e.message}`);
     } finally {
