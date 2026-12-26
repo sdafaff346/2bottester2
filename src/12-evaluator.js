@@ -311,7 +311,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                 const items = critItems(charData);
                 const subq = !!(s.subQuestions && useChat && items.some(x => arr(x.qs).length));
                 const timeBlock = timePointBlock(charData);
-                const sheetPrompt = prompt.replace('Now output the JSON evaluation.', `${timeBlock ? `${timeBlock}\n\n` : ''}[CRITERIA SHEET — grade every item, nothing else]\n${criteriaPromptBlock(items, subq)}\n\nNow output the JSON.`);
+                const sheetPrompt = prompt.replace('Now output the JSON evaluation.', `${timeBlock ? `${timeBlock}\n\n` : ''}[CRITERIA SHEET — grade every item]\n${criteriaPromptBlock(items, subq)}\n\nNow output the JSON.`);
                 const canonPool = [String(charData.refText || ''), refBlock.startsWith('[No reference') ? '' : refBlock, String(loreRef || '')].join('\n').trim();
                 const critSystem = withCustom(criteriaEvalSystem(charData, { useChat, loreRef, marks, subq, canonRef: !!canonPool, timed: !!timeBlock }), 'eval');
                 let raw = await requestJsonComplete({ system: critSystem, prompt: sheetPrompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📋 기준표로 채점 중…' });
@@ -335,9 +335,10 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                 raw = applyCanonBasis(items, raw, canonPool);
                 if (useChat) raw = verifyPasses(items, raw, replies);
                 raw = applyCreatorMarks(items, raw, marks);
+                let failCheck = s.failRecheck ? 'done' : 'off';
                 if (useChat && s.failRecheck) {
                     try { raw = await recheckFails(items, raw, { char, charData, chatLog, profileId: s.evalProfile, marks, refBlock }); }
-                    catch (e3) { if (e3.message === '중단됨') throw e3; console.warn(LOG, 'fail re-check failed, keeping the grading as is', e3); }
+                    catch (e3) { if (e3.message === '중단됨') throw e3; failCheck = 'failed'; console.warn(LOG, 'fail re-check failed, keeping the grading as is', e3); }
                 }
                 let passCheck = s.passRecheck ? 'done' : 'off';
                 if (useChat && s.passRecheck) {
@@ -358,11 +359,12 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                 const funOpts = { read: funRead, marks: marks.filter(m => funPool.includes(m.idx)), replyCount: funPool.length };
                 const wobble = twoRuns ? critWobble(items, ...twoRuns, v => (useChat ? funScore(items, v, funOpts)?.score ?? null : null)) : null;
                 result = criteriaToResult(items, raw, { validMsgs, chat: useChat, funRead, marks: funOpts.marks, replyCount: funOpts.replyCount });
+                result.other = otherProblems(raw.other, useChat ? { replies } : { card: collectCard(char) });
                 result.graded = graded;
                 if (useChat && timeBlock) result.spoilers = checkSpoilers(spoilRaw, validMsgs);
                 if (wobble) result.wobble = wobble;
                 result.method = critMethod(subq, useChat && passCheck === 'done', !!funRead);
-                if (useChat) result.pass_check = passCheck;
+                if (useChat) { result.pass_check = passCheck; result.fail_check = failCheck; }
                 if (useChat) result.voice_gap = voiceGap(charData, result.parts.voice) || undefined;
                 // nothing graded = the AI ignored the sheet; a 0% result here would only mislead
                 if (!result.criteria.some(r => r.verdict !== 'na')) throw new Error('AI가 기준표 항목을 하나도 채점하지 않았어요. 다시 평가하거나, 설정(톱니 버튼)에서 평가용 연결을 다른 모델로 바꿔 주세요.');

@@ -279,7 +279,7 @@ async function runLoreAi() {
         ].join('\n');
         const prompt = [
             `[Character card]\n${truncate(collectCard(char), 6000)}`,
-            cd.refText ? `[원작 자료 발췌]\n${truncate(cd.refText, 3500)}` : '',
+            cd.refText ? `[원작 자료 발췌]\n${gradingRef(cd, getCurrentCharacter()?.name, 6000)}` : '',
             cd.authorNote ? `[제작자 메모]\n${cd.authorNote}` : '',
             `[Lorebook entries: ${active.length}]\n${list}`,
             'Now output the JSON.',

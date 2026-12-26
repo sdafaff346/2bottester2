@@ -49,7 +49,7 @@ async function renderGuide(data = null) {
             hasRef && emptyDesc ? `<button type="button" class="bt-btn bt-btn-sm bt-btn-primary" data-bt-go="el:bt_build_run">${ico('pen-nib')}<span>봇 만들기로</span></button>`
                 : ''],
         [hasRun, '테스트 돌리기', 'AI가 유저 역할로 몇 턴 대화하고, 끝나면 자동으로 평가해요. 기존 채팅은 건드리지 않아요.', `<button type="button" class="bt-btn bt-btn-sm ${hasRef && !hasRun ? 'bt-btn-primary' : ''}" data-bt-go="tab:test">${ico('flask')}<span>테스트 탭으로</span></button>`],
-        [false, '결과 보고 하나씩 고치기', '고칠 점의 <b>카드에 넣기</b>를 누르면 카드의 알맞은 자리에 넣고, 같은 메시지로 <b>수정 전·후</b>를 비교해 줘요. 답장을 보고 확정하거나 되돌리면 돼요.', `<button type="button" class="bt-btn bt-btn-sm ${hasResult ? 'bt-btn-primary' : ''}" data-bt-go="tab:result">${ico('chart-simple')}<span>결과 탭으로</span></button>`],
+        [false, '결과 보고 고치기', '넣을 것을 체크하고 <b>카드에 넣기</b>를 누르면 카드의 알맞은 문장을 바꾸고, 같은 메시지로 <b>수정 전·후</b>를 비교해 줘요. 답장을 보고 확정하거나 되돌리면 돼요.', `<button type="button" class="bt-btn bt-btn-sm ${hasResult ? 'bt-btn-primary' : ''}" data-bt-go="tab:result">${ico('chart-simple')}<span>결과 탭으로</span></button>`],
     ];
     const next = steps.findIndex(([done]) => !done);
     $id('guide_steps').innerHTML = steps.map(([done, title, desc, btn], i) => `

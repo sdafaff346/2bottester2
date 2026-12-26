@@ -167,7 +167,7 @@ async function legacyDiffText(char, cd, oldF, newF) {
         'Write each point as a direct instruction describing the EARLIER version, e.g. "Speaks in casual drawl, not polite speech." Proper nouns stay as written; quoted dialogue stays in its original language.',
         'Plain text, one point per line starting with "- ", at most 15 lines, English. No preamble.',
     ].join('\n');
-    const prompt = changed.map(([k, label]) => `### ${label}\n[EARLIER]\n${truncate(oldF[k] || '(empty)', 5000)}\n[CURRENT]\n${truncate(newF[k] || '(empty)', 5000)}`).join('\n\n');
+    const prompt = changed.map(([k, label]) => `### ${label}\n[EARLIER]\n${truncate(oldF[k] || '(empty)', 30000)}\n[CURRENT]\n${truncate(newF[k] || '(empty)', 30000)}`).join('\n\n');
     const out = stripReasoning(await callLLM({ system, prompt, profileId: s.evalProfile, maxTokens: 4000 })).replace(/^```[a-z]*\s*|```$/g, '').trim();
     if (!out) throw new Error('결과가 비어 있어요');
     return [`[Earlier version of {{char}} — this chat follows it]`, legacyHeader(), out].join('\n\n');
@@ -194,12 +194,17 @@ async function saveLegacyMeta(v) {
     try { await c.saveMetadata?.(); } catch (e) { console.warn(LOG, 'saveMetadata failed', e); }
 }
 
+/** Which chat is open. The note must never land in a chat that was opened while we were waiting. */
+const chatHere = () => `${getCurrentCharacter()?.avatar || ''}|${ctx().getCurrentChatId?.() || ''}`;
+
 /** Locks the open chat to a card version (builds the injection text). */
 async function legacyLock(char, cd, version, { mode = getSettings().legacyMode || 'changed', auto = false } = {}) {
+    const here = chatHere();
     const now = cardFieldsNow(char);
     if (!now) throw new Error('카드를 아직 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.');
     if (!versionSafeFor(version, char)) throw new Error('고른 버전이 다른 캐릭터의 카드처럼 보여서 넣지 않았어요.');
     let text = mode === 'diff' ? await legacyDiffText(char, cd, version.fields, now) : legacyChangedText(version.fields, now);
+    if (chatHere() !== here) throw new Error('그사이 다른 채팅으로 바뀌어서 넣지 않았어요');
     if (!text) { await legacyUnlock({ keepDecision: true, silent: true }); return null; }
     await setLegacyInject(text);
     const meta = { on: true, versionId: version.id, versionTime: version.time, fields: version.fields, mode, text, curHash: fieldsHash(now), auto, at: Date.now() };
@@ -259,11 +264,13 @@ function bigChange(oldF, newF) {
 async function legacyOnChatChanged() {
     const char = getCurrentCharacter();
     if (!char) return;
+    const here = chatHere();
     try {
         let cd = await loadCharData(char);
         const purged = await purgeBadVersions(char, cd);
         cd = purged.cd;
         cd = await recordCardVersion(char, cd);
+        if (chatHere() !== here) return; // another chat was opened meanwhile; its own check follows
         const s = getSettings();
         const meta = legacyMeta();
         const msgs = (ctx().chat || []).filter(m => m && !m.is_system);
@@ -325,7 +332,7 @@ function legacyCardHtml() {
         <div class="bt-actions">
           <button type="button" id="bt_legacy_snap" class="bt-btn bt-btn-sm">${ico('camera')}<span>지금 카드를 버전으로 저장</span></button>
         </div>
-        <p class="bt-note">봇 테스터가 카드를 처음 본 순간부터 버전을 기억해요. SillyTavern 편집 화면에서 직접 고칠 거면 고치기 전에 <b>지금 카드를 버전으로 저장</b>을 눌러 두면 확실해요. 봇 테스터로 적용한 수정은 자동으로 저장돼요.</p>
+        <p class="bt-note">봇 테스터가 카드를 처음 본 순간부터 버전을 기억해요. SillyTavern 편집 화면에서 직접 고칠 거면 고치기 전에 <b>지금 카드를 버전으로 저장</b>을 눌러 두면 확실해요. 봇 테스터로 적용한 수정은 자동으로 저장돼요. 로어북은 버전을 따로 기억하지 않아서, 로어북을 고치면 예전 채팅에도 바뀐 내용이 들어가요.</p>
         <details class="bt-disclosure bt-disclosure-sm" id="bt_legacy_preview_box"><summary><span>이 채팅에 들어간 내용 보기</span>${ico('chevron-down')}</summary><pre class="bt-paste" id="bt_legacy_preview"></pre></details>
       </section>`;
 }
@@ -339,10 +346,13 @@ async function renderLegacyCard() {
     const vs = cd.cardVersions || [];
     const meta = legacyMeta();
     const start = chatStartTime();
+    const now = cardFieldsNow(char);
     const sel = $id('legacy_ver');
     if (sel) {
-        const latestId = vs.slice(-1)[0]?.id;
-        sel.innerHTML = vs.length ? vs.slice().reverse().map(v => `<option value="${v.id}">${escapeHtml(new Date(v.time).toLocaleString())}${v.id === latestId ? ' · 지금 카드' : ''}${v.label ? ` · ${escapeHtml(v.label)}` : ''}</option>`).join('') : '<option value="">저장된 버전 없음</option>';
+        const nowHash = now ? fieldsHash(now) : '';
+        // the version this chat uses may have been trimmed from the list; the chat keeps its own copy
+        const own = meta?.on && meta.fields && !vs.some(v => v.id === meta.versionId) ? [{ id: meta.versionId, time: meta.versionTime, hash: '', label: '이 채팅에 보관된 버전' }] : [];
+        sel.innerHTML = vs.length + own.length ? [...own, ...vs].reverse().map(v => `<option value="${v.id}">${escapeHtml(new Date(v.time).toLocaleString())}${v.hash === nowHash ? ' · 지금 카드' : ''}${v.label ? ` · ${escapeHtml(v.label)}` : ''}</option>`).join('') : '<option value="">저장된 버전 없음</option>';
         const auto = versionForStart(cd, start);
         sel.value = meta?.versionId || auto?.id || vs[0]?.id || '';
     }
@@ -353,11 +363,11 @@ async function renderLegacyCard() {
     if (meta?.on) {
         const tok = await countTokens(meta.text || '').catch(() => 0);
         html = `<div class="bt-legacy-pill on">${ico('clock-rotate-left')}<span>이 채팅은 <b>${escapeHtml(new Date(meta.versionTime).toLocaleString())}</b> 버전 캐해로 이어가는 중${tok ? ` · 매 턴 ${tok.toLocaleString()} 토큰` : ''}${meta.auto ? ' · 자동' : ''}</span></div>`;
+        if (meta.mode === 'diff' && now && meta.curHash && meta.curHash !== fieldsHash(now)) html += '<p class="bt-note">요약을 만든 뒤에 카드가 또 바뀌었어요. <b>이 채팅은 예전 캐해로</b>를 다시 누르면 지금 카드에 맞춰 다시 요약해요.</p>';
         if (tok > 900) html += '<p class="bt-note">예전 내용이 길어요. 넣는 방식을 <b>달라진 점만 AI로 요약</b>으로 바꾸면 토큰이 크게 줄어요.</p>';
     } else {
         const v = versionForStart(cd, start);
-        const latest = vs.slice(-1)[0];
-        const older = v && latest && v.id !== latest.id;
+        const older = v && now && v.hash !== fieldsHash(now);
         html = `<div class="bt-legacy-pill">${ico('arrow-right')}<span>이 채팅은 지금 카드로 진행 중 · 시작 ${escapeHtml(startTxt)}${older ? ' · <b>카드 수정 전에 시작한 채팅</b>' : ''}</span></div>`;
     }
     el.innerHTML = html;
@@ -378,7 +388,9 @@ function bindLegacyUI() {
         const char = getCurrentCharacter();
         if (!char) { btError('캐릭터 채팅을 먼저 열어주세요'); return; }
         const cd = await loadCharData(char);
-        const v = arr(cd.cardVersions).find(x => x.id === $id('legacy_ver').value);
+        const own = legacyMeta();
+        const v = arr(cd.cardVersions).find(x => x.id === $id('legacy_ver').value)
+            || (own?.fields && own.versionId === $id('legacy_ver').value ? { id: own.versionId, time: own.versionTime, fields: own.fields } : null);
         if (!v) { toastr.warning('저장된 예전 버전이 없어요'); return; }
         const mode = $id('legacy_mode').value;
         running = true; updateRunState();

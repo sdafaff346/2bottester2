@@ -13,7 +13,7 @@ function longChatCardHtml() {
           <span class="bt-evalrange-sep" aria-hidden="true">~</span>
           <label class="bt-evalrange-f"><span>#</span><input id="bt_memto" class="bt-input bt-num" type="number" min="0" inputmode="numeric" placeholder="끝" aria-label="끝 메시지 번호"></label>
         </div>
-        <p class="bt-note">비워 두면 채팅 처음부터 끝까지 봐요. 아주 긴 채팅은 메시지마다 앞부분만 넣어요.</p>
+        <p class="bt-note">비워 두면 채팅 처음부터 끝까지 봐요. 긴 채팅은 나눠 읽고, 앞부분에서 정한 일을 뒷부분과 맞춰 봐요(AI 1번, 아주 긴 채팅은 6번쯤).</p>
         <div class="bt-actions"><button type="button" id="bt_memrun" class="bt-btn">${ico('timeline')}<span>기억 모순 찾기</span></button></div>
         <h4 class="bt-subhead">스와이프 흔들림</h4>
         ${field('볼 봇 답장', '<input id="bt_swipemsg" class="bt-input bt-num" type="number" min="0" inputmode="numeric" placeholder="비우면 스와이프가 있는 마지막 답장" aria-label="봇 답장 번호">', '스와이프 2개 이상')}
@@ -25,16 +25,30 @@ function longChatCardHtml() {
 }
 
 const MEM_LOG_CHARS = 60000;
+const MEM_PARTS = 5;
+const MEM_PER = 1500;
 
-/** Numbered log of a message range that fits the budget: long chats get a shorter cut per message. */
-function memLog(part) {
-    let per = 1200;
-    let lines = part.map(x => evalLine(x, per));
-    while (lines.join('\n\n').length > MEM_LOG_CHARS && per > 200) {
-        per = Math.round(per * 0.7);
-        lines = part.map(x => evalLine(x, per));
-    }
-    return { log: lines.join('\n\n'), per };
+/**
+ * Numbered logs of a message range (v4.31.0). A long chat is read in up to MEM_PARTS parts; only when that is not
+ * enough do messages get shorter. It used to go into one log, about 140 characters per message from 300 messages on.
+ */
+function memLogs(part) {
+    const short = (t, n) => (t.length <= n ? t : `${t.slice(0, Math.ceil(n * 0.6))} […] ${t.slice(t.length - Math.floor(n * 0.4))}`);
+    const pack = (per) => {
+        const out = [[]];
+        let size = 0;
+        for (const x of part) {
+            const line = evalLine({ ...x, m: { ...x.m, mes: short(String(x.m.mes ?? ''), per) } }, Infinity);
+            if (size && size + line.length + 2 > MEM_LOG_CHARS) { out.push([]); size = 0; }
+            out.at(-1).push(line);
+            size += line.length + 2;
+        }
+        return out;
+    };
+    let per = MEM_PER;
+    let logs = pack(per);
+    while (logs.length > MEM_PARTS && per > 40) { per = Math.round(per * 0.8); logs = pack(per); }
+    return { logs: logs.map(x => x.join('\n\n')), per };
 }
 
 async function runMemoryCheck() {
@@ -48,13 +62,15 @@ async function runMemoryCheck() {
     if (part.filter(x => !x.m.is_user).length < 3) { toastr.warning('이 범위에 봇 답장이 3개 이상 있어야 해요. 범위를 넓혀 주세요.'); return; }
     const s = getSettings();
     const cd = await loadCharData(char);
-    const { log, per } = memLog(part);
-    const validMsgs = logMsgIds(log);
+    const { logs, per } = memLogs(part);
+    const many = logs.length > 1;
+    const validMsgs = logMsgIds(logs.join('\n\n'));
+    if (many) toastr.info(`채팅이 길어서 ${logs.length}부분으로 나눠 읽어요. AI를 ${logs.length + 1}번 불러요.`, '봇 테스터', { timeOut: 7000 });
     const chatId = ctx().getCurrentChatId?.() ?? '';
     running = true;
     updateRunState();
     try {
-        const system = [
+        const systemFor = (facts) => [
             'You check a long roleplay chat for memory contradictions: a BOT reply that contradicts a fact the chat itself established earlier.',
             'Facts that count: names and nicknames, relationships and how they address each other, past events in this chat, places, time of day and dates, injuries and states, items given or lost, promises and plans, things the character said about themselves.',
             'Report a pair only when the later bot reply clearly says the opposite of, or forgets, the earlier message. Character growth, a lie the scene shows as a lie, a joke, or a fact the scene changed on purpose is not a contradiction.',
@@ -62,17 +78,36 @@ async function runMemoryCheck() {
             MSG_NUMBER_RULE,
             '"later" = the [#N] number of the bot reply that contradicts; "earlier" = the [#N] number of the message that established the fact (earlier < later). Each quote is the exact words from that message, copied, short.',
             '"memory_line" = one ready-to-paste line that states the established fact positively, for a chat summary or author\'s note, in the chat\'s language, with {{char}} and {{user}} for the two names. Example: "{{char}} broke {{user}}\'s umbrella on the first day and still owes them a new one."',
+            facts ? 'This is one part of a longer chat. Also list in "facts" up to 40 lasting facts this part establishes or changes (the kinds above), in order: "n" = the [#N] number, "fact" = one short sentence with who, what and when, "quote" = the exact words, short. They will be compared with the other parts, so include things that could be contradicted later, and every place where a BOT reply states one of them differently.' : '',
             'At most 8 items, the clearest first.',
             NO_SHIP_RULE,
             'Human-readable strings in natural Korean. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
-            '{"summary": "<1-2 Korean sentences>", "items": [{"severity": "high"|"medium"|"low", "fact": "<what was established>", "conflict": "<what the later reply says instead>", "earlier": <N>, "earlier_quote": "", "later": <N>, "later_quote": "", "memory_line": ""}]}',
-        ].join('\n');
-        const prompt = [
+            '{"summary": "<1-2 Korean sentences>", "items": [{"severity": "high"|"medium"|"low", "fact": "<what was established>", "conflict": "<what the later reply says instead>", "earlier": <N>, "earlier_quote": "", "later": <N>, "later_quote": "", "memory_line": ""}]' + (facts ? ', "facts": [{"n": <N>, "fact": "", "quote": ""}]' : '') + '}',
+        ].filter(Boolean).join('\n');
+        const ask = (title, text, facts, label) => requestJsonComplete({ system: withCustom(systemFor(facts), 'doctor'), prompt: [
             cd.authorNote ? `[Creator's note]\n${truncate(cd.authorNote, 1500)}` : '',
-            `[Chat log — messages #${r.from} to #${r.to}]\n${log}`,
+            `${title}\n${text}`,
             'Now output the JSON.',
-        ].filter(Boolean).join('\n\n');
-        const raw = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: 4000, label: '🧠 긴 채팅 기억 모순 찾는 중…' });
+        ].filter(Boolean).join('\n\n'), profileId: s.evalProfile, maxTokens: facts ? 8000 : 5000, label });
+        let raw;
+        let lostParts = 0;
+        if (!many) raw = await ask(`[Chat log — messages #${r.from} to #${r.to}]`, logs[0], false, '🧠 긴 채팅 기억 모순 찾는 중…');
+        else {
+            const got = [];
+            for (const [i, log] of logs.entries()) {
+                if (stopRequested) throw new Error('중단됨');
+                try { got.push(await ask(`[Chat log — part ${i + 1} of ${logs.length}]`, log, true, `🧠 (${i + 1}/${logs.length + 1}) 긴 채팅 나눠 읽는 중…`)); }
+                catch (e) { if (stopRequested || e.message === '중단됨') throw e; lostParts++; console.warn(LOG, 'memory check: one part failed', e); }
+            }
+            if (!got.length) throw new Error('AI가 채팅을 한 부분도 읽지 못했어요. 다시 눌러 주세요');
+            const who = (n) => (arr(ctx().chat)[n]?.is_user ? 'USER' : 'BOT');
+            const facts = got.flatMap(x => arr(x?.facts)).map(x => ({ n: Number(String(x?.n ?? '').replace(/^#/, '')), fact: String(x?.fact || ''), quote: String(x?.quote || '') }))
+                .filter(x => validMsgs.has(x.n) && x.fact && x.quote).sort((a, b) => a.n - b.n);
+            const across = facts.length ? await ask('[Facts read from the whole chat, in order. The quotes are exact words of the messages. Report only pairs you can support with two of these quotes, copied unchanged]', facts.map(x => `[#${x.n}] [${who(x.n)}] ${truncate(x.fact, 200)} — "${truncate(x.quote, 200)}"`).join('\n'), false, `🧠 (${logs.length + 1}/${logs.length + 1}) 앞뒤 맞춰 보는 중…`) : null;
+            const seen = new Set();
+            const all = [...arr(across?.items), ...got.flatMap(x => arr(x?.items))].filter(x => { const k = `${x?.earlier}:${x?.later}`; return !seen.has(k) && seen.add(k); });
+            raw = { summary: across?.summary || got.map(x => x?.summary).filter(Boolean).at(-1) || '', items: all };
+        }
         const chat = arr(ctx().chat);
         const num = (v) => Number(String(v ?? '').replace(/^#/, ''));
         const inMsg = (n, q) => { const m = chat[n]; return !!m && typeof m.mes === 'string' && quoteKey(q).length >= 4 && quoteKey(m.mes).includes(quoteKey(q)); };
@@ -87,7 +122,7 @@ async function runMemoryCheck() {
             later: num(x.later), later_quote: truncate(String(x.later_quote), 200),
             memory_line: String(x.memory_line || ''),
         }));
-        const entry = { time: Date.now(), chatId, range: { from: r.from, to: r.to }, per, summary: String(raw?.summary || ''), items, dropped: all.length - items.length };
+        const entry = { time: Date.now(), chatId, range: { from: r.from, to: r.to }, per, parts: logs.length, lostParts, summary: String(raw?.summary || ''), items, dropped: all.length - items.length };
         cd.doctor = { ...(cd.doctor || {}), memory: entry };
         await saveCharData(char, cd);
         renderMemResult(entry);
@@ -126,7 +161,9 @@ function renderMemResult(entry) {
           </article>`).join('')}</div>`
             : `<div class="bt-callout">${ico('circle-check')}<div class="bt-prose"><p>이 범위에서 앞뒤가 안 맞는 답장을 찾지 못했어요.</p></div></div>`}
         ${entry.dropped ? `<p class="bt-note">AI가 낸 것 중 메시지 번호나 인용이 실제 채팅과 맞지 않은 ${entry.dropped}개는 뺐어요.</p>` : ''}
-        ${entry.per < 1200 ? `<p class="bt-note">채팅이 길어서 메시지마다 앞 ${entry.per}자까지만 봤어요. 범위를 좁히면 더 자세히 봐요.</p>` : ''}
+        ${entry.lostParts ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} ${entry.parts}부분 중 ${entry.lostParts}부분은 AI가 읽지 못했어요. 다시 누르면 처음부터 읽어요.</p>` : ''}
+        ${entry.parts > 1 ? `<p class="bt-note">채팅이 길어서 ${entry.parts}부분으로 나눠 읽었어요.</p>` : ''}
+        ${entry.per < (entry.parts ? MEM_PER : 1200) ? `<p class="bt-note">긴 메시지는 ${entry.per}자까지만 봤어요. 범위를 좁히면 더 자세히 봐요.</p>` : ''}
       </section>`;
     el.querySelectorAll('.bt-gotomsg').forEach(b => b.addEventListener('click', (e) => { e.preventDefault(); gotoChatMessage(Number(b.dataset.mes), b.dataset.chat || ''); }));
     el.querySelectorAll('.bt-memcopy').forEach(b => b.addEventListener('click', () => copyText(items[Number(b.dataset.idx)]?.memory_line || '')));
@@ -175,9 +212,9 @@ async function runSwipeCheck() {
             '{"summary": "<1-2 Korean sentences>", "swipes": [{"n": 1, "score": 0, "note": ""}], "steady": [""], "wobble": [{"aspect": "", "detail": "", "swipes": [1], "fix_where": "description|personality|mes_example|char_note", "fix_paste": "", "fix_note": ""}]}',
         ].join('\n');
         const prompt = [
-            `[Character card]\n${truncate(collectCard(char), 6000)}`,
+            `[Character card]\n${truncate(collectCard(char), 30000)}`,
             before.length ? `[Chat right before the reply]\n${before.map(x => evalLine(x, 800)).join('\n\n')}` : '',
-            `[Swipes of bot reply #${t.n}]\n${swipes.map((x, k) => `[S${k + 1}]\n${truncate(x.text, 1500)}`).join('\n\n')}`,
+            `[Swipes of bot reply #${t.n}]\n${swipes.map((x, k) => `[S${k + 1}]\n${clipMiddle(x.text, 4000)}`).join('\n\n')}`,
             'Now output the JSON.',
         ].filter(Boolean).join('\n\n');
         const raw = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: 3500, label: '🔎 스와이프 비교 중…' });
@@ -393,13 +430,13 @@ function renderDoctorChat(entry) {
     const sorted = arr(r.patterns).filter(x => !isStockNote(x.name)).sort((a, b) => (SEV_ORDER[a.severity] ?? 3) - (SEV_ORDER[b.severity] ?? 3));
     const patterns = sorted.map((pt, i) => `
         <article class="bt-issue bt-sev-line-${SEV_ORDER[pt.severity] !== undefined ? pt.severity : 'low'}">
-            <div class="bt-issue-head">${sevTag(pt.severity)}<span class="bt-issue-cat">${escapeHtml(pt.name || '')}</span></div>
+            <div class="bt-issue-head">${sevTag(pt.severity)}<span class="bt-issue-cat">${escapeHtml(pt.name || '')}</span>${pt.fix_where ? `<span class="bt-tag bt-tag-ghost">${escapeHtml(APPLY_FIELDS[normalizeField(pt.fix_where)].label)}</span>` : ''}</div>
             ${arr(pt.evidence).map(q => `<blockquote class="bt-quote">${escapeHtml(q)}</blockquote>`).join('')}
             <dl class="bt-dl">
                 ${pt.cause ? `<dt>원인</dt><dd>${escapeHtml(pt.cause)}</dd>` : ''}
                 ${pt.fix ? `<dt>수정</dt><dd class="bt-accent-text">${escapeHtml(pt.fix)}</dd>` : ''}
             </dl>
-            ${pt.paste ? `<div class="bt-paste-wrap"><pre class="bt-paste">${escapeHtml(pt.paste)}</pre><span class="bt-paste-actions">${copyBtn('bt-chatcopy', i)}${applyBtn('bt-chatapply', i)}</span></div>` : ''}
+            ${pt.paste ? `<div class="bt-paste-wrap"><pre class="bt-paste">${escapeHtml(pt.paste)}</pre><span class="bt-paste-actions">${copyBtn('bt-chatcopy', i)}</span></div>` : ''}
         </article>`).join('');
     const statItems = [
         ['봇 답장', `${st.count ?? '-'}개`], ['평균 길이', `${(st.avg ?? 0).toLocaleString()}자`],
@@ -423,13 +460,13 @@ function renderDoctorChat(entry) {
             ${arr(st.cliches).length ? `<h4 class="bt-subhead">AI가 자주 쓰는 상투 표현</h4>${chips(st.cliches.map(([g, n]) => `${g} · 답장 ${n}개`), 'bt-chips-sm')}<p class="bt-note">점수에는 안 들어가요. 한두 번은 괜찮고, 여러 답장에서 같은 표현이 나오면 기계가 쓴 글처럼 읽혀요.</p>` : ''}
         </section>
         ${r.summary ? `<section class="bt-card bt-summary">${ico('quote-left')}<div class="bt-prose">${prose(r.summary)}</div></section>` : ''}
-        ${patterns ? `<section class="bt-card">${cardHead('Weak points', '롤플에서 아쉬운 점')}<div class="bt-stack">${patterns}</div></section>` : ''}
+        ${patterns ? `<section class="bt-card">${cardHead('Weak points', '롤플에서 아쉬운 점')}<div class="bt-stack">${patterns}</div>
+          <div class="bt-actions"><button type="button" id="bt_chat_fix" class="bt-btn bt-btn-primary bt-btn-wide">${ico('file-import')}<span>고칠 문장 만들어서 카드에 넣기</span></button></div>
+          <p class="bt-note">AI가 카드 전체와 로어북에서 원인이 되는 문장을 찾아 바꿀 문장을 만들어요(AI 1번). 넣기 전에 전부 보여 주고, 뺄 것은 뺄 수 있어요.</p></section>` : ''}
         ${r.strengths?.length ? `<section class="bt-card">${cardHead('', '잘 된 점')}${renderList(r.strengths, 'bt-list-check')}</section>` : ''}`;
     el.querySelectorAll('.bt-chatcopy').forEach(btn => btn.addEventListener('click', () => copyText(sorted[Number(btn.dataset.idx)]?.paste || '')));
-    el.querySelectorAll('.bt-chatapply').forEach(btn => btn.addEventListener('click', () => {
-        const pt = sorted[Number(btn.dataset.idx)];
-        if (pt) openApplyDialog({ field: 'description', text: pt.paste || '', reason: `${pt.name || ''}${pt.fix ? ` — ${pt.fix}` : ''}` });
-    }));
+    // v4.31.0: the same way in as the grading result; it used to put every text into Description, whatever the cause was
+    $id('chat_fix')?.addEventListener('click', () => openFixPlan(sorted.map((pt, i) => ({ id: `p${i + 1}`, text: String(pt.name || ''), evidence: arr(pt.evidence).join(' / '), cause: [pt.cause, pt.fix_before ? `"${pt.fix_before}"` : '', pt.fix].filter(Boolean).join(' — '), fix_where: pt.fix_where || '', fix_paste: String(pt.paste || '') }))));
 }
 
 async function runDoctorLocal(silent = false) {

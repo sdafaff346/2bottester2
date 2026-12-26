@@ -3,7 +3,7 @@
 const assert = require('assert');
 const { load } = require('./harness');
 
-const NAMES = ['truncate', 'STOCK_RE', 'isStockNote', 'quoteKey', 'WHOLE_CHECKS', 'WHOLE_VERDICT', 'WHOLE_CROSS_LABEL', 'WHOLE_FUN_DEFAULT', 'WHOLE_LORE_CHARS',
+const NAMES = ['truncate', 'STOCK_RE', 'STOCK_NOT_RE?', 'isStockNote', 'cleanStockFix?', 'quoteKey', 'WHOLE_CHECKS', 'WHOLE_VERDICT', 'WHOLE_CROSS_LABEL', 'WHOLE_FUN_DEFAULT', 'WHOLE_LORE_CHARS', 'WHOLE_LORE_ENTRY',
     'WHOLE_BUNDLE_CHARS', 'wholePartScore', 'wholeResult', 'wholeBundles', 'wholeLoreSplit', 'wholeFunRules'];
 const STUBS = `const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);
 const getSettings = () => globalThis.__btWholeSettings || {};`;
@@ -76,10 +76,10 @@ test('v4.12.0: 고칠 칸은 글자 수로 묶음을 나눔', async () => {
 test('v4.12.0: 로어북은 상시 항목부터 보내고 넘치면 이름만', async () => {
     const f = await get();
     const lore = (id, cost, n) => ({ id, kind: 'lore', cost, label: `로어북: ${id}`, text: 'x'.repeat(n) });
-    const parts = [...Array.from({ length: 12 }, (_, i) => lore(`k${i}`, 'lorek', 1500)), lore('c1', 'lorec', 1500)];
+    const parts = [...Array.from({ length: 12 }, (_, i) => lore(`k${i}`, 'lorek', 3500)), lore('c1', 'lorec', 3500)];
     const { sent, skipped } = f.wholeLoreSplit(parts);
     assert.strictEqual(sent[0].id, 'c1');
-    assert.ok(sent.length * 1500 <= f.WHOLE_LORE_CHARS);
+    assert.ok(skipped.length && sent.length * 3500 <= f.WHOLE_LORE_CHARS);
     assert.strictEqual(sent.length + skipped.length, 13);
 });
 

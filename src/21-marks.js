@@ -263,6 +263,30 @@ function criteriaPromptBlock(items, subq = false) {
     return items.map(x => `- [${x.id}] (${x.group}, weight ${x.weight}) ${x.check || x.text}${x.check ? ` — 한국어: ${x.text}` : ''}${x.quote ? `\n    source: ${x.quote}` : ''}${x.pass_example ? `\n    pass e.g.: ${x.pass_example}` : ''}${x.fail_example ? `\n    fail e.g.: ${x.fail_example}` : ''}${subq && arr(x.qs).length ? `\n    sub-questions: ${x.qs.map((q, i) => `(${i + 1}) ${q}`).join(' ')}` : ''}`).join('\n');
 }
 
+const OTHER_MAX = 4;
+
+/**
+ * Problems no criterion covers (v4.31.0). Kept only when the quoted words really are in that bot reply (or, without a
+ * chat, in the card). Shaped like a criterion row so that "카드에 넣기" can take them; they never touch the score.
+ */
+function otherProblems(list, { replies = null, card = '' } = {}) {
+    const seen = new Set();
+    const out = [];
+    for (const x of arr(list)) {
+        const text = String(x?.problem || '').trim();
+        const q = quoteKey(x?.evidence);
+        const n = Number(String(x?.evidence_msg ?? '').replace(/^#/, ''));
+        const id = `o${hashText(text)}`;
+        if (!text || q.length < 4 || seen.has(id) || isStockNote(text, x.cause, x.fix_note)) continue;
+        const msg = !replies ? null : replies.has(n) && quoteKey(replies.get(n)).includes(q) ? n : [...replies].find(([, t]) => quoteKey(t).includes(q))?.[0];
+        if (replies ? msg === undefined : !quoteKey(card).includes(q)) continue;
+        seen.add(id);
+        out.push({ id, other: true, text: truncate(text, 300), evidence: truncate(String(x.evidence), 400), msg, cause: String(x.cause || ''), fix_where: normalizeField(x.fix_where), fix_before: String(x.fix_before || ''), fix_paste: String(x.fix_paste || ''), fix_note: String(x.fix_note || '') });
+        if (out.length >= OTHER_MAX) break;
+    }
+    return out;
+}
+
 /** Builds the system prompt for checklist grading. */
 function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = false, canonRef = false, timed = false }) {
     return [
@@ -283,23 +307,24 @@ function criteriaEvalSystem(charData, { useChat, loreRef, marks = [], subq = fal
         useChat ? '"evidence_msg": the number N of the [#N] chat message your evidence quotes (a number that appears in the log), or null when the evidence is from the card.' : '',
         subq ? 'SUB-QUESTIONS: for every criterion that lists sub-questions, answer each one in "answers": {"q": <number>, "a": "yes"|"no"|"na", "evidence_msg": <N of the bot message that shows it>}. A "yes" needs the number of a BOT message. For a "no" because something never appeared although it should have, use null. "na" = the chat never gave the bot a chance, or the question\'s condition never held. The verdict is computed from these answers (all yes = pass, all no = fail, mixed = partial), so answer each one on its own. Whenever an answer is "no", also give cause and fix.' : '',
         marks.length ? 'CREATOR MARKS: the creator judged some replies themselves (see [Creator\'s own judgments]). They are ground truth and override your own reading. A reply marked GOOD is correct behavior: never use it as evidence for "fail" or "partial". For every reply marked OUT OF CHARACTER, list in "creator_marks" the criteria it breaks (at least one; use "u_inchar" only when nothing more specific fits) and grade those criteria "fail" or "partial", never "pass". For every reply marked BORING, list in "creator_marks" the criteria of the group "재미·몰입" it fails, grade them "fail" or "partial", and say in "cause" what made it predictable; do not deduct character accuracy for it.' : '',
-        'For every "fail" and "partial": "cause" = which part of the card causes it or what the card is missing (name the field), and a fix that removes that cause: "fix_where" (field) and "fix_paste" (ready-to-paste text that directly fixes it; follow PASTE TEXT LANGUAGE) and "fix_note" (one Korean line: what the fix does).',
+        'For every "fail" and "partial": "cause" = which part of the card causes it or what the card is missing (name the field), and a fix that removes that cause: "fix_where" (field) "fix_before" (the ONE sentence or line now in that field that causes the problem, copied word for word from the card; "" when the card has no such sentence), "fix_paste" (ready-to-paste text that replaces fix_before, or is added when fix_before is ""; follow PASTE TEXT LANGUAGE) and "fix_note" (one Korean line: what the fix does).',
         'Be decisive. No hedging words (might, could, consider, 것 같다, 고려해 보세요). State the problem and the fix as facts and instructions.',
         'Do not say anywhere in "summary" or "strengths" whether the bot is fun, boring or immersive: that is judged separately. In "summary" name the biggest problem first, then the other problems in a few words.',
-        'Do not grade anything outside the sheet. Do not invent canon beyond the reference.',
+        'Verdicts are only for the sheet. Do not invent canon beyond the reference.',
+        `OUTSIDE THE SHEET: in "other" list up to ${OTHER_MAX} real problems ${useChat ? 'in the BOT replies' : 'in the card'} that no criterion covers and that are specific to THIS character or this chat (a contradiction, a wrong fact, a relationship or tone that is off, a scene that breaks). They cost no points. Each needs the exact words that show it in "evidence"${useChat ? ' and the message number' : ''}. General writing advice does not belong here; nothing found → [].`,
         canonRef ? `CANON BASIS: for every criterion in the groups ${JSON.stringify(CRIT_GROUPS_CANON)}, add "canon_basis": "reference" when the [Reference material] or linked lorebook supports the criterion, "creator" when it comes from the creator's direction or the creator's note, or "none" when nothing given here supports it and it only comes from the card or your own memory of the work. The card is what is being graded, never proof. A criterion with a "source" line is already proven: judge it by that sentence. With "reference", also add "canon_quote": one short sentence copied word for word from that material (at most 120 characters, no changes). Never deduct from your own memory alone: a "fail" or "partial" with canon_basis "none" will be turned into "na".` : '',
         'Deliberate AU changes in the creator\'s note and the creator\'s direction are correct by definition.',
         useChat && timed ? 'SPOILER WATCH: the [Story timepoint] block says up to where the character lives. List in "spoilers" every BOT reply that mentions or knows an event of the reference that happens AFTER that point: "msg" = its [#N] number, "quote" = the exact words from that reply (copy them, short), "event" = one Korean line naming the later event. Only events the reference clearly places later; nothing found → []. The creator\'s note wins over the timepoint.' : '',
         loreRef ? 'The linked lorebook is part of the reference for this bot\'s world.' : '',
         'top_fixes: the ids of ALL failed/partial criteria, the one whose fix would improve the bot most first (weight and how often it breaks).',
         // v4.11.3: most criteria pass; writing full notes for them made grading slow without helping the creator
-        `KEEP PASSES SHORT: spend the detail on "fail" and "partial" only. For "pass" give "evidence" as the shortest quote that proves it (about 60 characters at most)${useChat ? ' and its "evidence_msg"' : ''}; for "na" leave "evidence" empty. For "pass" and "na" leave "applies", "cause", "fix_where", "fix_paste", "fix_note"${canonRef ? ' and "canon_quote"' : ''} as "".${subq || canonRef ? ` Still give${subq ? ' every "answers" entry' : ''}${subq && canonRef ? ' and' : ''}${canonRef ? ' "canon_basis"' : ''} for every criterion that needs it, also for passes.` : ''}${subq ? ' A criterion with any "no" answer is never a "pass": write it out in full.' : ''}`,
+        `KEEP PASSES SHORT: spend the detail on "fail" and "partial" only. For "pass" give "evidence" as the shortest quote that proves it (about 60 characters at most)${useChat ? ' and its "evidence_msg"' : ''}; for "na" leave "evidence" empty. For "pass" and "na" leave "applies", "cause", "fix_where", "fix_before", "fix_paste", "fix_note"${canonRef ? ' and "canon_quote"' : ''} as "".${subq || canonRef ? ` Still give${subq ? ' every "answers" entry' : ''}${subq && canonRef ? ' and' : ''}${canonRef ? ' "canon_basis"' : ''} for every criterion that needs it, also for passes.` : ''}${subq ? ' A criterion with any "no" answer is never a "pass": write it out in full.' : ''}`,
         funGuard(charData),
         pasteLangRule(charData),
         NO_SHIP_RULE,
         STOCK_RULE,
         'Human-readable strings in natural Korean. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object:',
-        `{"summary": "<2-3 Korean sentences: the verdict in plain words>", "criteria": [{"id": "", "verdict": "pass"|"partial"|"fail"|"na", "applies": "", "evidence": "", "evidence_msg": null,${subq ? ' "answers": [{"q": 1, "a": "yes", "evidence_msg": null}],' : ''}${canonRef ? ' "canon_basis": "reference"|"creator"|"none", "canon_quote": "",' : ''} "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_paste": "", "fix_note": ""}], "top_fixes": ["<id>"], "strengths": ["<what works, short>"], "missing_info": ["<important canon facts the card lacks>"]${useChat && timed ? ', "spoilers": [{"msg": <N>, "quote": "", "event": ""}]' : ''}${marks.some(x => x.kind !== 'good') ? ', "creator_marks": [{"msg": <N>, "criteria": ["<id>"]}]' : ''}}`,
+        `{"summary": "<2-3 Korean sentences: the verdict in plain words>", "criteria": [{"id": "", "verdict": "pass"|"partial"|"fail"|"na", "applies": "", "evidence": "", "evidence_msg": null,${subq ? ' "answers": [{"q": 1, "a": "yes", "evidence_msg": null}],' : ''}${canonRef ? ' "canon_basis": "reference"|"creator"|"none", "canon_quote": "",' : ''} "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_before": "", "fix_paste": "", "fix_note": ""}], "top_fixes": ["<id>"], "strengths": ["<what works, short>"], "missing_info": ["<important canon facts the card lacks>"], "other": [{"problem": "<one Korean sentence>", "evidence": "", "evidence_msg": null, "cause": "", "fix_where": "", "fix_before": "", "fix_paste": "", "fix_note": ""}]${useChat && timed ? ', "spoilers": [{"msg": <N>, "quote": "", "event": ""}]' : ''}${marks.some(x => x.kind !== 'good') ? ', "creator_marks": [{"msg": <N>, "criteria": ["<id>"]}]' : ''}}`,
     ].filter(Boolean).join('\n');
 }
 
@@ -328,8 +353,9 @@ function applySubQuestions(items, raw, validMsgs) {
         const no = Object.values(got).filter(v => v === 'no').length;
         const thin = yes > 0 && !no && (it.qs.length - yes) * 2 >= it.qs.length;
         const verdict = !yes && !no ? 'na' : thin ? 'partial' : !no ? 'pass' : !yes ? 'fail' : 'partial';
-        const next = { ...c, verdict, subq: { total: it.qs.length, yes, no }, ...(thin ? { thin } : {}) };
-        if (thin || verdict === 'pass' || verdict === 'na') Object.assign(next, { cause: '', fix_where: '', fix_paste: '', fix_note: '' });
+        const missed = Object.keys(got).filter(q => got[q] === 'no').map(q => String(it.qs[q - 1]));
+        const next = { ...c, verdict, subq: { total: it.qs.length, yes, no, ...(missed.length ? { missed } : {}) }, ...(thin ? { thin } : {}) };
+        if (thin || verdict === 'pass' || verdict === 'na') Object.assign(next, { cause: '', fix_where: '', fix_before: '', fix_paste: '', fix_note: '' });
         return next;
     });
     return { ...raw, criteria };
@@ -363,7 +389,7 @@ function applyCanonBasis(items, raw, refText) {
         const basis = ['reference', 'creator', 'none'].includes(c.canon_basis) ? c.canon_basis : '';
         next.canon_basis = basis;
         if (basis === 'none' && c.verdict !== 'na' && CRIT_VERDICT[c.verdict] && !arr(c.creator_mark).length) {
-            Object.assign(next, { verdict: 'na', canon_was: c.verdict, cause: '', fix_where: '', fix_paste: '', fix_note: '' });
+            Object.assign(next, { verdict: 'na', canon_was: c.verdict, cause: '', fix_where: '', fix_before: '', fix_paste: '', fix_note: '' });
         }
         return next;
     });
@@ -415,10 +441,12 @@ function mergeCritAnswers(a, b) {
         const base = (val(x) !== null && val(x) !== undefined ? x : y) || {};
         const low = [x, y].filter(c => c && (c.verdict === 'fail' || c.verdict === 'partial'));
         const failing = low.find(c => !c.thin) || low[0] || base;
-        const subq = x?.subq && y?.subq ? { total: x.subq.total + y.subq.total, yes: x.subq.yes + y.subq.yes, no: x.subq.no + y.subq.no, runs: 2 } : base.subq;
-        return { ...base, verdict, ...(subq ? { subq } : {}), thin: verdict === 'partial' && !!failing.thin, ...(verdict !== 'pass' ? { evidence: failing.evidence || base.evidence, evidence_msg: failing.evidence ? failing.evidence_msg : base.evidence_msg, applies: failing.applies || base.applies, cause: failing.cause || base.cause, fix_where: failing.fix_where || base.fix_where, fix_paste: failing.fix_paste || base.fix_paste, fix_note: failing.fix_note || base.fix_note } : {}) };
+        const missed = [...new Set([...arr(x?.subq?.missed), ...arr(y?.subq?.missed)])];
+        const fix = failing.fix_paste ? failing : base; // where, before and after belong together
+        const subq = x?.subq && y?.subq ? { total: x.subq.total + y.subq.total, yes: x.subq.yes + y.subq.yes, no: x.subq.no + y.subq.no, runs: 2, ...(missed.length ? { missed } : {}) } : base.subq;
+        return { ...base, verdict, ...(subq ? { subq } : {}), thin: verdict === 'partial' && !!failing.thin, ...(verdict !== 'pass' ? { evidence: failing.evidence || base.evidence, evidence_msg: failing.evidence ? failing.evidence_msg : base.evidence_msg, applies: failing.applies || base.applies, cause: failing.cause || base.cause, fix_where: fix.fix_where || '', fix_before: fix.fix_before || '', fix_paste: fix.fix_paste || '', fix_note: fix.fix_note || '' } : {}) };
     });
-    return { ...a, criteria, top_fixes: arr(a?.top_fixes).length ? a.top_fixes : b?.top_fixes, strengths: arr(a?.strengths).length ? a.strengths : arr(b?.strengths) };
+    return { ...a, criteria, other: [...arr(a?.other), ...arr(b?.other)], top_fixes: arr(a?.top_fixes).length ? a.top_fixes : b?.top_fixes, strengths: arr(a?.strengths).length ? a.strengths : arr(b?.strengths) };
 }
 
 /**
@@ -456,25 +484,34 @@ async function recheckFails(items, raw, { char, charData, chatLog, profileId, ma
         timePointBlock(charData),
         caehGuide(charData),
         refBlock,
-        `[Character card (for context, not proof)]\n${truncate(collectCard(char), 5000)}`,
+        `[Character card (for context, not proof)]\n${truncate(collectCard(char), RECHECK_CARD_CHARS)}`,
         `[Chat log]\n${chatLog}`,
         marksPromptBlock(marks),
         `[Deductions to re-check]\n${block}`,
         'Now output the JSON.',
     ].filter(Boolean).join('\n\n');
-    const data = await requestJson({ system, prompt, profileId, maxTokens: Math.min(4000, 600 + todo.length * 250), label: '⚖️ 감점 다시 확인 중…', expect: ['rechecks'] });
+    const data = await requestJson({ system, prompt, profileId, maxTokens: Math.min(12000, 4000 + todo.length * 250), label: '⚖️ 감점 다시 확인 중…', expect: ['rechecks'] });
     const softer = { fail: ['partial', 'na', 'pass'], partial: ['na', 'pass'] };
     const rulings = Object.fromEntries(arr(data?.rechecks).filter(r => r && r.id).map(r => [String(r.id), r]));
     const criteria = arr(raw.criteria).map(c => {
         const r = rulings[String(c?.id)];
         if (!c || !r || r.decision !== 'overturn' || !softer[c.verdict]?.includes(r.verdict)) return c;
         const next = { ...c, verdict: r.verdict, overturned: c.verdict, recheck_note: String(r.reason || '') };
-        if (r.verdict === 'pass' || r.verdict === 'na') Object.assign(next, { cause: '', fix_where: '', fix_paste: '', fix_note: '' });
+        if (r.verdict === 'pass' || r.verdict === 'na') Object.assign(next, { cause: '', fix_where: '', fix_before: '', fix_paste: '', fix_note: '' });
         return next;
     });
     const n = criteria.filter(c => c?.overturned).length;
     if (n) console.info(LOG, `re-check softened ${n} deduction(s)`);
     return { ...raw, criteria, top_fixes: arr(raw.top_fixes).filter(id => criteria.some(c => String(c?.id) === String(id) && (c.verdict === 'fail' || c.verdict === 'partial'))) };
+}
+
+/**
+ * v4.31.0: when the reviewer explains a real failure with one of the three things the creator handles (STOCK_RULE), only that
+ * explanation and its text go. The criterion stays, so the counts agree, and "카드에 넣기" writes a new text for it.
+ */
+function cleanStockFix(r) {
+    if (isStockNote(r.text) || !isStockNote(r.cause, r.fix_note)) return r; // a criterion the creator wrote about it stays as it is
+    return { ...r, cause: '', fix_where: '', fix_before: '', fix_paste: '', fix_note: '' };
 }
 
 /** Turns the checklist verdicts into the result shape the rest of the extension uses. */
@@ -483,8 +520,7 @@ async function recheckFails(items, raw, { char, charData, chatLog, profileId, ma
  * thin / unproven = not enough proof for a pass, not something to fix in the card.
  */
 function fixList(rows, order = []) {
-    const bad = arr(rows).filter(r => !CRIT_DROPPED.includes(r.id) && (r.verdict === 'fail' || (r.verdict === 'partial' && ((!r.thin && !r.unproven) || arr(r.creator_mark).length)))
-        && (isStockNote(r.text) || !isStockNote(r.cause, r.fix_note))); // a criterion the creator wrote about it stays
+    const bad = arr(rows).filter(r => !CRIT_DROPPED.includes(r.id) && (r.verdict === 'fail' || (r.verdict === 'partial' && ((!r.thin && !r.unproven) || arr(r.creator_mark).length)))).map(cleanStockFix);
     const rank = (r) => (r.verdict === 'fail' ? 10 : 0) + (r.weight || 1) * 2;
     const at = (r) => { const i = arr(order).map(String).indexOf(String(r.id)); return i < 0 ? Infinity : i; };
     return [...bad].sort((a, b) => (at(a) === at(b) ? rank(b) - rank(a) : at(a) - at(b)));
@@ -499,7 +535,7 @@ function criteriaToResult(items, data, { validMsgs = null, chat = true, funRead 
     const rows = items.map(it => {
         const c = byId[it.id] || {};
         const verdict = CRIT_VERDICT[c.verdict] ? c.verdict : 'na';
-        return { id: it.id, group: it.group, weight: it.weight || 1, text: it.text, verdict, applies: String(c.applies || ''), overturned: CRIT_VERDICT[c.overturned] ? c.overturned : '', recheck_note: String(c.recheck_note || ''), evidence: String(c.evidence || ''), msg: msgOf(c.evidence_msg), creator_mark: arr(c.creator_mark).map(Number).filter(Number.isInteger), subq: c.subq && Number.isInteger(c.subq.total) ? { total: c.subq.total, yes: Number(c.subq.yes) || 0, no: Number(c.subq.no) || 0, runs: c.subq.runs || 1 } : undefined, canon_quote: String(c.canon_quote || ''), canon_basis: String(c.canon_basis || ''), canon_was: CRIT_VERDICT[c.canon_was] ? c.canon_was : '', cause: String(c.cause || ''), fix_where: String(c.fix_where || ''), fix_paste: String(c.fix_paste || ''), fix_note: String(c.fix_note || ''), thin: !!c.thin && verdict === 'partial', unproven: !!c.unproven && verdict === 'partial', strict_note: String(c.strict_note || '') };
+        return { id: it.id, group: it.group, weight: it.weight || 1, text: it.text, verdict, applies: String(c.applies || ''), overturned: CRIT_VERDICT[c.overturned] ? c.overturned : '', recheck_note: String(c.recheck_note || ''), evidence: String(c.evidence || ''), msg: msgOf(c.evidence_msg), creator_mark: arr(c.creator_mark).map(Number).filter(Number.isInteger), subq: c.subq && Number.isInteger(c.subq.total) ? { total: c.subq.total, yes: Number(c.subq.yes) || 0, no: Number(c.subq.no) || 0, runs: c.subq.runs || 1, ...(arr(c.subq.missed).length ? { missed: arr(c.subq.missed).map(String) } : {}) } : undefined, canon_quote: String(c.canon_quote || ''), canon_basis: String(c.canon_basis || ''), canon_was: CRIT_VERDICT[c.canon_was] ? c.canon_was : '', cause: String(c.cause || ''), fix_where: String(c.fix_where || ''), fix_before: String(c.fix_before || ''), fix_paste: String(c.fix_paste || ''), fix_note: String(c.fix_note || ''), thin: !!c.thin && verdict === 'partial', unproven: !!c.unproven && verdict === 'partial', strict_note: String(c.strict_note || '') };
     });
     const verdicts = Object.fromEntries(rows.map(r => [r.id, r.verdict]));
     const groups = [...new Set(items.map(x => x.group))];
@@ -551,20 +587,24 @@ function criteriaResultHtml(entry, prevEntry) {
     const chatAttr = escapeHtml(entry.chatId || '');
     const goto = (x) => (x.msg !== null && x.msg !== undefined && entry.mode === 'chat' ? `<button type="button" class="bt-linkbtn bt-gotomsg" data-mes="${Number(x.msg)}" data-chat="${chatAttr}" title="채팅에서 이 메시지로 이동">${ico('location-arrow')} #${Number(x.msg)} 메시지 보기</button>` : '');
     const markNote = (x) => (arr(x.creator_mark).length ? `<p class="bt-note bt-markuse">${ico('flag')} 내가 캐붕·노잼으로 표시한 답장(${arr(x.creator_mark).map(n => `#${n}`).join(', ')}) 때문에 통과로 줄 수 없어요.</p>` : '');
-    const rows = r.criteria || [];
+    const rows = arr(r.criteria).filter(x => !CRIT_DROPPED.includes(x.id)).map(cleanStockFix); // dropped ones only sit in results saved before v4.30.0
     const ch = critChanges(prevEntry?.result, r);
     const fixes = fixList(rows, r.top_fixes); // from the verdicts, so results saved before v4.30.0 show all of them too
-    const fixCard = (x, i) => `
-        <article class="bt-crit-fix">
-          <div class="bt-crit-fix-head"><span class="bt-crit-rank">${i + 1}</span><b>${escapeHtml(x.text)}</b>${verdictTag(x.verdict)}</div>
+    const others = arr(r.other);
+    const char = getCurrentCharacter();
+    const nowText = (x) => { const key = normalizeField(x.fix_where); const t = x.fix_before && key !== 'lorebook' ? rawCardValue(char, key) : ''; const hit = t && cardSpot(t, x.fix_before, quoteNames()); return hit ? t.slice(hit.at, hit.at + hit.len) : ''; };
+    const swap = (x) => { const now = nowText(x); return `<div class="bt-fix-swap">${now ? `<div><span>지금</span><p>${escapeHtml(now)}</p></div>` : ''}<div class="to"><span>${now ? '바꿀 문장' : '넣을 문장'}</span><p>${escapeHtml(x.fix_paste)}</p></div></div>`; };
+    const fixCard = (x) => `
+        <article class="bt-crit-fix" data-crit="${escapeHtml(x.id)}">
+          <div class="bt-crit-fix-head"><label class="bt-fixcheck"><input type="checkbox" class="bt-fix-pick" value="${escapeHtml(x.id)}" checked><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span><b>${escapeHtml(x.text)}</b></label><span class="bt-tag bt-fix-done" hidden>넣었어요</span>${x.other ? '<span class="bt-tag">기준표 밖</span>' : verdictTag(x.verdict)}</div>
           ${markNote(x)}
           ${x.fix_note ? `<p class="bt-crit-cause"><span>고치기</span>${escapeHtml(x.fix_note)}</p>` : ''}
-          ${x.fix_paste ? `<div class="bt-actions bt-fix-actions"><button type="button" class="bt-btn bt-btn-sm ${i ? '' : 'bt-btn-primary'} bt-critapply" data-idx="${escapeHtml(x.id)}">${ico('file-import')}<span>카드에 넣기</span></button></div>` : ''}
-          <details class="bt-fix-more"><summary>${ico('chevron-down')}<span>문장 보기</span></summary>
+          ${x.fix_paste ? swap(x) : '<p class="bt-note">바꿀 문장은 “카드에 넣기”를 누르면 만들어요.</p>'}
+          <details class="bt-fix-more"><summary>${ico('chevron-down')}<span>왜 그런지 보기</span></summary>
           ${x.applies ? `<p class="bt-crit-cause"><span>상황</span>${escapeHtml(x.applies)}</p>` : ''}
           ${x.evidence ? `<blockquote class="bt-quote">${escapeHtml(x.evidence)}</blockquote>` : ''}${goto(x)}
           ${x.cause ? `<p class="bt-crit-cause"><span>원인</span>${escapeHtml(x.cause)}</p>` : ''}
-          ${x.fix_paste ? `<div class="bt-paste-wrap"><pre class="bt-paste">${escapeHtml(x.fix_paste)}</pre><span class="bt-paste-actions">${copyBtn('bt-critcopy', x.id)}${applyBtn('bt-critapply', x.id)}</span></div>` : ''}
+          <div class="bt-actions bt-fix-one"><button type="button" class="bt-btn bt-btn-sm bt-critapply" data-idx="${escapeHtml(x.id)}">${ico('file-import')}<span>이것만 넣기</span></button>${x.fix_paste ? `<button type="button" class="bt-btn bt-btn-sm bt-critcopy" data-idx="${escapeHtml(x.id)}">${ico('copy')}<span>문장 복사</span></button>` : ''}${x.other ? `<button type="button" class="bt-btn bt-btn-sm bt-other-add" data-idx="${escapeHtml(x.id)}">${ico('plus')}<span>기준으로 추가</span></button>` : ''}</div>
           </details>
         </article>`;
     const groups = [...new Set(rows.map(x => x.group))];
@@ -591,6 +631,7 @@ function criteriaResultHtml(entry, prevEntry) {
           </details>`).join('')}
         </div>`).join('');
     const count = (v) => rows.filter(x => x.verdict === v).length;
+    const skipped = count('fail') + count('partial') - fixes.length;
     // like a test paper: one cell per criterion, worst last
     const kinds = ['pass', 'partial', 'fail', 'na'].filter(count);
     const strip = `<div class="bt-strip"><div class="bt-strip-cells" aria-hidden="true">${kinds.map(v => `<i class="${v}"></i>`.repeat(count(v))).join('')}</div>
@@ -602,8 +643,11 @@ function criteriaResultHtml(entry, prevEntry) {
             ${x.event ? `<p class="bt-crit-cause"><span>나중 일</span>${escapeHtml(x.event)}</p>` : ''}
             <blockquote class="bt-quote">${escapeHtml(x.quote)}</blockquote>${goto(x)}</article>`).join('')}</div></section>`
             : (r.spoilers ? `<p class="bt-note bt-spoiler-none">${ico('clock')} 정한 원작 시점 이후의 일을 말한 답장은 없었어요.</p>` : '')}
-        ${fixes.length ? `<section class="bt-card bt-card-accent" id="bt_fixfirst">${cardHead('Fix first', `고칠 것 ${fixes.length}개`, '급한 것부터 전부 보여요. 하나씩 넣고 다시 테스트해 보세요.')}
-          <div class="bt-stack">${fixes.map(fixCard).join('')}</div></section>`
+        ${fixes.length + others.length ? `<section class="bt-card bt-card-accent" id="bt_fixfirst">${cardHead('Fix first', `고칠 것 ${fixes.length + others.length}개`, '넣을 것만 체크하고 아래 버튼을 눌러요. AI가 카드 전체와 로어북을 보고 바꿀 문장을 정하고, 넣기 전에 전부 보여 줘요.')}
+          <div class="bt-stack">${[...fixes, ...others].map(fixCard).join('')}</div>
+          ${others.length ? `<p class="bt-note">‘기준표 밖’ ${others.length}개는 기준표에 없는 문제라 점수에는 안 들어가요. 계속 확인하고 싶으면 “왜 그런지 보기”에서 기준으로 추가해 주세요.</p>` : ''}
+          ${skipped ? `<p class="bt-note">“부분” ${skipped}개는 카드 문제가 아니라 근거가 모자란 기준이라 뺐어요. 대화가 길어지면 다시 채점돼요.</p>` : ''}
+          <div class="bt-dock"><button type="button" class="bt-btn bt-btn-primary bt-btn-wide" id="bt_fix_put">${ico('file-import')}<span></span></button></div></section>`
             : `<section class="bt-card bt-summary">${ico('circle-check')}<div class="bt-prose"><p>${count('partial') ? '카드에서 고칠 문제는 없어요. “부분”은 근거가 모자란 기준이에요. 대화를 더 길게 해서 다시 평가해 보세요.' : '실패하거나 부분 통과한 기준이 없어요.'}</p></div></section>`}`;
     const tail = `
         ${ch && (ch.up.length || ch.down.length) ? `<section class="bt-card bt-crit-changes">${cardHead('', '지난 평가와 달라진 기준')}
@@ -615,14 +659,31 @@ function criteriaResultHtml(entry, prevEntry) {
     return { strip, head, tail };
 }
 
-function bindCriteriaResult(el, r) {
-    const byId = Object.fromEntries(arr(r.criteria).map(x => [x.id, x]));
+function bindCriteriaResult(el, r, time = 0) {
+    const byId = Object.fromEntries([...arr(r.criteria).map(cleanStockFix), ...arr(r.other)].map(x => [x.id, x]));
+    const char = getCurrentCharacter();
+    shownFixes = { avatar: char?.avatar, time };
+    el.querySelectorAll('.bt-fix-pick').forEach(x => x.addEventListener('change', countPickedFixes));
+    el.querySelectorAll('.bt-other-add').forEach(b => b.addEventListener('click', async () => {
+        const x = byId[b.dataset.idx];
+        if (!x || b.classList.contains('disabled') || !char || getCurrentCharacter()?.avatar !== char.avatar) return;
+        const cd = await loadCharData(char);
+        if (!cd.criteria) return;
+        if (!arr(cd.criteria.items).some(it => it.id === x.id)) cd.criteria.items.push({ id: x.id, src: 'custom', on: true, group: '성격·가치관', weight: 2, text: `이 문제가 다시 나오지 않음: ${x.text}`, check: `This problem does not happen again: ${x.text}` });
+        await saveCharData(char, cd);
+        b.classList.add('disabled'); b.querySelector('span').textContent = '추가했어요';
+        renderCriteriaCard(cd); renderBenchNote(cd); refreshCollapsibles();
+        toastr.success('기준표에 넣었어요. 문장은 준비 탭의 평가 기준표에서 고칠 수 있어요. 다음 평가부터 새 기준으로 채점해요.');
+    }));
+    $id('fix_put')?.addEventListener('click', () => openFixPlan(pickedFixes().map(id => byId[id]).filter(Boolean)));
+    countPickedFixes();
+    if (char) loadCharData(char).then(markFixesApplied);
     el.querySelectorAll('.bt-gotomsg').forEach(b => b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); gotoChatMessage(Number(b.dataset.mes), b.dataset.chat || ''); }));
     el.querySelectorAll('.bt-critcopy').forEach(b => b.addEventListener('click', (e) => { e.preventDefault(); copyText(byId[b.dataset.idx]?.fix_paste || ''); }));
     el.querySelectorAll('.bt-critapply').forEach(b => b.addEventListener('click', (e) => {
         e.preventDefault();
         const x = byId[b.dataset.idx];
-        if (x) openApplyDialog({ field: x.fix_where || 'description', text: x.fix_paste, reason: `기준: ${x.text}${x.cause ? ` — 원인: ${x.cause}` : ''}`, target: x });
+        if (x) openFixPlan([x]);
     }));
 }
 

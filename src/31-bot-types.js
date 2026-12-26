@@ -91,7 +91,7 @@ async function grabRoster() {
         ].join('\n');
         const prompt = [
             `[Card]\n${truncate(collectCard(char), 9000)}`,
-            cd.refText ? `[Reference excerpt]\n${truncate(cd.refText, 2500)}` : '',
+            cd.refText ? `[Reference excerpt]\n${gradingRef(cd, getCurrentCharacter()?.name, 4000)}` : '',
             'Now output the JSON.',
         ].filter(Boolean).join('\n\n');
         const r = await requestJson({ system, prompt, profileId: s.evalProfile, maxTokens: 4000, label: '👥 등장인물 찾는 중…' });

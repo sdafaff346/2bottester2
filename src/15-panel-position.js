@@ -510,13 +510,13 @@ function renderResult(entry, prevEntry, cmpNote = '') {
         ${r.strengths?.length ? foldCard('check', '잘 된 점', `${r.strengths.length}개`, renderList(r.strengths, 'bt-list-check')) : ''}
         ${issues && !crit ? `<section class="bt-card">${cardHead('', '수정이 필요한 점')}<div class="bt-stack">${issues}</div></section>` : ''}
         ${sugg ? `<section class="bt-card">${cardHead('', '카드 수정 제안', '복사해서 캐릭터 카드에 붙여넣으세요.')}<div class="bt-stack">${sugg}</div></section>` : ''}
-        ${r.missing_info?.length ? foldCard('book-open', '카드에 빠진 원작 정보', `${r.missing_info.length}개`, renderList(r.missing_info)) : ''}
+        ${r.missing_info?.length ? foldCard('book-open', '카드에 빠진 원작 정보', `${r.missing_info.length}개`, `${renderList(r.missing_info)}<div class="bt-actions"><button type="button" id="bt_missing_put" class="bt-btn">${ico('file-import')}<span>카드에 넣을 문장 만들기</span></button></div><p class="bt-note">AI를 1번 불러요. 넣기 전에 전부 보여 주고, 필요 없는 것은 뺄 수 있어요.</p>`) : ''}
         ${myFunHtml(entry)}
         ${crit ? `<details class="bt-card bt-fold-card bt-scorenotes"><summary>${ico('calculator')}<span>점수를 어떻게 냈나</span>${ico('chevron-down')}</summary>${strictScoreNotes(entry, false)}${cmpHtml}${judgeNote}${wobbleHtml}</details>` : ''}
         <div class="bt-actions bt-actions-end"><button type="button" id="bt_copyall" class="bt-btn">${ico('clipboard')}<span>결과 전체 복사</span></button></div>`;
 
     const el = $id('result');
-    if (crit) bindCriteriaResult(el, r);
+    if (crit) bindCriteriaResult(el, r, entry.time);
     bindMyFun(entry);
     el.querySelectorAll('.bt-copy').forEach(btn => btn.addEventListener('click', () => {
         copyText(arr(r.card_suggestions)[Number(btn.dataset.idx)]?.text || '');
@@ -525,6 +525,7 @@ function renderResult(entry, prevEntry, cmpNote = '') {
         const sg = arr(r.card_suggestions)[Number(btn.dataset.idx)];
         if (sg) openApplyDialog({ field: sg.field, text: sg.text || '', reason: sg.reason || '', target: arr(r.criteria).find(x => x.id === sg.crit) });
     }));
+    $id('missing_put')?.addEventListener('click', () => openFixPlan(arr(r.missing_info).map((x, i) => ({ id: `m${i + 1}`, text: String(x), cause: 'The card does not say this yet. Add it where it fits, short, only as far as it changes a scene.' }))));
     $id('copyall').addEventListener('click', () => copyText(resultToMarkdown(entry)));
     renderNextStep();
 }
@@ -556,6 +557,11 @@ function resultToMarkdown(entry) {
     if (r.criteria?.length) {
         lines.push('## 기준표 결과');
         r.criteria.forEach(c => lines.push(`- [${CRIT_VERDICT[c.verdict]?.label || c.verdict}] ${c.text}${c.evidence ? `\n  - 근거: ${c.evidence}` : ''}${c.cause ? `\n  - 원인: ${c.cause}` : ''}${c.fix_paste ? `\n  - 고칠 문장 (${c.fix_where}): ${c.fix_paste}` : ''}`));
+        lines.push('');
+    }
+    if (r.other?.length) {
+        lines.push('## 기준표 밖에서 찾은 문제');
+        r.other.forEach(x => lines.push(`- ${x.text}\n  - 근거: ${x.evidence}${x.fix_paste ? `\n  - 고칠 문장 (${x.fix_where}): ${x.fix_paste}` : ''}`));
         lines.push('');
     }
     if (r.categories?.length) {

@@ -97,6 +97,16 @@ function dedupUnits(text) {
     return units;
 }
 
+/** Almost the same words, but one says "not" or another number: likely the opposite, not a repeat (v4.31.0). */
+function saysOtherwise(a, b) {
+    const no = (t) => /\b(?:not|never|no|without|cannot|hardly|rarely|refuses?)\b|n['’]t\b|않|안\s|못\s|못하|없|아니|ない|ません|ず(?:に|、)|[不没沒]/i.test(String(t));
+    const nums = (t) => (String(t).match(/\d+/g) || []).join(',');
+    return no(a) !== no(b) || nums(a) !== nums(b);
+}
+
+/** Ticked from the start: the same text, or close enough and not saying something else. */
+const dupTicked = (r) => r.how !== 'similar' || (r.score >= 0.85 && !r.differs);
+
 function findDuplicates(targetText, otherText, charName) {
     const other = dedupUnits(otherText).map(u => ({ ...u, n: dedupNorm(u.text, charName) })).filter(u => u.n);
     const otherAll = dedupNorm(otherText, charName);
@@ -110,16 +120,34 @@ function findDuplicates(targetText, otherText, charName) {
             if (d > score) { score = d; best = o; }
         }
         if (score >= 0.999) rows.push({ ...u, match: best.text, how: 'same' });
-        else if (score >= 0.72) rows.push({ ...u, match: best.text, how: 'similar', score });
+        else if (score >= 0.72) rows.push({ ...u, match: best.text, how: 'similar', score, differs: saysOtherwise(u.text, best.text) });
         else if (u.kind === 'item' && n.length >= 2 && n.length <= 20 && otherAll.includes(n)) rows.push({ ...u, match: '', how: 'contained' });
     }
     return rows;
 }
 
-/** Removes the given spans and tidies leftover commas, bullets and blank lines. */
+/** Removes the given spans and tidies what is left of those lines. Every other line stays exactly as it was (v4.31.0). */
 function removeSpans(text, spans) {
     let t = String(text);
+    let last = -1; // start of the line edited last (spans go from the end to the beginning)
+    const tidy = (ls) => {
+        if (ls < 0) return;
+        const nl = t.indexOf('\n', ls);
+        const le = nl === -1 ? t.length : nl;
+        const line = t.slice(ls, le);
+        const lead = line.match(/^[ \t]*/)[0];
+        const next = line.slice(lead.length)
+            .replace(/[ \t]+([,，、.。])/g, '$1')
+            .replace(/([,，、])\s*(?=[,，、])/g, '')
+            .replace(/([:：])\s*[,，、]\s*/g, '$1 ')
+            .replace(/[,，、]\s*$/, '')
+            .replace(/[ \t]{2,}/g, ' ')
+            .replace(/[ \t]+$/, '');
+        t = t.slice(0, ls) + (/^[-*•]?$/.test(next) ? '' : lead + next) + t.slice(le);
+    };
     for (const sp of [...spans].sort((a, b) => b.start - a.start)) {
+        const at = t.lastIndexOf('\n', sp.start - 1) + 1;
+        if (last !== at) { tidy(last); last = at; }
         let s = sp.start; let e = sp.end;
         if (sp.kind === 'item') {
             const after = t.slice(e).match(/^\s*[,，、]\s*/);
@@ -130,19 +158,26 @@ function removeSpans(text, spans) {
         const ls = t.lastIndexOf('\n', s - 1) + 1;
         const leRaw = t.indexOf('\n', e);
         const le = leRaw === -1 ? t.length : leRaw;
-        if (!t.slice(ls, s).replace(/^[ \t]*(?:[-*•][ \t]*)?/, '').trim() && !t.slice(e, le).trim()) { s = ls; e = leRaw === -1 ? t.length : le + 1; }
+        if (!t.slice(ls, s).replace(/^[ \t]*(?:[-*•][ \t]*)?/, '').trim() && !t.slice(e, le).trim()) {
+            s = ls; e = leRaw === -1 ? t.length : le + 1;
+            // the blank lines above and below the removed line become one
+            if (/(?:^|\n)[ \t]*\n$/.test(t.slice(0, s))) { const gap = t.slice(e).match(/^[ \t]*\n/); if (gap) e += gap[0].length; }
+            last = -1;
+        }
         t = t.slice(0, s) + t.slice(e);
     }
-    return t
-        .replace(/[ \t]+([,，、.。])/g, '$1')
-        .replace(/([,，、])\s*(?=[,，、])/g, '')
-        .replace(/([:：])\s*[,，、]\s*/g, '$1 ')
-        .replace(/[,，、]\s*$/gm, '')
-        .replace(/^[ \t]*[-*•][ \t]*$/gm, '')
-        .replace(/[ \t]{2,}/g, ' ')
-        .replace(/[ \t]+$/gm, '')
-        .replace(/\n{3,}/g, '\n\n')
-        .trim();
+    tidy(last);
+    return t.trim();
+}
+
+/** Things to look at before an AI-cleaned text goes in: it was asked to delete only (v4.31.0). */
+function cleanedChecks(orig, cleaned) {
+    const have = quoteKey(orig);
+    const added = mergeTokens(cleaned).map(x => x.trim()).filter(x => quoteKey(x).length >= 6 && !have.includes(quoteKey(x)));
+    return [
+        added.length ? `원문에 없던 문장 ${added.length}개가 생겼어요: ${added.slice(0, 2).map(x => `“${truncate(x, 60)}”`).join(', ')}` : '',
+        ...DIET_MACROS.map(([m, re]) => { const n = (orig.match(re) || []).length - (cleaned.match(re) || []).length; return n > 0 ? `${m} 표시가 ${n}개 줄었어요` : ''; }),
+    ].filter(Boolean);
 }
 
 function dedupSideKey() {
@@ -183,7 +218,7 @@ function findLoreDuplicates(sideKey, char, entries) {
         for (const e of entries) {
             for (const r of findDuplicates(e.content, card, char.name)) {
                 if (r.how === 'contained') continue; // single words inside a whole card are too loose here
-                rows.push({ ...r, entry: e, where: 'Description·Personality', checked: r.how !== 'similar' || r.score >= 0.85 });
+                rows.push({ ...r, entry: e, where: 'Description·Personality', checked: dupTicked(r) });
             }
         }
     } else if (sideKey === 'desc_lore') {
@@ -198,7 +233,7 @@ function findLoreDuplicates(sideKey, char, entries) {
             }
         }
         for (const r of [...best.values()].sort((a, b) => a.start - b.start)) {
-            rows.push({ ...r, matchEntry: r.entry, entry: null, where: `로어북: ${r.entry.name}`, keywordOnly: !r.entry.constant, checked: r.entry.constant && (r.how !== 'similar' || r.score >= 0.85) });
+            rows.push({ ...r, matchEntry: r.entry, entry: null, where: `로어북: ${r.entry.name}`, keywordOnly: !r.entry.constant, checked: r.entry.constant && dupTicked(r) });
         }
     } else if (sideKey === 'lore_lore') {
         for (let j = 1; j < entries.length; j++) {
@@ -209,7 +244,7 @@ function findLoreDuplicates(sideKey, char, entries) {
                     const k = `${r.start}:${r.end}`;
                     if (taken.has(k)) continue;
                     taken.add(k);
-                    rows.push({ ...r, entry: entries[j], where: `로어북: ${entries[i].name}`, matchEntry: entries[i], checked: r.how !== 'similar' || r.score >= 0.85 });
+                    rows.push({ ...r, entry: entries[j], where: `로어북: ${entries[i].name}`, matchEntry: entries[i], checked: dupTicked(r) });
                 }
             }
         }
@@ -233,7 +268,7 @@ async function runDedupFind() {
     } else {
         const { targetText, otherText } = dedupTexts();
         if (!targetText.trim() || !otherText.trim()) { toastr.info(`${!targetText.trim() ? FIELD_LABEL[side.target] : FIELD_LABEL[side.other]} 칸이 비어 있어서 겹칠 내용이 없어요`); return; }
-        const rows = findDuplicates(targetText, otherText, char.name).map(r => ({ ...r, checked: r.how !== 'similar' || r.score >= 0.85 }));
+        const rows = findDuplicates(targetText, otherText, char.name).map(r => ({ ...r, checked: dupTicked(r) }));
         dedupState = { char: char.avatar, sideKey, side, targetText, otherText, rows, ai: null, time: Date.now() };
     }
     const n = dedupState.rows.length;
@@ -242,7 +277,20 @@ async function runDedupFind() {
     scrollPanelTo($id('dedup_result'));
 }
 
-function loreRefBlock(entries, { maxEach = 900 } = {}) {
+/** Lorebook entries in groups that fit one request; nothing is cut inside an entry. */
+function loreBatches(entries, max = 30000) {
+    const out = [];
+    let size = 0;
+    for (const e of entries) {
+        if (!out.length || size + e.content.length > max) { out.push([]); size = 0; }
+        out.at(-1).push(e);
+        size += e.content.length;
+    }
+    return out;
+}
+const DEDUP_BATCHES = 4;
+
+function loreRefBlock(entries, { maxEach = 3000 } = {}) {
     return entries.map(e => `<entry uid="${e.uid}" book="${e.book}" type="${e.constant ? 'constant (sent every turn)' : `keyword-triggered (sent only when these appear in chat: ${e.keys.slice(0, 6).join(', ') || 'none'})`}" name="${e.name.replace(/"/g, "'")}">\n${truncate(e.content, maxEach)}\n</entry>`).join('\n');
 }
 
@@ -277,7 +325,7 @@ async function runDedupAi() {
     updateRunState();
     try {
         if (sideKey === 'lore') {
-            const editable = entries.filter(e => e.editable).slice(0, 40);
+            const editable = entries.filter(e => e.editable);
             if (!editable.length) throw new Error('고칠 수 있는 로어북 항목이 없어요 (카드 내장 로어북은 가져온 뒤에 고칠 수 있어요)');
             const system = [
                 'You remove duplicated content from SillyTavern lorebook (World Info) entries. The character card\'s Description and Personality are sent to the model EVERY turn, so anything a lorebook entry repeats from them is paid twice whenever the entry fires.',
@@ -296,21 +344,30 @@ async function runDedupAi() {
                 '</removed>',
                 'If nothing is duplicated, output just <removed></removed>.',
             ].filter(Boolean).join('\n');
-            const prompt = `[Description — keep as is, reference only]\n${desc}\n\n[Personality — keep as is, reference only]\n${pers}\n\n[Lorebook entries — TARGETS to clean]\n${loreRefBlock(editable, { maxEach: 4000 })}`;
-            const inTok = await countTokens(editable.map(e => e.content).join('\n'));
-            const raw = await withTimer('🧹 로어북에서 카드와 겹치는 내용 찾는 중…', requestTagged({ system: withCustom(system, 'diet'), prompt, maxTokens: Math.round(inTok * 2) + 2500, lastTag: 'removed', label: '🧹 로어북 중복 정리' }));
+            const batches = loreBatches(editable);
+            const todo = batches.slice(0, DEDUP_BATCHES);
+            const left = batches.slice(DEDUP_BATCHES).flat().length;
             const changed = [];
+            const removed = [];
+            let answered = false;
+            for (const [bi, batch] of todo.entries()) {
+            if (stopRequested) throw new Error('중단됨');
+            const prompt = `[Description — keep as is, reference only]\n${desc}\n\n[Personality — keep as is, reference only]\n${pers}\n\n[Lorebook entries — TARGETS to clean]\n${loreRefBlock(batch, { maxEach: Infinity })}`;
+            const inTok = await countTokens(batch.map(e => e.content).join('\n'));
+            const raw = await withTimer(`🧹 로어북에서 카드와 겹치는 내용 찾는 중…${todo.length > 1 ? ` (${bi + 1}/${todo.length})` : ''}`, requestTagged({ system: withCustom(system, 'diet'), prompt, maxTokens: Math.round(inTok * 2) + 2500, lastTag: 'removed', label: '🧹 로어북 중복 정리' }));
             const re = /<entry\s+uid="([^"]*)"(?:\s+book="([^"]*)")?[^>]*>([\s\S]*?)<\/entry>/gi;
             let m;
             while ((m = re.exec(raw))) {
-                const e = editable.find(x => String(x.uid) === m[1] && (!m[2] || x.book === m[2])) || editable.find(x => String(x.uid) === m[1]);
+                const e = batch.find(x => String(x.uid) === m[1] && (!m[2] || x.book === m[2])) || batch.find(x => String(x.uid) === m[1]);
                 const next = m[3].replace(/^\n+|\n+$/g, '');
-                if (!e || next.trim() === e.content.trim()) continue;
-                changed.push({ entry: e, cleaned: next, before: await countTokens(e.content), after: await countTokens(next) });
+                if (!e || next.trim() === e.content.trim() || changed.some(x => x.entry === e)) continue;
+                changed.push({ entry: e, cleaned: next, checks: cleanedChecks(e.content, next), before: await countTokens(e.content), after: await countTokens(next) });
             }
-            const removed = tagLines(raw, 'removed');
-            if (!changed.length && !/<removed>/i.test(raw)) throw new Error('결과가 비어 있어요');
-            dedupState = { char: char.avatar, sideKey, side, rows: [], entries, ai: { entries: changed, removed, before: changed.reduce((a, x) => a + x.before, 0), after: changed.reduce((a, x) => a + x.after, 0) }, time: Date.now() };
+            removed.push(...tagLines(raw, 'removed'));
+            answered = answered || /<removed>/i.test(raw);
+            }
+            if (!changed.length && !answered) throw new Error('결과가 비어 있어요');
+            dedupState = { char: char.avatar, sideKey, side, rows: [], entries, ai: { entries: changed, removed, left, before: changed.reduce((a, x) => a + x.before, 0), after: changed.reduce((a, x) => a + x.after, 0) }, time: Date.now() };
             renderDedup();
             setStatus(changed.length ? `✅ 로어북 중복 정리 완료 — 항목 ${changed.length}개 · ${dedupState.ai.before.toLocaleString()} → ${dedupState.ai.after.toLocaleString()} 토큰` : '✅ 로어북에 카드와 겹치는 내용이 없어요');
             scrollPanelTo($id('dedup_ai_view'));
@@ -350,7 +407,7 @@ async function runDedupAi() {
         dedupState = {
             char: char.avatar, sideKey, side, targetText, otherText, entries,
             rows: dedupState?.char === char.avatar && dedupState.sideKey === sideKey ? dedupState.rows : [],
-            ai: { cleaned, removed: tagLines(raw, 'removed'), before: inTok, after: await countTokens(cleaned) }, time: Date.now(),
+            ai: { cleaned, checks: cleanedChecks(targetText, cleaned), removed: tagLines(raw, 'removed'), before: inTok, after: await countTokens(cleaned) }, time: Date.now(),
         };
         renderDedup();
         setStatus(`✅ 중복 정리 완료 — ${T} ${inTok.toLocaleString()} → ${dedupState.ai.after.toLocaleString()} 토큰`);
@@ -370,22 +427,29 @@ const DEDUP_HOW = { same: '같음', similar: '거의 같음', contained: '이미
 
 /**
  * Writes new content into several lorebook entries after one confirmation.
- * Every entry is logged on its own, so 적용 기록 can undo them one by one.
+ * Every entry is logged on its own, tied together by `group`: compared and confirmed as one change (v4.31.0).
  */
 async function applyLoreContents(edits, { tag = '중복 정리', note = '' } = {}) {
     const char = getCurrentCharacter();
     const c = ctx();
     if (!char || !edits.length) return false;
+    if (verifying || running) { toastr.warning('지금은 테스트·검증이 진행 중이에요. 끝난 뒤 적용해 주세요.'); return false; }
+    let verify = false;
     if (c.callGenericPopup) {
         const wrap = document.createElement('div');
         wrap.className = 'bt-apply-dialog';
         wrap.innerHTML = `<h3>로어북 항목 ${edits.length}개 바꾸기</h3>
             <p class="bt-apply-note">아래 항목의 내용을 고쳐요. 원래 내용은 백업돼서 <b>도구 → 적용 기록</b>에서 항목마다 되돌릴 수 있어요.</p>
             ${note ? `<p class="bt-apply-reason">${escapeHtml(note)}</p>` : ''}
-            <ul class="bt-apply-list">${edits.map(x => `<li>${escapeHtml(loreLabel(x.entry))}${x.entry.book ? ` <small>· ${escapeHtml(x.entry.book)}</small>` : ''}${x.next.trim() ? '' : ' <b>(내용이 전부 지워져요)</b>'}</li>`).join('')}</ul>`;
+            <ul class="bt-apply-list">${edits.map(x => `<li>${escapeHtml(loreLabel(x.entry))}${x.entry.book ? ` <small>· ${escapeHtml(x.entry.book)}</small>` : ''}${x.next.trim() ? '' : ' <b>(내용이 전부 지워져요)</b>'}</li>`).join('')}</ul>
+            <label class="bt-apply-verify"><input type="checkbox" class="bt-apply-vcheck" ${getSettings().verifyAfterApply ? 'checked' : ''}> 적용한 뒤 <b>수정 전·후를 한 번에 비교</b>하기</label>`;
         const res = await c.callGenericPopup(wrap, c.POPUP_TYPE.CONFIRM, '', { okButton: '적용', cancelButton: '취소', allowVerticalScrolling: true });
         if (res !== c.POPUP_RESULT.AFFIRMATIVE && res !== true && res !== 1) return false;
+        verify = !!wrap.querySelector('.bt-apply-vcheck')?.checked;
+        if (getCurrentCharacter()?.avatar !== char.avatar) { toastr.warning('그사이 캐릭터가 바뀌어서 적용하지 않았어요'); return false; }
     }
+    const group = Date.now();
+    const base = await changeBase(char);
     const byBook = new Map();
     for (const x of edits) byBook.set(x.entry.book, [...(byBook.get(x.entry.book) || []), x]);
     let done = 0; const skipped = [];
@@ -399,7 +463,7 @@ async function applyLoreContents(edits, { tag = '중복 정리', note = '' } = {
                 const before = String(e.content || '');
                 if (before !== x.entry.content) { skipped.push(x.entry.name); continue; } // changed since the check
                 e.content = x.next;
-                logs.push({ kind: 'lore-edit', label: `로어북: ${x.entry.name} (${tag})`, world: book, uid: x.entry.uid, before, after: x.next });
+                logs.push({ kind: 'lore-edit', label: `로어북: ${x.entry.name} (${tag})`, world: book, uid: x.entry.uid, before, after: x.next, group });
             }
             if (!logs.length) continue;
             await saveWorld(book, data);
@@ -408,10 +472,12 @@ async function applyLoreContents(edits, { tag = '중복 정리', note = '' } = {
         }
     } catch (e) {
         btError(`적용 실패: ${e.message}`);
+        await tieGroup(char, group, base, { goal: 'same' });
         return done > 0;
     }
     if (skipped.length) toastr.warning(`그사이 내용이 바뀐 항목은 건너뛰었어요: ${skipped.slice(0, 4).join(', ')}${skipped.length > 4 ? ' 외' : ''}. 다시 찾아 주세요.`, '', { timeOut: 8000 });
     if (done) toastr.success(`로어북 항목 ${done}개를 고쳤어요 (원본 백업됨)`);
+    await tieGroup(char, group, base, { verify, goal: 'same' });
     return done > 0;
 }
 
@@ -437,6 +503,7 @@ function renderDedup() {
                 ${loreTarget ? `<span class="bt-dedup-entry">${ico('book')} ${escapeHtml(loreLabel(r.entry))}${locked ? ' · 카드 내장이라 여기서 못 고쳐요' : ''}</span>` : ''}
                 <span class="bt-dedup-head"><span class="bt-tag bt-dedup-${r.how}">${DEDUP_HOW[r.how]}</span><b>${escapeHtml(r.text)}</b></span>
                 ${r.match ? `<small>${escapeHtml(r.matchEntry ? loreLabel(r.matchEntry) : (r.where || O))}: ${escapeHtml(truncate(r.match, 160))}</small>` : `<small>${escapeHtml(O)} 문장 안에 이미 있는 단어예요</small>`}
+                ${r.differs ? '<small class="bt-dedup-warn">숫자나 “아니다”가 서로 달라요. 뜻이 반대일 수 있으니 확인하고 체크하세요</small>' : ''}
                 ${r.keywordOnly ? '<small class="bt-dedup-warn">키워드 항목에만 있어요 — 여기서 지우면 키워드가 나올 때만 들어가요</small>' : ''}
             </span>
         </label>`;
@@ -446,6 +513,7 @@ function renderDedup() {
     const aiHtml = !ai ? '' : aiLore ? `<section class="bt-card">
             <div class="bt-diet-head"><h4>${ico('wand-magic-sparkles')} AI 중복 정리 · 로어북</h4><span class="bt-diet-tok">${ai.before.toLocaleString()} → <b>${ai.after.toLocaleString()}</b> <span class="bt-delta ${ai.after < ai.before ? 'up' : ''}">−${Math.max(0, ai.before - ai.after)}</span></span></div>
             ${ai.removed.length ? `<div class="bt-diet-removed"><span>지운 내용 (카드에 이미 있음)</span>${renderList(ai.removed)}</div>` : ''}
+            ${ai.left ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} 로어북이 아주 길어서 뒤쪽 항목 ${ai.left}개는 보지 못했어요. 적용한 뒤 다시 누르거나 “같은 문장 찾기”를 써 주세요.</p>` : ''}
             ${ai.entries.length ? ai.entries.map((x, i) => `
                 <label class="bt-fixcheck bt-dedup-row">
                     <input type="checkbox" class="bt-dedup-ai-check" value="${i}" checked>
@@ -453,6 +521,7 @@ function renderDedup() {
                     <span class="bt-dedup-body">
                         <span class="bt-dedup-entry">${ico('book')} ${escapeHtml(loreLabel(x.entry))} <span class="bt-muted">· ${x.before.toLocaleString()} → ${x.after.toLocaleString()} 토큰</span></span>
                         <details class="bt-disclosure bt-disclosure-sm"><summary><span>원래 내용 보기</span>${ico('chevron-down')}</summary><pre class="bt-paste">${escapeHtml(x.entry.content)}</pre></details>
+                        ${x.checks?.length ? `<small class="bt-dedup-warn">${escapeHtml(x.checks.join(' / '))}</small>` : ''}
                         <pre class="bt-paste bt-diet-out">${escapeHtml(x.cleaned) || '<i>(전부 지워짐)</i>'}</pre>
                     </span>
                 </label>`).join('') : '<p class="bt-note">카드와 겹치는 내용이 없었어요.</p>'}
@@ -461,6 +530,7 @@ function renderDedup() {
             <div class="bt-diet-head"><h4>${ico('wand-magic-sparkles')} AI 중복 정리 · ${escapeHtml(T)}</h4><span class="bt-diet-tok">${ai.before.toLocaleString()} → <b>${ai.after.toLocaleString()}</b> <span class="bt-delta ${ai.after < ai.before ? 'up' : ''}">−${Math.max(0, ai.before - ai.after)}</span></span></div>
             ${ai.removed.length ? `<div class="bt-diet-removed"><span>지운 내용 (${escapeHtml(O)}에 이미 있음)</span>${renderList(ai.removed)}</div>` : '<p class="bt-note">겹치는 내용이 없었어요.</p>'}
             <details class="bt-disclosure bt-disclosure-sm"><summary><span>원래 ${escapeHtml(T)} 보기</span>${ico('chevron-down')}</summary><pre class="bt-paste">${escapeHtml(d.targetText)}</pre></details>
+            ${ai.checks?.length ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} ${escapeHtml(ai.checks.join(' / '))}</p>` : ''}
             <pre class="bt-paste bt-diet-out">${escapeHtml(ai.cleaned)}</pre>
             <div class="bt-actions bt-actions-end">
                 <button type="button" id="bt_dedup_ai_copy" class="bt-btn bt-btn-sm">${ico('copy')}<span>복사</span></button>
@@ -500,7 +570,7 @@ function renderDedup() {
             if (ok) { refreshDietList(); dedupState = null; renderDedup(); }
             return;
         }
-        const ok = await applyReplace({ kind: 'field', field: d.side.target, label: T }, ai.cleaned, { tag: '중복 정리', note: `${O}와 겹치는 내용을 뺐어요.` });
+        const ok = await applyReplace({ kind: 'field', field: d.side.target, label: T }, ai.cleaned, { tag: '중복 정리', expect: d.targetText, note: `${O}와 겹치는 내용을 뺐어요.` });
         if (ok) { runDoctorLocal(true); refreshDietList(); dedupState = null; renderDedup(); }
     });
 }

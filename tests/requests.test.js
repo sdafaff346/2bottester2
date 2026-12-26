@@ -4,7 +4,7 @@ const assert = require('assert');
 const { load } = require('./harness');
 
 test('v4.11.2: 줄인 답 길이는 그 연결·그 작업에만', async () => {
-    const f = await load(['tokenCeilings?', 'EMPTY_ANSWER_MSG', 'stripReasoning', 'callLLM', 'afterRunEnded'], `
+    const f = await load(['tokenCeilings?', 'EMPTY_ANSWER_MSG', 'stripReasoning', 'truncate', 'accessProblem', 'callLLM', 'afterRunEnded'], `
         const LOG = ''; let stopRequested = false; const RATE_LIMIT_RE = /429/; const RATE_LIMIT_MSG = ''; const waitWithSkip = async () => {};
         const TOKEN_STEPS = [64000, 32000, 16000, 8192, 4096];
         const console = { warn() {}, log() {} };

@@ -21,6 +21,22 @@ function thinLines(lines, budget) {
     return out;
 }
 
+/** v4.31.0: long text cut to a budget: pieces from the beginning, the middle and the end, not just the beginning. */
+function spreadText(text, max, pieces = 5) {
+    const t = String(text || '').trim();
+    if (t.length <= max) return t;
+    const n = Math.max(2, Math.min(pieces, Math.floor(max / 500)));
+    const size = Math.max(50, Math.floor(max / n) - 10);
+    return Array.from({ length: n }, (_, i) => {
+        let a = Math.floor(i * (t.length - size) / (n - 1));
+        let b = a + size;
+        // start and end at a line or sentence when one is near
+        if (a > 0) { const m = /[\n.!?。！？]\s*/.exec(t.slice(a, a + size / 4)); if (m) a += m.index + m[0].length; }
+        if (b < t.length) { const cut = Math.max(...['\n', '.', '。', '!', '?'].map(c => t.lastIndexOf(c, b))); if (cut > a + size / 2) b = cut + 1; }
+        return t.slice(a, b).trim();
+    }).join('\n[…]\n');
+}
+
 const refLimit = () => Number(getSettings().refMaxChars) || 15000;
 
 /** The reference every grading step reads: all of it when it fits, else the notes and scenes read from the whole of it. */
@@ -28,11 +44,11 @@ function gradingRef(cd, name, max = refLimit()) {
     const ref = String(cd?.refText || '').trim();
     if (ref.length <= max) return ref;
     const got = splitSource(ref).map(p => cd?.sourceRead?.[readKey(name, p)]);
-    if (got.some(x => !x)) return truncate(ref, max);
+    if (got.some(x => !x)) return spreadText(ref, max);
     const { scenes, notes } = mergeReadings(got);
     const s = thinLines(scenes.map(x => `- ${sceneText(x)}`), max * 0.45);
     const n = thinLines(notes.map(x => `- ${x}`), max * 0.95 - s.join('\n').length);
-    return [n.length ? `(Notes from the whole material)\n${n.join('\n')}` : '', s.length ? `(Scenes: situation → reaction → real line)\n${s.join('\n')}` : ''].filter(Boolean).join('\n\n') || truncate(ref, max);
+    return [n.length ? `(Notes from the whole material)\n${n.join('\n')}` : '', s.length ? `(Scenes: situation → reaction → real line)\n${s.join('\n')}` : ''].filter(Boolean).join('\n\n') || spreadText(ref, max);
 }
 
 /** AI calls needed before the sheet can be written from the whole material (0 = it fits, or was read before). */
@@ -49,11 +65,11 @@ function creatorBasisText(cd) {
     ].filter(Boolean).join('\n');
 }
 
-const CORE_MAX = 7;
+const CORE_MAX = 10;
 const CORE_MIN = 5;
 
 /**
- * The AI's criteria → at most 7, each with a proven source. Where the quote is really found decides the basis, not what
+ * The AI's criteria → at most 10, each with a proven source. Where the quote is really found decides the basis, not what
  * the AI says. Criteria without a source are used only when fewer than 5 have one, and then stay open ("").
  */
 function coreCriteria(list, { canon = '', creator = '' } = {}) {

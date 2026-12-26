@@ -53,9 +53,13 @@ const WHOLE_FUN_DEFAULT = [
     '첫 메시지가 구체적인 상황 한가운데서 시작해 유저가 반응할 거리로 끝난다',
 ];
 // lorebook text sent to the reviewer (constant entries first), original text per rewrite call, rewrite calls at most
-const WHOLE_LORE_CHARS = 14000;
+const WHOLE_LORE_CHARS = 24000;
+const WHOLE_LORE_ENTRY = 4000;
 const WHOLE_BUNDLE_CHARS = 9000;
 const WHOLE_MAX_BUNDLES = 3;
+
+/** Fingerprint of everything that was checked: tells whether the card or a lorebook changed since. */
+const wholeHash = (parts) => hashText(parts.map(p => `${p.id}\n${p.text.trim()}\n${arr(p.keys).join(',')}`).join('\n\n'));
 
 let wholeState = { parts: [], check: null, fixes: null };
 
@@ -107,7 +111,7 @@ function wholeLoreSplit(parts) {
     const skipped = [];
     let used = 0;
     for (const p of lore) {
-        const len = Math.min(p.text.length, 1500);
+        const len = Math.min(p.text.length, WHOLE_LORE_ENTRY);
         if (used + len > WHOLE_LORE_CHARS) { skipped.push(p); continue; }
         used += len;
         sent.push(p);
@@ -115,7 +119,7 @@ function wholeLoreSplit(parts) {
     return { sent, skipped };
 }
 
-function wholePartBlock(p, max = 4000) {
+function wholePartBlock(p, max = p.kind === 'lore' ? WHOLE_LORE_ENTRY : 30000) {
     const head = p.kind === 'lore'
         ? `### [${p.id}] ${p.label} (${p.cost === 'lorec' ? 'constant — sent every turn' : `keywords: ${p.keys.slice(0, 6).join(', ') || 'none'}`})`
         : `### [${p.id}] ${p.label}${p.editable ? '' : ' (read only)'}`;
@@ -236,12 +240,13 @@ async function runWholeCheck() {
             'Now output the JSON.',
         ].filter(Boolean).join('\n\n');
         const raw = await requestJsonComplete({ system: wholeCheckSystem(cd, funRules), prompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '🧩 카드 전체 검사 중…', expect: ['parts'] });
-        const result = { ...wholeResult(parts, raw, funRules), time: Date.now(), skipped: skipped.length };
+        const result = { ...wholeResult(parts, raw, funRules), time: Date.now(), hash: wholeHash(parts), skipped: skipped.length };
         if (!result.parts.length) throw new Error('AI가 칸을 하나도 채점하지 않았어요. 다시 검사하거나 평가용 연결을 다른 모델로 바꿔 주세요.');
-        wholeState = { parts, check: result, fixes: null };
         const cd2 = await loadCharData(char);
         cd2.wholeCheck = result;
         await saveCharData(char, cd2);
+        if (getCurrentCharacter()?.avatar !== char.avatar) { setStatus('✅ 카드 전체 검사를 끝내고 저장했어요. 그 캐릭터를 열면 보여요'); return; }
+        wholeState = { parts, check: result, fixes: null };
         renderWholeCheck();
         setStatus(`✅ 카드 전체 검사 완료 — 카드 ${pctText(result.overall)} · 재미 ${pctText(result.funScore)}`);
         setMinimized(false);
@@ -326,13 +331,13 @@ async function runWholeFix() {
             const plan = check.plan.filter(x => inBundle.has(x.id) || x.id === 'new_lore').map(x => `- (${x.priority}) [${x.id}] ${x.what}${x.why ? ` — ${x.why}` : ''}`).join('\n');
             const others = parts.filter(p => !inBundle.has(p.id) && p.text.trim() && (p.kind !== 'lore' || p.cost === 'lorec'));
             const prompt = [
-                String(cd.refText || '').trim() ? `[Reference material (excerpt)]\n${truncate(cd.refText, 5000)}` : '',
+                String(cd.refText || '').trim() ? `[Reference material]\n${gradingRef(cd, char.name)}` : '',
                 String(cd.authorNote || '').trim() ? `[Creator's note — intentional AU changes]\n${cd.authorNote}` : '',
                 `[Review of these parts]\n${review}`,
                 cross ? `[Problems between parts]\n${cross}` : '',
                 plan ? `[Plan]\n${plan}` : '',
-                others.length ? `[Other parts of the card — context only, do not output them]\n${others.map(p => wholePartBlock(p, 1200)).join('\n\n')}` : '',
-                `[Parts to rewrite]\n${bundle.map(p => wholePartBlock(p, 20000)).join('\n\n')}`,
+                others.length ? `[Other parts of the card — context only, do not output them]\n${others.map(p => wholePartBlock(p, 2500)).join('\n\n')}` : '',
+                `[Parts to rewrite]\n${bundle.map(p => wholePartBlock(p, Infinity)).join('\n\n')}`,
                 'Now output the JSON.',
             ].filter(Boolean).join('\n\n');
             try {
@@ -363,6 +368,7 @@ async function runWholeFix() {
                 if (e.message === '중단됨') throw e;
                 fixes.errors.push(`${bundle.map(p => p.label).join(', ')}: ${e.message}`);
             }
+            if (getCurrentCharacter()?.avatar !== char.avatar) throw new Error('그사이 다른 캐릭터로 바뀌었어요');
             wholeState.fixes = fixes;
             renderWholeFixes();
         }
@@ -380,7 +386,7 @@ async function runWholeFix() {
 }
 
 /** Replaces a lorebook entry's keys (undoable from the apply log). */
-async function applyLoreKeySet(part, keys) {
+async function applyLoreKeySet(part, keys, group = 0) {
     const char = getCurrentCharacter();
     const data = await loadWorld(part.book);
     const e = data?.entries?.[part.uid];
@@ -389,30 +395,36 @@ async function applyLoreKeySet(part, keys) {
     e.key = [...keys];
     await saveWorld(part.book, data);
     try { ctx().reloadWorldInfoEditor?.(part.book, true); } catch { /* optional */ }
-    await logApply(char, { kind: 'lore-keys', label: `로어북 키워드: ${part.label.replace(/^로어북: /, '')} (함께 고치기)`, world: part.book, uid: part.uid, before, after: e.key });
+    await logApply(char, { kind: 'lore-keys', label: `로어북 키워드: ${part.label.replace(/^로어북: /, '')} (함께 고치기)`, world: part.book, uid: part.uid, before, after: e.key, ...(group ? { group } : {}) });
 }
 
 /** Applies one rewritten part. ask=false skips the per-item confirm (used by "apply all"). */
-async function applyWholePart(fx, { ask = true } = {}) {
+async function applyWholePart(fx, { ask = true, group = 0 } = {}) {
     const p = fx.part;
+    // new text and new keywords of one entry are one change
+    const char = getCurrentCharacter();
+    const own = !group && p.kind === 'lore' && fx.keys.length ? Date.now() : 0;
+    const base = own ? await changeBase(char) : null;
+    const opts = { tag: '함께 고치기', noun: '고친 내용', ask, expect: p.text, group: group || own };
     const note = [fx.changes.join(' / '), dietCheckNote(fx)].filter(Boolean).join('\n');
     const ok = p.kind === 'lore'
-        ? await applyReplace({ kind: 'lore', world: p.book, uid: p.uid, label: p.label }, fx.text, { tag: '함께 고치기', noun: '고친 내용', note, ask })
-        : await applyReplace({ kind: 'field', field: p.field, label: p.label }, fx.text, { tag: '함께 고치기', noun: '고친 내용', note, ask });
+        ? await applyReplace({ kind: 'lore', world: p.book, uid: p.uid, label: p.label }, fx.text, { ...opts, note })
+        : await applyReplace({ kind: 'field', field: p.field, label: p.label }, fx.text, { ...opts, note });
     if (ok && p.kind === 'lore' && fx.keys.length) {
-        try { await applyLoreKeySet(p, fx.keys); } catch (e) { btError(`키워드 적용 실패: ${e.message}`); }
+        try { await applyLoreKeySet(p, fx.keys, group || own); } catch (e) { btError(`키워드 적용 실패: ${e.message}`); }
     }
     if (ok) fx.applied = true;
+    if (ok && own) await tieGroup(char, own, base, { verify: ok.verify });
     return !!ok;
 }
 
-async function applyWholeNewLore(nl) {
+async function applyWholeNewLore(nl, group = 0) {
     const char = getCurrentCharacter();
     const world = await resolveCharWorld(char);
     if (!world) { toastr.warning('이 캐릭터에 연결된 로어북이 없어요. 캐릭터 편집 화면의 🌐 버튼으로 연결한 뒤 다시 적용하세요.'); return false; }
     try {
         const uid = await addLoreEntry(world, { comment: nl.name, keys: nl.keys, content: nl.content });
-        await logApply(char, { kind: 'lore', label: `로어북: ${nl.name} (함께 고치기)`, world, uid, after: nl.content });
+        await logApply(char, { kind: 'lore', label: `로어북: ${nl.name} (함께 고치기)`, world, uid, keys: nl.keys, after: nl.content, ...(group ? { group } : {}) });
         nl.applied = true;
         toastr.success(`“${world}” 로어북에 새 항목을 추가했어요`);
         return true;
@@ -426,16 +438,32 @@ async function applyWholeAll() {
     const lore = fx.newLore.filter(x => !x.applied);
     if (!todo.length && !lore.length) { toastr.info('적용할 게 남아 있지 않아요'); return; }
     const c = ctx();
+    const char = getCurrentCharacter();
+    const s = getSettings();
+    let verify = false;
     if (c.callGenericPopup) {
+        if (!await settleOpenChange(char)) return;
         const list = [...todo.map(x => x.part.label), ...lore.map(x => `새 로어북: ${x.name}`)];
-        const res = await c.callGenericPopup(`<h3>한꺼번에 적용할까요?</h3><p>${list.map(escapeHtml).join('<br>')}</p><p>모두 백업돼서 적용 기록에서 하나씩 되돌릴 수 있어요.</p>`, c.POPUP_TYPE.CONFIRM, '', { okButton: '모두 적용', cancelButton: '취소' });
-        if (res !== c.POPUP_RESULT.AFFIRMATIVE && res !== true && res !== 1) return;
+        const wrap = document.createElement('div');
+        wrap.className = 'bt-apply-dialog';
+        wrap.innerHTML = `<h3>한꺼번에 적용할까요?</h3><p>${list.map(escapeHtml).join('<br>')}</p><p class="bt-apply-note">원래 내용은 전부 백업돼요. 비교, 확정, 되돌리기는 한 번에 해요. 적용 기록에서는 하나씩 되돌릴 수도 있어요.</p>
+            <label class="bt-apply-verify"><input type="checkbox" class="bt-apply-vcheck" ${s.verifyAfterApply !== false ? 'checked' : ''}> 넣은 뒤 <b>수정 전·후를 한 번에 비교</b>하기<small>${escapeHtml(verifyCostText(await loadCharData(char), char))}</small></label>`;
+        if (!saidYes(await c.callGenericPopup(wrap, c.POPUP_TYPE.CONFIRM, '', { okButton: '모두 적용', cancelButton: '취소', allowVerticalScrolling: true }))) return;
+        verify = wrap.querySelector('.bt-apply-vcheck').checked;
+        if (getCurrentCharacter()?.avatar !== char.avatar) { toastr.warning('그사이 캐릭터가 바뀌어서 적용하지 않았어요'); return; }
     }
+    const group = Date.now();
+    const base = await changeBase(char);
     let n = 0;
-    for (const x of todo) if (await applyWholePart(x, { ask: false })) n++;
-    for (const x of lore) if (await applyWholeNewLore(x)) n++;
+    for (const x of todo) if (await applyWholePart(x, { ask: false, group })) n++;
+    for (const x of lore) if (await applyWholeNewLore(x, group)) n++;
     renderWholeFixes();
-    if (n) { toastr.success(`${n}개를 적용했어요. 수정 전·후 비교로 실제 롤플이 나아졌는지 확인해 보세요.`); runDoctorLocal(true); }
+    renderWholeStale();
+    if (n) {
+        toastr.success(`${n}개를 적용했어요 (원본 백업됨)`);
+        runDoctorLocal(true);
+        await tieGroup(char, group, base, { verify });
+    }
 }
 
 // --- UI ---
@@ -451,6 +479,18 @@ function wholeCardHtml() {
       </section>
       <div id="bt_whole_result" class="bt-result"></div>
       <div id="bt_whole_fixes" class="bt-result"></div>`;
+}
+
+/** Says so when the card on screen is not the one that was checked any more. */
+async function renderWholeStale() {
+    const el = $id('whole_stale');
+    const char = getCurrentCharacter();
+    const r = wholeState.check;
+    if (!el || !char || !r) return;
+    const parts = await gatherWholeParts(char).catch(() => null);
+    if (!parts || wholeState.check !== r || getCurrentCharacter()?.avatar !== char.avatar) return;
+    const changed = r.hash ? r.hash !== wholeHash(parts) : r.parts.length > 0;
+    el.innerHTML = !changed ? '' : `<div class="bt-callout bt-crit-stale">${ico('triangle-exclamation')}<div class="bt-prose"><p>${r.hash ? '검사한 뒤에 카드나 로어북이 바뀌었어요. 아래 점수와 고칠 목록은 바뀌기 전 내용이에요.' : '예전 버전에서 한 검사라, 그 뒤에 카드가 바뀌었는지 알 수 없어요.'} 다시 검사하면 지금 카드로 봐요.</p></div></div>`;
 }
 
 const wholeVerdictTag = (v) => `<span class="bt-tag bt-whole-v bt-whole-v-${v}">${WHOLE_VERDICT_LABEL[v] || v}</span>`;
@@ -496,6 +536,7 @@ function renderWholeCheck() {
     el.innerHTML = `
       <section class="bt-card">
         ${cardHead('Result', '카드 전체 검사 결과', `${new Date(r.time).toLocaleString()}${r.skipped ? ` · 로어북 항목 ${r.skipped}개는 너무 많아서 이름만 보냈어요` : ''}`)}
+        <div id="bt_whole_stale"></div>
         <div class="bt-whole-hero">
           <div><span class="bt-whole-big">${pctText(r.overall)}</span><small>카드 점수 · 매번 들어가는 칸은 2배로 셈</small></div>
           <div><span class="bt-whole-big">${pctText(r.funScore)}</span><small>재미 · ${r.funOwn ? '내 기준 스타일 규칙' : '공통 재미 원칙'}</small></div>
@@ -517,6 +558,7 @@ function renderWholeCheck() {
     el.querySelectorAll('.bt-whole-plancopy').forEach(b => b.addEventListener('click', () => copyText(r.plan[Number(b.dataset.i)]?.paste || '')));
     $id('whole_fix')?.addEventListener('click', runWholeFix);
     $id('whole_fix')?.classList.toggle('disabled', running);
+    renderWholeStale();
 }
 
 function renderWholeFixes() {
@@ -547,23 +589,22 @@ function renderWholeFixes() {
     const removeHtml = fx.remove.length ? `<h4 class="bt-whole-h">지우는 걸 추천하는 로어북 항목 <small class="bt-muted">직접 지워 주세요</small></h4>${renderList(fx.remove.map(x => `${x.label}${x.why ? ` — ${x.why}` : ''}`))}` : '';
     el.innerHTML = `
       <section class="bt-card">
-        ${cardHead('Fixes', '함께 고친 결과', '확인하고 적용하세요. 적용하면 원래 내용은 백업되고, 적용 기록에서 되돌릴 수 있어요.')}
+        ${cardHead('Fixes', '함께 고친 결과', '확인하고 적용하세요. ‘모두 적용’은 한 번에 넣고 한 번에 비교해요. 원래 내용은 백업돼요.')}
         ${fx.errors.length ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} ${escapeHtml(fx.errors.join(' / '))}</p>` : ''}
         <div class="bt-stack">${partHtml}${loreHtml}</div>
         ${removeHtml}
         ${fx.parts.length || fx.newLore.length ? `<div class="bt-actions"><button type="button" id="bt_whole_applyall" class="bt-btn bt-btn-primary bt-btn-wide">${ico('check-double')}<span>남은 것 모두 적용</span></button></div>` : '<p class="bt-note">고친 결과가 없어요. 다시 해 보세요.</p>'}
-        <p class="bt-note">적용한 뒤 <b>수정 전·후 비교</b>로 실제 롤플이 더 나아졌는지 확인해 보세요.</p>
       </section>`;
     el.querySelectorAll('.bt-whole-copy').forEach(b => b.addEventListener('click', () => copyText(fx.parts[Number(b.dataset.i)]?.text || '')));
     el.querySelectorAll('.bt-whole-apply').forEach(b => b.addEventListener('click', async () => {
         const x = fx.parts[Number(b.dataset.i)];
         if (!x || x.applied || running) return;
-        if (await applyWholePart(x)) { renderWholeFixes(); runDoctorLocal(true); }
+        if (await applyWholePart(x)) { renderWholeFixes(); renderWholeStale(); runDoctorLocal(true); }
     }));
     el.querySelectorAll('.bt-whole-addlore').forEach(b => b.addEventListener('click', async () => {
         const x = fx.newLore[Number(b.dataset.i)];
         if (!x || x.applied || running) return;
-        if (await applyWholeNewLore(x)) renderWholeFixes();
+        if (await applyWholeNewLore(x)) { renderWholeFixes(); renderWholeStale(); }
     }));
     $id('whole_applyall')?.addEventListener('click', applyWholeAll);
 }

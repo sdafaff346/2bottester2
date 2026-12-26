@@ -22,8 +22,8 @@ const quoteInReplies = () => null;
 const runTest = async (n, o) => { seen.push(field + '|' + (o.script || ['x']).join(',')); if (during) during(); const crit = plan(field, o.script || ['x']); return crit && { id: seen.length, script: o.script || ['x'], replies: [field], eval: { overall: 80, fun: 70, crit, sheet: 's', method: 'm' } }; };
 globalThis.VT = { set(o) { field = '새 글'; worlds = null; answer = 0; asked = 0; seen = []; during = null; cur = { avatar: 'a' }; settings = { evalMode: 'criteria', verifyRuns: 2, verifyRule: 'strict' }; plan = o.plan; if (o.during) during = o.during; if (o.worlds) worlds = o.worlds;
   store = { cardEpoch: 1, criteria: { items: [1, 2, 3, 4, 5, 6].map(i => ({ id: 'c' + i, text: '기준' + i, weight: i === 1 ? 3 : 1 })) }, runs: o.runs || [], applyLog: [{ id: 9, time: 5, kind: 'field', field: 'description', label: 'D', epochBefore: 0, before: '옛 글', after: '새 글', ...(o.item || {}), verify: { state: 'pending', target: { id: 'c5', text: '기준5' }, ...(o.verify || {}) } }] }; },
-  field: v => { if (v !== undefined) field = v; return field; }, item: () => store.applyLog[0], seen: () => seen, worlds: () => worlds, asked: () => asked };`;
-const NAMES = ['VERIFY_MAX?', 'verifyCount?', 'verifyStateOf?', 'sameText?', 'cardSideNow?', 'setCardSide?', 'verifySide?', 'runVerifyTest', 'reopenChat?', 'decideFix?', 'critSide?', 'sideMove?', 'judgeFix?', 'FIX_REC_TEXT?', 'FIX_REC_LABEL?', 'pickCompareTurn?', 'changedSentences?', 'critRunDiff', 'baselineRunsFor', 'setVerifyState', 'verifySummaryText', 'openUnverified', 'mergeTokens?', 'tokenHunks?', 'mergeThree?', 'flipText?', 'flipKeys?', 'sameTarget?', 'isApplied?', 'laterChanges?', 'canRedo?', 'writeLoreEntry?', 'flipChange?', 'saveApplyLog?', 'refreshAfterFlip?', 'saidYes?', 'shortTime?', 'flipListHtml?', 'flipBusy?', 'flipOne?', 'flipApply?', 'undoApply', 'verifyApply', 'trimApplyLog?'];
+  field: v => { if (v !== undefined) field = v; return field; }, item: () => store.applyLog[0], log: () => store.applyLog, seen: () => seen, worlds: () => worlds, asked: () => asked };`;
+const NAMES = ['VERIFY_MAX?', 'verifyCount?', 'verifyStateOf?', 'sameText?', 'cardSideNow?', 'setCardSide?', 'groupOf?', 'restoreAfterSide?', 'verifyTargets?', 'verifySide?', 'runVerifyTest', 'reopenChat?', 'decideFix?', 'critSide?', 'sideMove?', 'judgeFix?', 'FIX_REC_TEXT?', 'FIX_REC_LABEL?', 'pickCompareTurn?', 'changedSentences?', 'critRunDiff', 'baselineRunsFor', 'setVerifyState', 'verifySummaryText', 'openUnverified', 'mergeTokens?', 'tokenHunks?', 'mergeThree?', 'flipText?', 'flipKeys?', 'sameTarget?', 'isApplied?', 'laterChanges?', 'canRedo?', 'writeLoreEntry?', 'flipChange?', 'saveApplyLog?', 'refreshAfterFlip?', 'saidYes?', 'shortTime?', 'flipListHtml?', 'flipBusy?', 'flipOne?', 'flipApply?', 'undoApply', 'verifyApply', 'trimApplyLog?'];
 const get = async (o) => { const f = await load(NAMES, STUBS); globalThis.VT.set(o); return [f, globalThis.VT]; };
 const P = { c1: 'pass', c2: 'pass', c3: 'pass', c4: 'pass', c5: 'pass', c6: 'pass' };
 const base = (crit) => [{ id: 1, time: 1, epoch: 0, script: ['x'], replies: ['옛'], eval: { overall: 80, fun: 70, crit, sheet: 's', method: 'm' } }];
@@ -111,4 +111,16 @@ test('v4.20.0: 고치려던 건 나아졌지만 ★★★ 기준이 흔들리면
     const items = [{ id: 'c1', text: '1', weight: 3 }, { id: 'c5', text: '5', weight: 1 }];
     const r = f.judgeFix({ target: 'c5', items, a: [run('pass', 'fail'), run('pass', 'fail')], b: [run('fail', 'pass'), run('pass', 'pass')] });
     assert.deepStrictEqual([r.rec, r.code, r.shaky.map(x => x.id)], ['more', 'shaky', ['c1']]);
+});
+
+test('v4.31.0: 한꺼번에 넣은 수정은 같이 바꿔 가며 비교하고, 같이 되돌림', async () => {
+    const [f, T] = await get({ runs: [], item: { group: 1 }, verify: { targets: [{ id: 'c5', text: '기준5' }, { id: 'c6', text: '기준6' }], target: undefined },
+        worlds: { entries: { 3: { content: '새 항목 글' } } }, plan: (t) => { const old = t === '옛 글'; seenLore.push([t, globalThis.VT.worlds().entries[3].content]); return { ...P, c5: old ? 'partial' : 'pass', c6: 'fail' }; } });
+    const seenLore = [];
+    T.log().push({ id: 8, time: 5, kind: 'lore-edit', world: 'w', uid: 3, label: 'L', before: '옛 항목 글', after: '새 항목 글', group: 1 });
+    await f.verifyApply(9);
+    assert.deepStrictEqual(seenLore, [['옛 글', '옛 항목 글'], ['옛 글', '옛 항목 글'], ['새 글', '새 항목 글'], ['새 글', '새 항목 글']]);
+    assert.deepStrictEqual([T.item().verify.result?.code, T.item().verify.result?.targets.map(x => x.move)], ['some-fixed', [1, 0]]);
+    await f.decideFix(9, false);
+    assert.deepStrictEqual([T.field(), T.worlds().entries[3].content, T.log().every(x => x.undone), T.item().verify.state], ['옛 글', '옛 항목 글', true, 'undone']);
 });

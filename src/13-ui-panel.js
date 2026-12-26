@@ -244,8 +244,8 @@ ${buildCardHtml()}
         <details class="bt-disclosure" id="bt_test_more"><summary><span>세부 설정</span><small id="bt_test_moresum"></small>${ico('chevron-down')}</summary>
         ${field('유저 말투', `<select id="bt_userstyle" class="bt-input">${Object.entries(USER_STYLES).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join('')}</select>`, '테스트 메시지를 어떤 유저처럼 쓸지')}
         ${field('메시지 작성 방식', `<select id="bt_genmode" class="bt-input">
-            <option value="batch">빠르게 — 한 번에 미리 작성</option>
-            <option value="adaptive">자연스럽게 — 매 턴 답장을 보고 작성</option>
+            <option value="batch">한 번에 미리 작성 (빠름, 점수 비교용)</option>
+            <option value="adaptive">매 턴 답장을 보고 작성 (자연스러움)</option>
           </select>`)}
         ${testLangPickHtml()}
         ${field('추가 지시', '<textarea id="bt_custom" class="bt-input" rows="2" placeholder="예) 라이벌 이야기를 꼭 꺼내줘 / 연애 감정 반응 위주로"></textarea>', '선택')}
@@ -601,7 +601,8 @@ function bindPanel() {
     $id('ab_pin').addEventListener('click', () => { if (!running) pinLatestAsA(); });
     const gm = $id('genmode');
     gm.value = s.genMode;
-    gm.addEventListener('change', () => { s.genMode = gm.value; saveSettings(); });
+    const benchNote = async () => { const ch = getCurrentCharacter(); renderBenchNote(ch ? await loadCharData(ch) : null); };
+    gm.addEventListener('change', () => { s.genMode = gm.value; saveSettings(); benchNote(); });
     bindText('custom', 'customInstruction');
     bindText('language', 'language');
     bindCheck('newchat', 'newChat');
@@ -614,7 +615,7 @@ function bindPanel() {
     bindCheck('evaltwice', 'evalTwice');
     bindCheck('subq', 'subQuestions');
     $id('subq')?.addEventListener('change', () => renderCriteriaCard());
-    $id('benchscript')?.addEventListener('change', async () => { const ch = getCurrentCharacter(); renderBenchNote(ch ? await loadCharData(ch) : null); });
+    $id('benchscript')?.addEventListener('change', benchNote);
     bindCheck('lorebook', 'includeLorebook');
     bindCheck('loreref', 'loreAsReference');
     bindCheck('pastelines', 'pasteKeepLines');
@@ -634,7 +635,7 @@ function bindPanel() {
 
     const scen = $id('scenario');
     scen.value = s.scenario;
-    scen.addEventListener('change', () => { s.scenario = scen.value; saveSettings(); });
+    scen.addEventListener('change', () => { s.scenario = scen.value; saveSettings(); benchNote(); });
     const us = $id('userstyle');
     us.value = USER_STYLES[s.userStyle] ? s.userStyle : 'basic';
     us.addEventListener('change', async () => { s.userStyle = us.value; saveSettings(); const ch = getCurrentCharacter(); renderBenchNote(ch ? await loadCharData(ch) : null); });

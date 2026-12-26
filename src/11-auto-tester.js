@@ -126,9 +126,10 @@ function timePointBlock(cd) {
 function testerContextBlocks(charData, s) {
     const kind = botKind(charData);
     const roster = rosterOf(charData);
+    const ref = gradingRef(charData, testerNames().charName, 5000);
     return [
         kind !== 'single' ? `[Bot type: ${kind}] ${{ multi: 'Several characters appear in this bot. Address characters by name and get them to react to each other.', sim: 'A simulation bot that runs a world or situation. Change place and time, meet NPCs, and check the consequences of choices.', rpg: 'An RPG bot acting as game master. Declare actions as the player and test combat, items, checks and the status window.' }[kind]}${roster.length ? `\nCharacters: ${roster.map(r => r.name).join(', ')}` : ''}` : '',
-        charData.refText ? `[Reference material (excerpt)]\n${truncate(charData.refText, 3000)}` : '[No reference material — test general character consistency]',
+        ref ? `[Reference material (excerpt)]\n${ref}` : '[No reference material — test general character consistency]',
         charData.authorNote ? `[Creator's note — intentional AU / setting changes]\n${charData.authorNote}` : '',
         String(charData.caehBase || '').trim() ? `[Creator's intended characterization — also probe whether it comes through]\n${truncate(charData.caehBase, 1200)}` : '',
         String(charData.caehCaution || '').trim() ? `[Creator's cautions — test messages must not push the bot to break these]\n${truncate(charData.caehCaution, 800)}` : '',
@@ -182,7 +183,9 @@ async function generateTestBatch(total, charData, { criteria = null, after = nul
         chatOpeningBlock(4),
         `[End of the current chat]\n${collectChatLog(4) || '(no conversation yet — open the first message with a natural scene setup)'}`,
         after?.length ? `[Messages ${userName} already sent in this test — the new message comes after them, once, and must lead straight into the situation the criterion is about]\n${after.map((x, i) => `${i + 1}. ${truncate(x, 300)}`).join('\n')}` : '',
-        critBlock || `[Test focus for each message]\n${focuses.join('\n')}`,
+        critBlock,
+        // v4.31.0: the picked test type also steers a script written from the sheet ('mix' = the sheet alone)
+        !critBlock || (!after?.length && s.scenario !== 'mix') ? `[Test focus for each message]\n${focuses.join('\n')}` : '',
         creatorInstrBlock(s),
         `Write the JSON array of ${total} messages now.`,
     ].filter(Boolean).join('\n\n');
@@ -280,21 +283,26 @@ function benchInstrSame(b) {
     return String(b?.instr || '') === String(getSettings().customInstruction || '').trim();
 }
 
+/** A test reuses the saved script unless the creator picked a way of testing that writes new messages (v4.31.0). */
+const usesBench = (s) => !!s.benchScript && s.scenario !== 'drive' && s.genMode !== 'adaptive';
+
+/** The saved script still belongs to this sheet, bot type, test type and instructions. */
+const benchFits = (b, cd) => !!b && Array.isArray(b.script) && b.sheet === currentSheetKey(cd) && b.kind === botKind(cd) && (b.scenario || 'mix') === getSettings().scenario && benchInstrSame(b);
+
 /**
  * The character's benchmark script: the same user messages every test, so a score change
  * comes from the card, not from a different conversation. Rebuilt when the sheet or turn count changes.
  */
 async function benchScriptFor(char, cd, turns) {
-    const sheet = currentSheetKey(cd);
     const b = cd.bench;
-    if (b && Array.isArray(b.script) && b.script.length === turns && b.sheet === sheet && b.kind === botKind(cd) && benchInstrSame(b)) return b.script;
+    if (benchFits(b, cd) && b.script.length === turns) return b.script;
     if (getSettings().evalMode !== 'classic' && !critItems(cd).some(x => x.src === 'canon' || x.src === 'custom')) {
         try { await generateCriteria(char, cd, { silent: true }); } catch (e) { if (e.message === '중단됨') throw e; console.warn(LOG, 'criteria for the bench script failed', e); }
     }
     const items = getSettings().evalMode === 'classic' ? null : critItems(cd);
     const script = await withTimer(`📝 이 캐릭터용 기준 대본 ${turns}턴 작성 중…`, generateTestBatch(turns, cd, { criteria: items }));
     const cd2 = await loadCharData(char);
-    cd2.bench = { script, turns, sheet: currentSheetKey(cd2), kind: botKind(cd2), time: Date.now(), style: getSettings().userStyle, instr: String(getSettings().customInstruction || '').trim() };
+    cd2.bench = { script, turns, sheet: currentSheetKey(cd2), kind: botKind(cd2), scenario: getSettings().scenario, time: Date.now(), style: getSettings().userStyle, instr: String(getSettings().customInstruction || '').trim() };
     await saveCharData(char, cd2);
     renderBenchNote(cd2);
     toastr.info('기준 대본을 만들었어요. 다음 테스트부터 같은 대본으로 해서, 고치기 전후 점수를 공정하게 비교할 수 있어요.', '봇 테스터', { timeOut: 7000 });
@@ -316,11 +324,18 @@ function renderBenchNote(cd) {
     if (!el) return;
     const s = getSettings();
     const b = cd?.bench;
-    const valid = b && b.sheet === currentSheetKey(cd || {}) && benchInstrSame(b);
-    el.innerHTML = !s.benchScript ? '매번 새 대화로 테스트해요. 점수가 대화에 따라 흔들려서 전후 비교는 정확하지 않아요.'
+    const valid = benchFits(b, cd || {});
+    // settings the script takes over are shown as they really work, and cannot be pressed
+    const bench = usesBench(s);
+    const nc = $id('newchat');
+    if (nc) { nc.disabled = bench; nc.checked = bench || !!s.newChat; nc.closest('.bt-switch')?.classList.toggle('bt-off', bench); }
+    const why = s.benchScript && s.genMode === 'adaptive' ? '‘매 턴 답장을 보고 작성’을 골라서 대본 없이 새로 대화해요. 봇 답장에 맞춰 말하지만, 대화가 매번 달라서 점수끼리 비교하기는 어려워요. 점수를 비교하려면 ‘한 번에 미리 작성’을 골라 주세요.' : '';
+    renderTestOptionSum();
+    el.innerHTML = why || (!s.benchScript ? '매번 새 대화로 테스트해요. 점수가 대화에 따라 흔들려서 전후 비교는 정확하지 않아요.'
         : s.scenario === 'drive' ? '‘이야기 끌고 가기’는 기준 대본 없이 매번 새로 써요. 짧은 대답·선택·시간 건너뛰기를 섞어서 봇이 이야기를 끌고 가는지 봐요.'
         : valid ? `기준 대본 ${b.script.length}턴 · ${new Date(b.time).toLocaleDateString()} 만듦 <button type="button" class="bt-linkbtn" id="bt_bench_reset">새 대본 만들기</button>${(b.style || 'basic') !== (USER_STYLES[s.userStyle] ? s.userStyle : 'basic') ? `<br>이 대본은 ‘${escapeHtml(USER_STYLES[b.style]?.[0] || '기본')}’ 말투로 만들었어요. 지금 고른 말투로 테스트하려면 새 대본을 만들어 주세요.` : ''}`
-            : '다음 테스트 때 이 캐릭터용 기준 대본을 만들어요.';
+            : `다음 테스트 때 ${b ? '바뀐 기준이나 설정에 맞춰 기준 대본을 새로' : '이 캐릭터용 기준 대본을'} 만들어요.`)
+        + (bench ? '<br>대본 테스트는 언제나 새 채팅에서 해요.' : '');
     $id('bench_reset')?.addEventListener('click', async () => {
         const char = getCurrentCharacter();
         if (!char || running) return;
@@ -350,7 +365,7 @@ async function runTest(turnsOverride, opts = {}) {
 
     const run = { id: Date.now(), time: Date.now(), role: opts.role || '', ...(opts.before ? { before: true } : {}), ...(opts.lang ? { lang: opts.lang } : {}), script: [], replies: [], chatId: '', eval: null, epoch: charData.cardEpoch || 0, cardHash: cardHashNow(char) };
     // v4.8: the bench script is written from the criteria sheet and ignores the test type, so the story-driving test and greeting tests write their own messages
-    const useBench = s.benchScript && !opts.noBench && s.scenario !== 'drive';
+    const useBench = usesBench(s) && !opts.noBench;
     let handedOff = false;
     let restorePrompt = async () => {};
     try {
@@ -413,7 +428,7 @@ async function runTest(turnsOverride, opts = {}) {
             running = false;
             updateRunState();
             handedOff = true;
-            const entry = await runEvaluation({ useChat: true, messages: run.script.length * 2, twice: !!opts.verify, testLang: opts.lang || '' });
+            const entry = await runEvaluation({ useChat: true, messages: run.script.length * 2, testLang: opts.lang || '' });
             if (!entry) setMinimized(false); // folded for the test on phones: a failed evaluation must be visible
             if (entry) {
                 const cd2 = await loadCharData(char);

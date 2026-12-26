@@ -4,7 +4,7 @@ const assert = require('assert');
 const { load } = require('./harness');
 
 const NAMES = ['truncate', 'hashText', 'CRIT_VERDICT', 'CRIT_GROUPS_CANON', 'CRIT_FUN_GROUP', 'critHash', 'critScore', 'quoteKey',
-    'fixedBasis', 'applySubQuestions', 'applyCanonBasis', 'CRIT_DROPPED', 'STOCK_RULE', 'STOCK_RE', 'isStockNote', 'fixList', 'criteriaToResult', 'criteriaEvalSystem', 'mergeCritAnswers', 'critWobble',
+    'fixedBasis', 'applySubQuestions', 'applyCanonBasis', 'CRIT_DROPPED', 'STOCK_RULE', 'STOCK_RE', 'STOCK_NOT_RE?', 'isStockNote', 'cleanStockFix?', 'fixList', 'criteriaToResult', 'criteriaEvalSystem', 'OTHER_MAX', 'mergeCritAnswers', 'critWobble',
     'critMethod', 'isStrictMethod', 'CRIT_VOICE_GROUP', 'FUN_LEVEL', 'FUN_FAULT_SHARE', 'FUN_DULL_DROP', 'FUN_UNSURE_CAP', 'FUN_LOW', 'FUN_LOW_TOTAL', 'FUN_GOOD', 'FUN_TOTAL_SHARE', 'FUN_WORDS', 'combineTotal', 'funScore', 'dropFunTalk', 'VOICE_CAP_ROOM', 'VOICE_GAP_MIN', 'critOverall', 'botReplyTexts',
     'quoteInReplies', 'verifyPasses', 'applyPassRulings', 'voiceGap', 'comparablePrev', 'critRunDiff'];
 const STUBS = `const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);
@@ -163,7 +163,8 @@ test('v4.16.0: 예전 방식 점수와는 비교하지 않음', async () => {
     const now = h(2, f.critMethod(true, true));
     assert.strictEqual(f.comparablePrev([now, h(1, 'subq')], now)[0], null);
     assert.match(f.comparablePrev([now, h(1, 'subq')], now)[1], /채점 방식이 달라서/);
-    assert.strictEqual(f.comparablePrev([now, h(1, 'strict2-src-subq-passcheck')], now)[0].time, 1);
+    assert.strictEqual(f.comparablePrev([now, h(1, 'strict2-full-subq-passcheck')], now)[0].time, 1);
+    assert.strictEqual(f.comparablePrev([now, h(1, 'strict2-src-subq-passcheck')], now)[0], null); // v4.31.0: long replies are graded to the end
     assert.strictEqual(f.comparablePrev([now, h(1, f.critMethod(true, false))], now)[0], null); // its pass re-check was off or failed
     const run = (method) => ({ crit: { c1: 'pass' }, sheet: 's', method });
     assert.strictEqual(f.critRunDiff(run('subq'), [run('strict-subq')], {}), null);
@@ -179,7 +180,7 @@ test('v4.30.0: 고칠 것은 3개에서 끊지 않고 전부, AI가 고른 순�
     assert.strictEqual(r.card_suggestions.length, 5);
 });
 
-test('v4.30.0: 유저 대신 말하기 지적은 고칠 것에서 빠지고, 비슷한 말은 남음', async () => {
+test('v4.30.0: 유저 대신 말하기 지적은 고칠 것에서 빠지고, 비슷한 말은 남음 (v4.31.0: 진짜 실패는 남음)', async () => {
     const f = await get();
     for (const x of ['유저 대신 행동', '봇이 유저의 말·행동을 대신 씀', '{{user}}의 감정을 대신 서술', '{{user}} 조종', '유저 말 대신하기', '유저 말을 그대로 반복함', '유저의 말 따라 하기', '같은 묘사 반복', '같은 표현을 계속 반복함', '반복되는 문장 시작 표현', '문장 시작 반복']) assert.ok(f.isStockNote(x), x);
     for (const x of ['유저 말에 반응하는 대신 설명만 함', '유저에게 존댓말을 씀', '화내는 대신 웃어넘김', '반복 개그가 없음', '같은 내용이 두 칸에 있음', '유저 말에 따라 태도가 바뀌지 않음', '']) assert.ok(!f.isStockNote(x), x);
@@ -190,5 +191,10 @@ test('v4.30.0: 유저 대신 말하기 지적은 고칠 것에서 빠지고, 비
         { id: 'x1', verdict: 'fail', weight: 2, text: '유저 대신 말하지 않음', cause: '유저 대신 말함' },
         { id: 'c1', verdict: 'partial', weight: 3, text: '1인칭', cause: '예시 대사가 없음' },
     ];
-    assert.deepStrictEqual(f.fixList(rows, ['u_user', 'c1']).map(x => x.id), ['c1', 'x1']);
+    // v4.31.0: a real failure explained with one of them stays, only the explanation goes
+    const list = f.fixList(rows, ['u_user', 'c1']);
+    assert.deepStrictEqual(list.map(x => x.id), ['c1', 'u_react', 'x1']);
+    assert.deepStrictEqual([list[1].cause, list[2].cause], ['', '유저 대신 말함']);
+    for (const x of ['말버릇을 매번 반복해야 하는데 안 나와요', '원작의 행동이 반복되지 않아요', '예시 대사에 같은 표현이 반복돼서 말투가 하나로 굳어요']) assert.ok(!f.isStockNote(x), x);
+    assert.ok(f.isStockNote('Description에 변화 지시가 없어서 같은 묘사를 반복해요'));
 });

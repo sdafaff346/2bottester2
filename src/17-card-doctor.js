@@ -468,7 +468,7 @@ async function runCardDoctor() {
             `[Tokens per field]\n${stats.rows.map(r => `- ${r.label}: ${r.tokens}`).join('\n')}`,
             lint.length ? `[Problems found by the automatic lint]\n${lint.map(f => `- (${f.severity}) ${f.title}`).join('\n')}` : '',
             charData.authorNote ? `[Creator's note — intentional settings]\n${charData.authorNote}` : '',
-            `[Full character card]\n${truncate(stats.rows.map(r => `### ${r.label}\n${r.text}`).join('\n\n'), 14000)}`,
+            `[Full character card]\n${truncate(stats.rows.map(r => `### ${r.label}\n${r.text}`).join('\n\n'), 40000)}`,
             loreList ? `[Lorebook]\n${loreList}` : '[No lorebook]',
             'Now output the JSON diagnosis.',
         ].filter(Boolean).join('\n\n');
@@ -517,13 +517,13 @@ async function runChatDoctor() {
             CHAT_CONTEXT_RULE,
             'Limits: patterns ≤ 12, evidence ≤ 2 quotes each. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
             '{"overall": <0-100 roleplay quality>, "fun": <0-100 how fun this chat was>, "summary": "<2-3 sentences>", "strengths": ["..."],',
-            ' "patterns": [{"severity": "high"|"medium"|"low", "name": "<short name of the problem>", "evidence": ["<quoted bot line>"], "cause": "<which part of the card/lorebook causes it (empty if unknown)>", "fix": "<고치는 방법>", "paste": "<카드에 넣을 문장, 없으면 빈 문자열>"}]}',
+            ' "patterns": [{"severity": "high"|"medium"|"low", "name": "<short name of the problem>", "evidence": ["<quoted bot line>"], "cause": "<which part of the card/lorebook causes it (empty if unknown)>", "fix": "<고치는 방법>", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook (the part that causes it, not always description)", "fix_before": "<the ONE sentence of that part that causes it, copied word for word, or empty>", "paste": "<카드에 넣을 문장, 없으면 빈 문자열>"}]}',
         ].join('\n');
         const statLine = `${st.count} bot replies, average ${st.avg} chars (min ${st.min}, max ${st.max}), ${st.endsQuestionPct}% end with a question` +
             (arr(st.cliches).some(([, n]) => n >= 2) ? `\nStock AI phrases (replies that use them): ${st.cliches.filter(([, n]) => n >= 2).map(([g, n]) => `${g} ×${n}`).join(', ')}` : '');
         const prompt = [
             `[Automatic stats]\n${statLine}`,
-            `[Character card summary]\n${truncate(stats.rows.map(r => `### ${r.label}\n${r.text}`).join('\n\n'), 7000)}`,
+            `[Character card]\n${truncate(stats.rows.map(r => `### ${r.label}\n${r.text}`).join('\n\n'), 40000)}`,
             chatOpeningBlock(Math.min(40, Math.max(10, Number(s.evalMessages) || 20))),
             `[Roleplay chat log]\n${collectChatLog(Math.min(40, Math.max(10, Number(s.evalMessages) || 20)))}`,
             'Now output the JSON review.',
@@ -591,8 +591,8 @@ async function runGreetDoctor() {
         ].filter(Boolean).join('\n');
         const card = [['Description', char.description], ['Personality', char.personality], ['Scenario', char.scenario]].filter(([, v]) => String(v || '').trim()).map(([k, v]) => `### ${k}\n${String(v).trim()}`).join('\n\n');
         const prompt = [
-            card ? `[Character card (context)]\n${truncate(card, 5000)}` : '',
-            ...greets.map(g => `[Greeting idx ${g.i}${g.i === 0 ? ' — first message' : ` — alternate greeting ${g.i}`}]\n${truncate(g.text, 3500)}`),
+            card ? `[Character card (context)]\n${truncate(card, 20000)}` : '',
+            ...greets.map(g => `[Greeting idx ${g.i}${g.i === 0 ? ' — first message' : ` — alternate greeting ${g.i}`}]\n${truncate(g.text, 20000)}`),
             'Now output the JSON.',
         ].filter(Boolean).join('\n\n');
         const result = await requestJson({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: Math.max(4000, 1500 * greets.length), label: '🚪 첫 메시지 진단 중…', expect: ['greetings'] });
@@ -643,11 +643,16 @@ function renderGreetDoctor(entry) {
             }).join('')}</div>
             ${g.strength ? `<p class="bt-crit-cause"><span>좋은 점</span>${escapeHtml(String(g.strength))}</p>` : ''}
             ${g.fix_note ? `<p class="bt-crit-cause"><span>고치기</span>${escapeHtml(String(g.fix_note))}</p>` : ''}
-            ${g.paste ? `<details class="bt-fix-more"><summary>${ico('chevron-down')}<span>고친 인사말 보기</span></summary><div class="bt-paste-wrap"><pre class="bt-paste">${escapeHtml(String(g.paste))}</pre><span class="bt-paste-actions">${copyBtn('bt-greetcopy', n)}</span></div></details>` : ''}
+            ${g.paste ? `<details class="bt-fix-more"><summary>${ico('chevron-down')}<span>고친 인사말 보기</span></summary><div class="bt-paste-wrap"><pre class="bt-paste">${escapeHtml(String(g.paste))}</pre><span class="bt-paste-actions">${copyBtn('bt-greetcopy', n)}${Number(g.idx) === 0 ? applyBtn('bt-greetapply', n) : ''}</span></div>${Number(g.idx) === 0 ? '' : '<p class="bt-note">대체 인사말은 복사해서 SillyTavern 캐릭터 화면의 Alt. Greetings에 붙여 넣어 주세요.</p>'}</details>` : ''}
             <div class="bt-actions"><button type="button" class="bt-btn bt-greettest" data-idx="${Number(g.idx)}"${changed ? ' disabled title="인사말이 바뀌었어요. 다시 진단해 주세요"' : ''}>${ico('flask')}<span>이 인사말로 3턴 테스트</span></button></div>
         </section>`).join('')}
         <p class="bt-note">테스트는 새 채팅을 열고 이 인사말로 시작해요. 기준 대본은 쓰지 않아요.</p>`;
     el.querySelectorAll('.bt-greetcopy').forEach(b => b.addEventListener('click', () => copyText(String(rows[Number(b.dataset.idx)]?.paste || ''))));
+    el.querySelectorAll('.bt-greetapply').forEach(b => b.addEventListener('click', async () => {
+        const g = rows[Number(b.dataset.idx)];
+        const ok = g && await applyReplace({ kind: 'field', field: 'first_mes', label: '첫 메시지' }, userNameToMacro(String(g.paste), getCurrentCharacter()).text, { tag: '첫 메시지 진단', noun: '고친 첫 메시지', note: [String(g.fix_note || ''), changed ? '진단한 뒤에 인사말이 바뀌었어요. 그사이 고친 글이 빠질 수 있어요.' : ''].filter(Boolean).join(' ') });
+        if (ok) loadCharData(getCurrentCharacter()).then(d => renderGreetDoctor(d.doctor?.greet));
+    }));
     el.querySelectorAll('.bt-greettest').forEach(b => b.addEventListener('click', () => {
         if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
         const i = Number(b.dataset.idx);

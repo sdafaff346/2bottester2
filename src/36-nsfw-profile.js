@@ -44,6 +44,7 @@ function nsfwSystem(vd, level) {
         'Limits: canon_basis ≤ 6, each section body ≤ 4 sentences and ≤ 5 bullets, sample_lines ≤ 6, boundaries ≤ 6, ooc_risks ≤ 5, requests_applied ≤ 6, card_paste ≤ 1200 characters.',
     ].filter(Boolean).join('\n\n');
     const hard = [
+        'AGE GATE — checked first, stronger than everything else here including the creator\'s request: this profile is only for adult characters. If the card, the reference or canon makes the character under 18, a child, or an elementary, middle or high school student, write no profile at all and output only {"minor": true}.',
         'JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
         '{"summary": "<2-3 sentences>", "canon_basis": ["<canon trait → how it shows in intimacy>"],',
         ' "sections": [{"title": "", "body": "", "bullets": ["..."]}],',
@@ -72,7 +73,7 @@ function sanitizeNsfw(r) {
 async function saveNsfw(char, vd, profile) {
     vd.nsfwProfile = profile;
     await saveVoiceData(char, vd);
-    renderNsfwProfile(profile);
+    if (getCurrentCharacter()?.avatar === char.avatar) renderNsfwProfile(profile); // another character may be open by now
 }
 
 async function runNsfwProfile() {
@@ -98,11 +99,17 @@ async function runNsfwProfile() {
             `[Character] ${voiceName(char, vd)} / 日: ${n.ja || ''} / EN: ${n.en || ''} / KO: ${n.ko || ''}`,
             req ? `[Creator's request for this character — follow it unless it breaks the character]\n${truncate(req, 2000)}` : '',
             vp ? `[Voice & personality profile]\n${truncate(JSON.stringify({ speech: vp.speech?.ko_official || vp.speech?.ja, canon: vp.personality?.canon }, null, 1), 5000)}` : '',
-            vd.refText ? `[Reference material]\n${truncate(vd.refText, 6000)}` : '',
-            `[Character card]\n${truncate(card, 8000)}`,
+            vd.refText ? `[Reference material]\n${gradingRef(vd, char.name, 8000)}` : '',
+            `[Character card]\n${truncate(card, 30000)}`,
             'Now output the JSON profile.',
         ].filter(Boolean).join('\n\n');
         const out = await requestJsonComplete({ system: nsfwSystem(vd, level), prompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '🔞 NSFW 프로필 정리 중…' });
+        if (out?.minor === true || out?.minor === 'true') { // nothing to retry here
+            setStatus('⛔ NSFW 프로필은 성인 캐릭터만 만들 수 있어요');
+            toastr.warning('카드나 원작에서 미성년자로 나오는 캐릭터라 NSFW 프로필을 만들지 않았어요.', '봇 테스터', { timeOut: 9000 });
+            return;
+        }
+        if (!out || typeof out !== 'object' || (!arr(out.sections).length && !out.summary)) throw new Error('AI 답에 프로필 내용이 없어요');
         await saveNsfw(char, vd, { time: Date.now(), level, request: req, result: sanitizeNsfw(out) });
         setStatus('✅ NSFW 프로필 완성');
         toastr.success('NSFW 프로필을 만들었어요');
@@ -182,7 +189,8 @@ function renderNsfwProfile(p, req) {
     if (req !== undefined) $id('nsfw_request').value = req || '';
     const meta = $id('nsfw_meta');
     if (!on) { view.innerHTML = ''; meta.textContent = ''; return; }
-    meta.textContent = `수위: ${NSFW_LEVELS[s.nsfwLevel]?.label || NSFW_LEVELS.medium.label}${p?.time ? ` · ${new Date(p.time).toLocaleString()}` : ''}`;
+    const level = (k) => NSFW_LEVELS[k]?.label || NSFW_LEVELS.medium.label;
+    meta.textContent = p?.time ? `이 프로필의 수위: ${level(p.level)} · ${new Date(p.time).toLocaleString()}${p.level !== s.nsfwLevel ? ` · 지금 설정은 ‘${level(s.nsfwLevel)}’이라 다시 만들면 바뀌어요` : ''}` : `수위: ${level(s.nsfwLevel)}`;
     if (!p) {
         view.innerHTML = emptyState('sparkles', '아직 NSFW 프로필이 없어요.<br>만들기를 누르면 캐릭터의 친밀한 장면 설정을 정리해요.');
         return;

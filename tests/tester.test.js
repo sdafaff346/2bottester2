@@ -7,7 +7,7 @@ const STUBS = `const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null &
 const getSettings = () => globalThis.__btS; const withCustom = (t) => t; const NO_SHIP_RULE = '';
 const USER_STYLES = { basic: ['기본', ''] }; const FOCUS = { daily: ['small talk'] };
 const ctx = () => ({ name1: '{{user}}', name2: '봇' }); const getCurrentCharacter = () => null;
-const truncate = (t) => String(t || ''); const botKind = () => 'single'; const rosterOf = () => [];
+const truncate = (t) => String(t || ''); const gradingRef = (cd) => cd.refText || ''; const botKind = () => 'single'; const rosterOf = () => [];
 const chatOpeningBlock = () => ''; const collectChatLog = () => ''; const stripReasoning = (t) => t; const closeDangling = (t) => t;
 const parseJsonLoose = (t) => JSON.parse(t); let stopRequested = false; const looksTruncated = () => false; const LOG = '';
 const callLLM = async ({ system, prompt }) => { globalThis.__btSent = { system, prompt }; return '["a","b"]'; };`;

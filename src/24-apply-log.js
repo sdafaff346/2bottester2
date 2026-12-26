@@ -322,7 +322,8 @@ function applyLogItemHtml(item, log) {
     const tagCls = { review: 'warn', confirmed: 'ok', kept: 'ok', 'kept-manual': 'ok', reverted: 'warn', worse: 'bad', pending: 'busy', aborted: 'warn', unverified: '' };
     const state = item.undone ? '되돌림' : item.keepsake ? '보관' : v && !['undone', 'reverted', 'worse'].includes(st) ? VERIFY_LABEL[st] || '적용 중' : '적용 중';
     const sum = verifySummaryText(v);
-    const canVerify = !item.undone && v && !verifying && ['unverified', 'aborted'].includes(st) && ['field', 'lore'].includes(item.kind);
+    const canVerify = !item.undone && v && !verifying && ['unverified', 'aborted'].includes(st) && ['field', 'lore', 'lore-edit'].includes(item.kind);
+    const mates = item.group ? log.filter(x => x.group === item.group && x !== item).length : 0;
     const oldText = canVerify && st === 'aborted' && item.kind === 'field' && sameText(readField(item.field), item.before) && !sameText(item.before, item.after);
     const later = item.undone ? [] : laterChanges(log, item);
     const newer = !isApplied(item) ? 0 : log.slice(0, log.indexOf(item)).filter(isApplied).length;
@@ -334,6 +335,7 @@ function applyLogItemHtml(item, log) {
         <article class="bt-log-item ${item.undone ? 'undone' : ''}" data-id="${item.id}">
             <div class="bt-log-head"><b>${escapeHtml(item.label || '')}</b><span class="bt-log-state ${item.undone ? '' : tagCls[st] || ''}">${escapeHtml(state)}</span></div>
             <small class="bt-log-meta">${escapeHtml(shortTime(item.time))}${item.mode === 'merge' ? ' · 제자리에 고쳐 넣음' : ''}${sum ? ` · ${escapeHtml(sum)}` : ''}</small>
+            ${mates ? `<small class="bt-log-meta">${v ? `${mates}곳과 한꺼번에 넣었어요. 비교와 확정은 같이 해요.` : '다른 수정과 한꺼번에 넣었어요.'}</small>` : ''}
             ${note ? `<small class="bt-log-meta ${oldText ? 'bt-log-warn' : ''}">${note}</small>` : ''}
             <details class="bt-disclosure bt-disclosure-sm bt-log-diff"><summary><span>바뀐 내용 보기</span>${ico('chevron-down')}</summary><div class="bt-log-diffbody"></div></details>
             <div class="bt-log-btns">
@@ -348,6 +350,7 @@ function applyLogItemHtml(item, log) {
 
 function renderApplyLog(data) {
     syncLoreApplied(data);
+    markFixesApplied(data);
     const el = $id('apply_log');
     if (!el) return;
     const log = arr(data?.applyLog);

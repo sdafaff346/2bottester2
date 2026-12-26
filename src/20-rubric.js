@@ -76,7 +76,7 @@ async function generateCriteria(char, cd, { silent = false } = {}) {
     const kind = botKind(cd);
     const system = withCustom([
         'You write the EVALUATION CRITERIA for a fan-made roleplay bot of an existing character. A reviewer will later read a chat transcript and mark each criterion pass / partial / fail.',
-        `Write exactly ${CORE_MAX} criteria (${CORE_MIN} at least when the material is thin): the few things that decide whether this is really ${char.name}. Each one must be something a generic bot would get wrong. At least two about speech, at least two about personality as behavior, one about how a named person or {{user}} is treated; at most one plain fact. No two criteria may test the same thing.`,
+        `Write 7 to ${CORE_MAX} criteria (${CORE_MIN} at least when the material is thin; a weak or repeated one is worse than one fewer): the few things that decide whether this is really ${char.name}. Each one must be something a generic bot would get wrong. At least two about speech, at least two about personality as behavior, one about how a named person or {{user}} is treated; at most one plain fact. No two criteria may test the same thing.`,
         'EVERY criterion needs "quote": one sentence or line copied word for word (at most 120 characters) from the reference, the lorebook or the creator\'s own words given here, which shows that this is true. Look for the quote first and write the criterion from it. It must be about this character, and it must really say what the criterion asks; do not stretch one line into a habit. Prefer what the original work shows over fan jokes, even when a wiki repeats them.',
         'You do NOT get the character card: it is what will be graded, so it can never be the answer key.',
         'Cover, in this order of importance: how they speak (first-person pronoun, how they address specific people, speech level toward seniors/juniors/{{user}}, sentence endings, dialect, verbal tics), personality as visible behavior (what they do when praised, angry, embarrassed, challenged), values and lines they would never cross, key relationships, and canon facts that come up in play.',
@@ -128,13 +128,13 @@ async function generateCriteria(char, cd, { silent = false } = {}) {
 // v4.4.1 changed how character criteria are written (conditions spelled out, e.g. "with strangers…").
 // Sheets made before that carry no rev, so the criteria card suggests remaking them.
 // v4.6.1 (rev 3): canon criteria carry yes/no sub-questions.
-// v4.25.0 (rev 4): 5-7 core criteria, each with its source sentence, never written from the card.
+// v4.25.0 (rev 4): core criteria (at most 10 since v4.31.0), each with its source sentence, never written from the card.
 const CRIT_SHEET_REV = 4;
 
 function criteriaCardHtml() {
     return `
       <section class="bt-card" id="bt_crit_card">
-        ${cardHead('Criteria', '평가 기준표', '평가는 이 표로만 채점해요. 기준마다 <b>통과 · 부분 · 실패</b>를 매기고, 실패하면 원인과 고칠 문장을 꼭 줘요. 캐릭터 기준은 꼭 필요한 5~7개만 만들고, 기준마다 원작이나 내가 적은 글의 근거 문장을 붙여요. 봇 카드는 정답으로 쓰지 않아요.')}
+        ${cardHead('Criteria', '평가 기준표', '평가는 이 표로만 채점해요. 기준마다 <b>통과 · 부분 · 실패</b>를 매기고, 실패하면 원인과 고칠 문장을 꼭 줘요. 캐릭터 기준은 꼭 필요한 것만 많아야 10개 만들고, 기준마다 원작이나 내가 적은 글의 근거 문장을 붙여요. 봇 카드는 정답으로 쓰지 않아요.')}
         <div id="bt_crit_list" class="bt-crit-list"></div>
         <div class="bt-crit-add">
           <select id="bt_crit_add_group" class="bt-input">${[...CRIT_GROUPS_CANON, '행동·반응 패턴', CRIT_FUN_GROUP].map(g => `<option>${g}</option>`).join('')}</select>
@@ -166,7 +166,7 @@ async function renderCriteriaCard(cdIn) {
     const why = canon ? [
         rev < 2 ? '예전 방식(v4.4.1 전)으로 만든 기준표일 수 있어요. “초면엔 존댓말”처럼 조건 없이 적힌 기준 때문에 대화에서 정한 상황과 다르게 감점될 수 있어요.' : '',
         rev === 2 && getSettings().subQuestions ? '세부 질문 채점(v4.6.1) 전에 만든 기준표예요. 다시 만들면 기준마다 예/아니요 질문으로 채점해서 판정이 덜 흔들려요. 그 전까지는 예전 방식으로 채점해요.' : '',
-        rev < 4 ? 'v4.25.0 전에 만든 기준표예요. 그때는 봇 카드에 적힌 내용도 정답으로 썼고 긴 자료는 앞부분만 읽었어요. 다시 만들면 근거 문장이 있는 핵심 기준 5~7개로 바뀌어요. 점수는 전보다 낮게 나올 수 있고, 예전 점수와는 비교하지 않아요.' : '',
+        rev < 4 ? 'v4.25.0 전에 만든 기준표예요. 그때는 봇 카드에 적힌 내용도 정답으로 썼고 긴 자료는 앞부분만 읽었어요. 다시 만들면 근거 문장이 있는 핵심 기준으로 바뀌어요. 점수는 전보다 낮게 나올 수 있고, 예전 점수와는 비교하지 않아요.' : '',
         cd.criteria?.refKey && cd.criteria.refKey !== hashText(String(cd.refText || '').trim()) ? '기준표를 만든 뒤에 원작 자료가 바뀌었어요.' : '',
         String(cd.criteria?.timeKey ?? '') !== timeNow ? `원작 시점이 바뀌었어요(기준표를 만들 때: ${escapeHtml(cd.criteria?.timeKey || '없음')} → 지금: ${escapeHtml(timeNow || '없음')}).` : '',
     ].filter(Boolean) : [];

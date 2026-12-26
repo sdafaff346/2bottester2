@@ -133,7 +133,7 @@ async function runLangTests() {
     updateRunState();
     try {
         const cd = await loadCharData(char);
-        base = s.benchScript && s.scenario !== 'drive'
+        base = usesBench(s)
             ? await benchScriptFor(char, cd, turns)
             : await withTimer(`📝 테스트 메시지 ${turns}개 한 번에 작성 중…`, generateTestBatch(turns, cd));
         if (!arr(base).length) throw new Error('테스트 대본을 만들지 못했어요');

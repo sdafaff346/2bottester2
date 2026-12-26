@@ -23,8 +23,10 @@ function droppedLines(oldT, newT, changes = []) {
     const norm = (x) => dedupNorm(x);
     const nt = norm(newT);
     const replaced = changes.map(c => norm(c.before || '')).filter(Boolean);
-    return String(oldT || '').split('\n').map(l => l.trim()).filter(l => l.length >= 12)
-        .filter(l => { const n = norm(l); return n && !nt.includes(n) && !replaced.some(r => r.includes(n) || n.includes(r)); });
+    // v4.31.0: short lines ("반말을 쓴다") count too. They are compared line by line, because a few letters turn up inside other words
+    const lines = new Set(String(newT || '').split('\n').map(norm));
+    return String(oldT || '').split('\n').map(l => l.trim())
+        .filter(l => { const n = norm(l); return n.length >= 2 && !lines.has(n) && !(n.length >= 12 && nt.includes(n)) && !replaced.some(r => r.includes(n) || (r.length >= 4 && n.includes(r))); });
 }
 
 async function mergeSuggestion(key, current, suggestion, reason) {
@@ -44,15 +46,18 @@ async function mergeSuggestion(key, current, suggestion, reason) {
         '- If the improvement would make the character blander, nicer or more generic, apply only its useful core.',
         NO_SHIP_RULE,
         funGuard(cd),
-        'Output JSON only: {"text":"<the WHOLE field after editing>","changes":[{"before":"<sentence that was replaced or merged; empty string for a pure insertion>","after":"<the new or edited sentence>"}],"conflicts":["<Korean: a sentence in the card that contradicted the improvement, and what you did with it>"],"note":"<Korean, one line: where you put it>"}',
+        'ELSEWHERE: the other parts of the card are shown for reading only. When a sentence there says the opposite of the improvement, or already says the same, list it in "elsewhere"; do not copy it here.',
+        'Output JSON only: {"text":"<the WHOLE field after editing>","changes":[{"before":"<sentence that was replaced or merged; empty string for a pure insertion>","after":"<the new or edited sentence>"}],"conflicts":["<Korean: a sentence in the card that contradicted the improvement, and what you did with it>"],"elsewhere":[{"where":"<part name>","quote":"<that sentence, copied>","why":"<Korean, short>"}],"note":"<Korean, one line: where you put it>"}',
     ].filter(Boolean).join('\n'), 'global');
-    const prompt = `[Field: ${label}]\n<<<CURRENT\n${current}\nCURRENT>>>\n\n[Improvement to work in]\n${suggestion}${reason ? `\n\n[Why]\n${reason}` : ''}`;
+    const rest = Object.keys(APPLY_FIELDS).filter(k => k !== 'lorebook' && k !== key).map(k => [k, rawCardValue(char, k)]).filter(([, v]) => v.trim()).map(([k, v]) => `### ${APPLY_FIELDS[k].label}\n${v}`).join('\n\n');
+    const prompt = `${rest ? `[Other parts of the card — read only]\n${truncate(rest, 16000)}\n\n` : ''}[Field: ${label}]\n<<<CURRENT\n${current}\nCURRENT>>>\n\n[Improvement to work in]\n${suggestion}${reason ? `\n\n[Why]\n${reason}` : ''}`;
     const est = Math.ceil((current.length + suggestion.length) / 2);
     const data = await requestJson({ system, prompt, profileId: s.evalProfile, maxTokens: Math.min(32000, Math.max(4000, est * 2 + 1500)), label: '🧩 제안을 알맞은 자리에 고쳐 넣는 중…', quietTruncation: true });
     const text = String(data?.text ?? '').replace(/^\s*<<<CURRENT\s*|\s*CURRENT>>>\s*$/g, '');
     if (!text.trim() || data.__truncated) throw new Error('AI가 칸 전체를 돌려주지 않았어요');
     const changes = (Array.isArray(data.changes) ? data.changes : []).map(c => ({ before: String(c?.before || ''), after: String(c?.after || '') })).filter(c => c.after || c.before);
-    return { text, changes, conflicts: (Array.isArray(data.conflicts) ? data.conflicts : []).map(String).filter(Boolean), note: String(data.note || '') };
+    const elsewhere = arr(data.elsewhere).filter(x => String(x?.quote || '').trim()).map(x => ({ where: String(x.where || ''), quote: String(x.quote), why: String(x.why || '') }));
+    return { text, changes, elsewhere, conflicts: (Array.isArray(data.conflicts) ? data.conflicts : []).map(String).filter(Boolean), note: String(data.note || '') };
 }
 
 /** Preview of what an edit does to the field: size, replaced sentences, conflicts, dropped lines. */
@@ -69,6 +74,7 @@ async function applyPreviewHtml(before, after, merged) {
     const changes = merged?.changes?.length ? `<div class="bt-apply-changes">${merged.changes.slice(0, 12).map(c => `
         <div class="bt-apply-change">${c.before ? `<del>${escapeHtml(truncate(c.before, 300))}</del>` : '<span class="bt-tag">새 문장</span>'}<ins>${escapeHtml(truncate(c.after, 400))}</ins></div>`).join('')}</div>` : '';
     const conflicts = merged?.conflicts?.length ? `<div class="bt-apply-conflicts"><b>${ico('triangle-exclamation')} 원래 카드와 부딪히던 부분</b><ul>${merged.conflicts.slice(0, 6).map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ul></div>` : '';
+    const elsewhere = arr(merged?.elsewhere).length ? `<div class="bt-apply-conflicts"><b>${ico('triangle-exclamation')} 다른 칸에도 볼 문장이 있어요</b><ul>${merged.elsewhere.slice(0, 6).map(x => `<li><b>${escapeHtml(x.where)}</b> ${escapeHtml(truncate(x.quote, 200))}${x.why ? ` — ${escapeHtml(x.why)}` : ''}</li>`).join('')}</ul></div>` : '';
     const droppedHtml = dropped.length ? `<details class="bt-disclosure bt-disclosure-sm"><summary><span>빠지거나 바뀐 다른 문장 ${dropped.length}개</span>${ico('chevron-down')}</summary><ul class="bt-apply-dropped">${dropped.slice(0, 10).map(l => `<li>${escapeHtml(truncate(l, 200))}</li>`).join('')}</ul></details>` : '';
     return `
         <div class="bt-apply-stats ${warn.length ? 'warn' : ''}">
@@ -77,7 +83,7 @@ async function applyPreviewHtml(before, after, merged) {
         </div>
         ${warn.map(w => `<p class="bt-apply-warn">${ico('triangle-exclamation')} ${escapeHtml(w)}</p>`).join('')}
         ${merged?.note ? `<p class="bt-apply-note">${ico('location-dot')} ${escapeHtml(merged.note)}</p>` : ''}
-        ${changes}${conflicts}${droppedHtml}`;
+        ${changes}${conflicts}${elsewhere}${droppedHtml}`;
 }
 
 /** Latest change that is still waiting for a verdict (blocks stacking several unverified edits). */
@@ -188,15 +194,8 @@ async function openApplyDialog({ field, text, reason = '', target = null }) {
     text = swapped.text;
 
     // one change at a time
+    if (!await settleOpenChange(char)) return;
     const cd0 = await loadCharData(char);
-    const open = openUnverified(cd0);
-    if (open) {
-        const r = await c.callGenericPopup(`앞에 적용한 “${escapeHtml(open.label || '')}” 수정이 아직 확정되지 않았어요. 여러 수정을 한꺼번에 쌓으면 어떤 게 효과 있었는지 알 수 없고, 서로 부딪히기 쉬워요.<br><br><b>확정하고 계속</b>: 앞 수정을 그대로 두고 계속 · <b>취소</b>: 돌아가기 (도구 → 적용 기록에서 비교하고 고를 수 있어요)`, c.POPUP_TYPE.CONFIRM, '', { okButton: '확정하고 계속', cancelButton: '취소' });
-        if (r !== c.POPUP_RESULT.AFFIRMATIVE && r !== true && r !== 1) return;
-        // a comparison cut off halfway may have left the old text in the card
-        try { if (await cardSideNow(open) === 'before') await setCardSide(open, 'after'); } catch (e) { btError(`앞 수정을 확정하지 못했어요: ${e.message}`); return; }
-        await setVerifyState(char, open.id, { state: open.verify.result ? 'confirmed' : 'accepted', a: undefined, b: undefined });
-    }
 
     let key = normalizeField(field);
     let mode = s.applyMode === 'append' ? 'append' : 'merge';
@@ -235,15 +234,12 @@ async function openApplyDialog({ field, text, reason = '', target = null }) {
     const preview = wrap.querySelector('.bt-apply-preview');
     const vOn = wrap.querySelector('.bt-apply-verify-on');
     vOn.checked = s.verifyAfterApply !== false;
-    const baseRuns = arr(cd0.runs).filter(r => r.eval && !r.before && !r.lang && (r.epoch ?? -1) === (cd0.cardEpoch || 0) && (!r.cardHash || r.cardHash === cardHashNow(char)));
-    const turns = baseRuns[0]?.script?.length || Math.max(1, Number(s.turns) || 5);
-    const nV = verifyCount();
-    const noScene = !!target?.id && baseRuns.length > 0 && baseRuns.every(r => (r.eval.crit?.[target.id] || 'na') === 'na');
-    const reuse = noScene ? 0 : Math.min(nV, baseRuns.filter(r => JSON.stringify(r.script) === JSON.stringify(baseRuns[0].script)).length);
-    wrap.querySelector('.bt-apply-verify-cost').textContent = `같은 메시지로 수정 전 ${nV}번, 수정 후 ${nV}번 테스트해요. ${noScene ? '지금까지 한 테스트에는 이 문제가 드러날 장면이 없어서 한 턴을 더 넣어요. ' : ''}${reuse ? `지금 카드로 이미 한 테스트 ${reuse}번은 다시 써서, ` : ''}새로 할 테스트는 ${turns + (noScene ? 1 : 0)}턴짜리 ${2 * nV - reuse}번이에요. 끝나면 지금 채팅으로 돌아오고, 답장을 나란히 본 뒤 확정하거나 되돌리면 돼요.`;
+    wrap.querySelector('.bt-apply-verify-cost').textContent = verifyCostText(cd0, char, target?.id ? [target] : []);
     wrap.querySelectorAll('input[name="bt_apply_mode"]').forEach(r => { r.checked = r.value === mode; });
 
     let fillSeq = 0;
+    let merging = 0;
+    const busy = (n) => { merging += n; running = merging > 0; updateRunState(); }; // so that closing the window can stop the request
     const fill = async () => {
         const seq = ++fillSeq;
         key = sel.value;
@@ -269,6 +265,7 @@ async function openApplyDialog({ field, text, reason = '', target = null }) {
         ta.value = cur; ta.disabled = true;
         hint.textContent = '알맞은 자리를 찾는 중…';
         preview.innerHTML = `<p class="bt-apply-note">${ico('spinner')} AI가 제안을 카드의 알맞은 자리에 고쳐 넣고 있어요…</p>`;
+        busy(1);
         try {
             const m = mergeCache[key] || (mergeCache[key] = await mergeSuggestion(key, cur, text, reason));
             if (seq !== fillSeq) return;
@@ -283,6 +280,7 @@ async function openApplyDialog({ field, text, reason = '', target = null }) {
             hint.textContent = '고쳐 넣기에 실패해서 끝에 붙였어요';
             preview.innerHTML = `<p class="bt-apply-warn">${ico('triangle-exclamation')} 고쳐 넣기 실패: ${escapeHtml(e.message)} — 끝에 붙인 결과를 보여줘요.</p>${await applyPreviewHtml(cur, ta.value, null)}`;
         } finally {
+            busy(-1);
             if (seq === fillSeq) ta.disabled = false;
         }
     };
@@ -293,10 +291,21 @@ async function openApplyDialog({ field, text, reason = '', target = null }) {
     }));
     fill();
 
-    const res = await c.callGenericPopup(wrap, c.POPUP_TYPE.CONFIRM, '', { okButton: '적용', cancelButton: '취소', wide: true, large: false, allowVerticalScrolling: true });
-    fillSeq++; // ignore a merge that finishes after closing
-    if (res !== c.POPUP_RESULT.AFFIRMATIVE && res !== true && res !== 1) return;
-    if (ta.disabled) { toastr.warning('고쳐 넣기가 끝나기 전에 적용을 눌렀어요. 다시 시도해 주세요.'); return; }
+    const loreKeys = () => wrap.querySelector('.bt-apply-keys').value.split(/[,，、]/).map(x => x.trim()).filter(Boolean);
+    for (;;) { // v4.31.0: when something is missing the window opens again, with everything typed so far still in it
+        const res = await c.callGenericPopup(wrap, c.POPUP_TYPE.CONFIRM, '', { okButton: '적용', cancelButton: '취소', wide: true, large: false, allowVerticalScrolling: true });
+        if (!saidYes(res)) {
+            fillSeq++; // ignore a merge that finishes after closing
+            if (merging) stopTest();
+            return;
+        }
+        if (ta.disabled) { toastr.warning('아직 알맞은 자리를 찾는 중이에요. 끝난 뒤에 적용을 눌러 주세요.'); continue; }
+        if (key === 'lorebook' && worldName && !loreKeys().length) { toastr.warning('키워드를 하나 이상 적어 주세요'); continue; }
+        break;
+    }
+    fillSeq++;
+    if (merging) { stopTest(); while (merging) await sleep(50); } // a request left over from another field
+    if (getCurrentCharacter()?.avatar !== char.avatar) { toastr.warning('그사이 캐릭터가 바뀌어서 적용하지 않았어요'); return; }
     const verify = vOn.checked;
     if (s.verifyAfterApply !== verify) { s.verifyAfterApply = verify; saveSettings(); }
     const finalText = ta.value;
@@ -309,8 +318,7 @@ async function openApplyDialog({ field, text, reason = '', target = null }) {
         const beforeHash = cardHashNow(char);
         if (key === 'lorebook') {
             if (!worldName) { copyText(finalText); toastr.warning('연결된 로어북이 없어서 내용만 복사했어요'); return; }
-            const keys = wrap.querySelector('.bt-apply-keys').value.split(/[,，、]/).map(x => x.trim()).filter(Boolean);
-            if (!keys.length) { toastr.warning('키워드를 하나 이상 적어주세요'); return; }
+            const keys = loreKeys();
             const uid = await addLoreEntry(worldName, { comment: wrap.querySelector('.bt-apply-comment').value.trim(), keys, content: finalText });
             itemId = await logApply(char, { kind: 'lore', label: `로어북: ${wrap.querySelector('.bt-apply-comment').value.trim() || '새 항목'}`, world: worldName, uid, keys, after: finalText, epochBefore, beforeHash, verify: vInfo });
             toastr.success('로어북에 새 항목을 추가했어요');

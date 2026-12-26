@@ -4,6 +4,9 @@
 
 /** Card id → the menu entry it belongs to; everything else on the page belongs to 진단하기. */
 const DOCTOR_PARTS = ['bt_whole_card', 'bt_restyle_card', 'bt_longchat_card', 'bt_dedup_card', 'bt_diet_card', 'bt_applylog_card'];
+/** Results drawn outside their card stay with the tool that made them (v4.31.0; they used to show up under 진단하기). */
+const DOCTOR_PART_OF = { bt_whole_result: 'bt_whole_card', bt_whole_fixes: 'bt_whole_card', bt_restyle_results: 'bt_restyle_card', bt_doc_mem: 'bt_longchat_card', bt_doc_swipe: 'bt_longchat_card', bt_dedup_result: 'bt_dedup_card', bt_diet_results: 'bt_diet_card' };
+const doctorPartOf = (id) => DOCTOR_PART_OF[id] || (DOCTOR_PARTS.includes(id) ? id : 'bt_doc_main');
 const DOCTOR_RESULTS = [['bt_doc_fun', '재미'], ['bt_doc_greet', '첫 메시지'], ['bt_doc_local_view', '토큰·구조'], ['bt_doc_lore', '로어북'], ['bt_doc_card', 'AI 심층 진단'], ['bt_doc_chat', '롤플 채팅']];
 let doctorPart = 'bt_doc_main';
 let doctorResult = '';
@@ -13,13 +16,14 @@ const doctorPage = () => document.querySelector('#bt_panel .bt-page[data-page="d
 function showDoctorPart(id) {
     const page = doctorPage();
     if (!page) return;
-    doctorPart = DOCTOR_PARTS.includes(id) ? id : 'bt_doc_main';
+    doctorPart = doctorPartOf(id);
     page.querySelectorAll('.bt-jump-btn').forEach(b => { const on = b.dataset.to === doctorPart; b.classList.toggle('active', on); b.setAttribute('aria-pressed', String(on)); });
     for (const el of page.children) {
         if (el.classList.contains('bt-jump')) continue;
-        el.classList.toggle('bt-part-off', (DOCTOR_PARTS.includes(el.id) ? el.id : 'bt_doc_main') !== doctorPart);
+        el.classList.toggle('bt-part-off', doctorPartOf(el.id) !== doctorPart);
     }
     renderDoctorViews();
+    if (doctorPart === 'bt_whole_card') renderWholeStale();
 }
 
 /** Results that exist become small buttons; only the picked one is open. */

@@ -6,9 +6,11 @@
 // ---------------------------------------------------------------------------
 
 /** Results with another method are never compared: the same chat scores lower here than before v4.16.0, and lower with the pass re-check than without. */
-const critMethod = (subq, passChecked, funRead) => `strict2-src${subq ? '-subq' : ''}${passChecked ? '-passcheck' : ''}${funRead ? '-fun' : ''}`;
+const critMethod = (subq, passChecked, funRead) => `strict2-full${subq ? '-subq' : ''}${passChecked ? '-passcheck' : ''}${funRead ? '-fun' : ''}`;
 const isStrictMethod = (m) => String(m || '').startsWith('strict2');
 
+/** The re-checks see the whole card (v4.31.0; the first 5,000 characters before), so a new fix never repeats what stands further down. */
+const RECHECK_CARD_CHARS = 30000;
 const CRIT_VOICE_GROUP = '말투·어휘';
 const VOICE_CAP_ROOM = 30;
 const VOICE_GAP_MIN = 20;
@@ -76,7 +78,7 @@ function applyPassRulings(raw, rechecks, replies, goodMsgs = new Set()) {
         return {
             ...c, unproven: false, verdict: r.verdict === 'fail' && at !== null ? 'fail' : 'partial', strict_note: String(r.reason),
             evidence: at === null ? '' : String(r.quote), evidence_msg: at,
-            cause: String(r.cause || r.reason), fix_where: String(r.fix_where || ''), fix_paste: String(r.fix_paste || ''), fix_note: String(r.fix_note || ''),
+            cause: String(r.cause || r.reason), fix_where: String(r.fix_where || ''), fix_before: String(r.fix_before || ''), fix_paste: String(r.fix_paste || ''), fix_note: String(r.fix_note || ''),
         };
     });
     return { ...raw, criteria };
@@ -98,12 +100,12 @@ async function recheckPasses(items, raw, { char, charData, chatLog, replies, pro
         '- the quoted line does not actually show what the criterion asks.',
         'Keep the pass when the bot really did it throughout. Do not invent problems, and do not lower for a situation that never came up.',
         'Proof is required. "keep": "quote" = the bot line that proves it. "lower": "quote" = the bot line that shows the slip, copied word for word; when the problem is that something is missing everywhere, set "absent": true and leave "quote" empty. A ruling without a real quote (or "absent") is ignored.',
-        'When you lower: "verdict" = "partial" (sometimes or weakly) or "fail" (clearly broken), "reason" = one short natural Korean sentence, "cause" = what in the card causes it or is missing (Korean), and a ready-to-paste fix in "fix_paste" with "fix_where" (field) and "fix_note" (one Korean line). Leave these "" for "keep".',
+        'When you lower: "verdict" = "partial" (sometimes or weakly) or "fail" (clearly broken), "reason" = one short natural Korean sentence, "cause" = what in the card causes it or is missing (Korean), and a ready-to-paste fix in "fix_paste" with "fix_where" (field), "fix_before" (the sentence now in that field that it replaces, copied word for word, or "") and "fix_note" (one Korean line). Leave these "" for "keep".',
         pasteLangRule(charData),
         NO_SHIP_RULE,
         STOCK_RULE,
         'JSON only, no fences:',
-        '{"rechecks": [{"id": "", "decision": "keep"|"lower", "verdict": "pass"|"partial"|"fail", "quote": "", "absent": false, "reason": "", "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_paste": "", "fix_note": ""}]}',
+        '{"rechecks": [{"id": "", "decision": "keep"|"lower", "verdict": "pass"|"partial"|"fail", "quote": "", "absent": false, "reason": "", "cause": "", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook", "fix_before": "", "fix_paste": "", "fix_note": ""}]}',
     ].filter(Boolean).join('\n'), 'eval');
     const block = todo.map(c => {
         const it = byId[String(c.id)];
@@ -115,13 +117,13 @@ async function recheckPasses(items, raw, { char, charData, chatLog, replies, pro
         caehGuide(charData),
         refBlock,
         voiceBlock,
-        `[Character card (for context, not proof)]\n${truncate(collectCard(char), 5000)}`,
+        `[Character card (for context, not proof)]\n${truncate(collectCard(char), RECHECK_CARD_CHARS)}`,
         `[Chat log]\n${chatLog}`,
         marksPromptBlock(marks),
         `[Passes to re-check]\n${block}`,
         'Now output the JSON.',
     ].filter(Boolean).join('\n\n');
-    const data = await requestJson({ system, prompt, profileId, maxTokens: Math.min(8000, 1200 + todo.length * 300), label: '🔬 통과한 기준 엄격하게 다시 보는 중…', expect: ['rechecks'] });
+    const data = await requestJson({ system, prompt, profileId, maxTokens: Math.min(16000, 4000 + todo.length * 300), label: '🔬 통과한 기준 엄격하게 다시 보는 중…', expect: ['rechecks'] });
     return applyPassRulings(raw, data?.rechecks, replies, new Set(arr(marks).filter(m => m.kind === 'good').map(m => m.idx)));
 }
 
@@ -166,6 +168,7 @@ function strictScoreNotes(entry, warnOnly) {
     if (dropped) out.push(note('book-open', `원작 근거를 못 찾아 점수에서 빠진 기준 ${dropped}개`));
     const lowered = r.criteria.filter(x => x.strict_note).length;
     if (lowered) out.push(note('magnifying-glass', `엄격한 재확인에서 통과가 취소된 기준 ${lowered}개`));
+    if (r.fail_check === 'failed') out.push(note('triangle-exclamation', '감점을 다시 확인하는 데 실패했어요. 대화 상황과 안 맞는 감점이 남아 있을 수 있어요. 다시 평가해 보세요.', true));
     if (r.pass_check === 'failed') out.push(note('triangle-exclamation', '통과한 기준을 다시 보는 데 실패해서 점수가 후할 수 있어요. 다시 평가해 보세요.', true));
     else if (r.pass_check === 'off') out.push(note('circle-info', '“통과 엄격하게 다시 보기”가 꺼져 있어서 점수가 후할 수 있어요.'));
     const g = r.voice_gap;

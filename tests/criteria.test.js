@@ -4,16 +4,16 @@ const assert = require('assert');
 const { load } = require('./harness');
 
 const NAMES = ['truncate', 'quoteKey', 'hashText', 'READ_PART', 'READ_PARTS_MAX', 'READ_REV', 'SCENES_KEEP', 'splitSource', 'readKey', 'unreadParts', 'sceneText', 'mergeReadings',
-    'thinLines', 'refLimit', 'gradingRef', 'sheetReads', 'creatorBasisText', 'CORE_MAX', 'CORE_MIN', 'coreCriteria', 'fixedBasis'];
+    'thinLines', 'spreadText', 'refLimit', 'gradingRef', 'sheetReads', 'creatorBasisText', 'CORE_MAX', 'CORE_MIN', 'coreCriteria', 'fixedBasis'];
 const get = () => load(NAMES, "const arr = (x) => (Array.isArray(x) ? x : []); const getSettings = () => ({ refMaxChars: 15000 });");
 const row = (text, quote) => ({ text, quote });
 
-test('핵심 기준: 자료에 진짜 있는 문장만 근거로 치고, 7개까지만', async () => {
+test('핵심 기준: 자료에 진짜 있는 문장만 근거로 치고, 10개까지만', async () => {
     const f = await get();
-    const canon = Array.from({ length: 9 }, (_, i) => '그는 ' + i + '번 창문을 닫는다.').join('\n');
-    const list = Array.from({ length: 9 }, (_, i) => row('기준 ' + i, '그는 ' + i + '번 창문을 닫는다.'));
+    const canon = Array.from({ length: 13 }, (_, i) => '그는 ' + i + '번 창문을 닫는다.').join('\n');
+    const list = Array.from({ length: 13 }, (_, i) => row('기준 ' + i, '그는 ' + i + '번 창문을 닫는다.'));
     const r = f.coreCriteria([row('지어낸 기준', '자료에 없는 문장이다'), ...list, row('기준 1', '그는 1번 창문을 닫는다.')], { canon });
-    assert.strictEqual(r.length, 7);
+    assert.strictEqual(r.length, 10);
     assert.ok(r.every(x => x.basis === 'reference') && !r.some(x => x.text === '지어낸 기준'));
 });
 
@@ -25,14 +25,16 @@ test('핵심 기준: 내가 적은 말이 근거면 creator, 근거가 모자랄
     assert.deepStrictEqual([{ src: 'custom' }, { src: 'canon', basis: 'reference' }, { src: 'canon' }].map(f.fixedBasis), ['creator', 'reference', '']);
 });
 
-test('채점 자료: 짧으면 원문 그대로, 길면 끝까지 읽은 정리, 아직 안 읽었으면 앞부분', async () => {
+test('채점 자료: 짧으면 원문 그대로, 길면 끝까지 읽은 정리, 아직 안 읽었으면 처음·중간·끝', async () => {
     const f = await get();
     assert.strictEqual(f.gradingRef({ refText: '짧은 자료' }, '봇'), '짧은 자료');
     assert.strictEqual(f.sheetReads({ refText: '짧은 자료' }, '봇'), 0);
     const refText = Array.from({ length: 6000 }, (_, i) => '문장 번호 ' + i).join('\n');
     const parts = f.splitSource(refText);
     assert.ok(f.sheetReads({ refText }, '봇') === parts.length && parts.length > 1);
-    assert.ok(f.gradingRef({ refText }, '봇').startsWith('문장 번호 0'));
+    const spread = f.gradingRef({ refText }, '봇');
+    assert.ok(spread.startsWith('문장 번호 0') && spread.endsWith('문장 번호 5999') && /문장 번호 (?:29|30)\d\d\n/.test(spread), '처음·중간·끝');
+    assert.ok(spread.length <= 15000, String(spread.length));
     const sourceRead = Object.fromEntries(parts.map((p, i) => [f.readKey('봇', p), { scenes: [{ situation: '일 ' + i, reaction: '반응', line: '' }], notes: Array.from({ length: 400 }, (_, n) => '부분 ' + i + ' 사실 ' + n + ' ' + '글'.repeat(30)) }]));
     const t = f.gradingRef({ refText, sourceRead }, '봇');
     assert.ok(t.length <= 15000, String(t.length));

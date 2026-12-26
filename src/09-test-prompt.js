@@ -127,6 +127,16 @@ async function fillPresetSelect(sel, value) {
  */
 const EMPTY_ANSWER_MSG = 'AI가 빈 답을 보냈어요. 안전 필터에 걸렸거나 생각(Reasoning)에 토큰을 다 썼을 수 있어요. 설정(톱니 버튼)에서 평가용 연결을 다른 모델로 바꾸거나 최대 토큰을 늘린 뒤 다시 해 주세요.';
 
+/** Errors a shorter answer cannot fix (v4.31.0): a wrong key, no credit left, a model that does not exist. '' = something else. */
+function accessProblem(msg) {
+    const t = String(msg || '');
+    if (/\b429\b|max.?(?:output.?)?tokens|max_completion|context.?length/i.test(t)) return '';
+    if (/\b402\b|payment required|insufficient.{0,3}(?:credit|balance|fund)|credit balance/i.test(t)) return '이 연결에 쓸 수 있는 크레딧이 없어요. 충전하거나, 설정(톱니 버튼)에서 다른 연결을 골라 주세요.';
+    if (/\b40[13]\b|api.?key|unauthori[sz]ed|forbidden|permission.?denied|authenticat/i.test(t)) return 'API 키가 틀렸거나 이 모델을 쓸 권한이 없어요. SillyTavern의 API 연결에서 키를 확인해 주세요.';
+    if (/\b404\b|model.{0,60}(?:not found|not exist|not available)|(?:invalid|unknown|unsupported).?model/i.test(t)) return '고른 모델을 찾을 수 없어요. SillyTavern의 API 연결에서 모델 이름을 확인해 주세요.';
+    return '';
+}
+
 async function callLLM({ system, prompt, profileId = '', maxTokens = 600 }) {
     if (/\x02/.test(`${system}${prompt}`)) [system, prompt] = await englishInput([String(system ?? ''), String(prompt ?? '')]); // v4.27.0
     let budget = Math.min(maxTokens, tokenCeilings.get(profileId) ?? Infinity);
@@ -155,6 +165,8 @@ async function callLLM({ system, prompt, profileId = '', maxTokens = 600 }) {
                 lastErr = new Error(EMPTY_ANSWER_MSG);
                 break;
             }
+            const access = accessProblem(msg);
+            if (access) { console.warn(LOG, 'the connection refused the request', e); lastErr = new Error(`${access} (${truncate(String(e?.message || e), 160)})`); break; }
             // 429 / quota: wait a bit and send the same request again (10s → 20s → 40s)
             if (RATE_LIMIT_RE.test(msg)) {
                 if (rateWaits >= 3) { lastErr = new Error(RATE_LIMIT_MSG); break; }

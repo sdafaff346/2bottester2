@@ -14,20 +14,25 @@ function critSide(evals, id) {
     };
 }
 
-/** 1 = clearly better after, -1 = clearly worse, 0 = the same or not clear. One lucky or unlucky run never decides. */
-function sideMove(a, b) {
+/**
+ * 1 = clearly better after, -1 = clearly worse, 0 = the same or not clear. One lucky or unlucky run never decides.
+ * goal = what the fix was made for: here half a step (partial → pass) counts when every run after beats every run before
+ * (v4.31.0). Other criteria need more, because with twenty of them one always moves by chance.
+ */
+function sideMove(a, b, goal = false) {
     if (a.n < 2 || b.n < 2) return 0;
     const d = b.mean - a.mean;
+    if (goal && Math.abs(d) >= 0.5 && (b.min > a.max || b.max < a.min)) return d > 0 ? 1 : -1;
     const need = Math.min(a.n, b.n) >= 3 ? 0.5 : 0.75; // two runs each must differ more than three or four
     return d >= need ? 1 : d <= -need ? -1 : 0;
 }
 
 /**
- * a / b = evaluations of the runs before / after the change. target = id of the criterion the fix was made for.
+ * a / b = evaluations of the runs before / after the change. targets = ids of the criteria the change was made for (target = just one).
  * goal 'same' = the edit only had to keep the character as it was (diet, duplicates, restyle).
  * rec: keep | revert | more (test once more) | look (compare the replies yourself)
  */
-function judgeFix({ target = '', goal = '', items = [], a = [], b = [] }) {
+function judgeFix({ target = '', targets = target ? [target] : [], goal = '', items = [], a = [], b = [] }) {
     const mean = (l) => l.reduce((t, x) => t + x, 0) / l.length;
     const nums = (list, key) => list.map(e => (e?.[key] === null || e?.[key] === undefined ? NaN : Number(e[key])));
     const pair = (key) => {
@@ -39,30 +44,39 @@ function judgeFix({ target = '', goal = '', items = [], a = [], b = [] }) {
     const score = pair('overall'); const fun = pair('fun');
     const up = []; const down = []; const shaky = []; // shaky = a ★★★ criterion that may have got worse
     for (const it of items) {
-        if (it.id === target) continue;
+        if (targets.includes(it.id)) continue;
         const x = critSide(a, it.id); const y = critSide(b, it.id);
         const move = sideMove(x, y);
         if (!move && it.weight >= 3 && x.n && y.n && y.mean <= x.mean - 0.5) shaky.push({ id: it.id, text: it.text, weight: it.weight });
         if (move) (move > 0 ? up : down).push({ id: it.id, text: it.text, weight: it.weight || 1 });
     }
-    const t = target ? { a: critSide(a, target), b: critSide(b, target) } : null;
+    const ts = targets.map(id => { const x = critSide(a, id); const y = critSide(b, id); return { id, text: items.find(it => it.id === id)?.text || '', a: x, b: y, move: sideMove(x, y, true) }; });
+    const t = ts.length === 1 ? ts[0] : null;
+    const better = ts.filter(x => x.move > 0).length; const worse = ts.filter(x => x.move < 0).length;
     const enough = Math.min(a.length, b.length) >= 2;
     const last = Math.min(a.length, b.length) >= 4; // enough runs: stop suggesting more tests
-    const out = (rec, code) => (rec === 'keep' && shaky.length && !last ? out('more', 'shaky') : { rec, code, target: t, up, down, shaky, score, fun });
+    const out = (rec, code) => (rec === 'keep' && shaky.length && !last ? out('more', 'shaky') : { rec, code, target: t, targets: ts, up, down, shaky, score, fun });
 
     if (!enough) return out('more', 'few');
-    if (t && sideMove(t.a, t.b) < 0) return out('revert', 'target-worse');
+    if (worse && worse >= better) return out('revert', 'target-worse');
     if (down.some(x => x.weight >= 3)) return out('revert', 'key-broke');
     if (down.length >= 2 && down.length > up.length) return out('revert', 'side-effects');
     if (fun && fun.delta <= -8 && fun.allDown) return out('revert', 'fun-down');
-    if (score && score.delta <= -6 && score.allDown && (!t || sideMove(t.a, t.b) <= 0)) return out('revert', 'score-down');
+    if (score && score.delta <= -6 && score.allDown && !better) return out('revert', 'score-down');
     if (goal === 'same') return out('keep', 'kept-same');
-    if (!t) {
+    if (!ts.length) {
         if (up.length > down.length || (score && score.delta >= 6 && score.allUp)) return out('keep', 'better');
         return out('look', 'no-target');
     }
-    if (!t.a.n && !t.b.n) return out('look', 'untested');
-    if (sideMove(t.a, t.b) > 0) return out('keep', 'fixed');
+    if (ts.every(x => !x.a.n && !x.b.n)) return out('look', 'untested');
+    if (better) return out('keep', better === ts.length ? 'fixed' : 'some-fixed');
+    if (!t) {
+        const seen = ts.filter(x => x.a.n >= 2 && x.b.n >= 2);
+        if (!seen.length) return out(last ? 'look' : 'more', 'thin');
+        if (seen.every(x => x.a.mean === 1 && x.b.mean === 1)) return out('look', 'already-fine');
+        const same = seen.every(x => x.b.mean <= x.a.mean && (x.b.max < 1 || last));
+        return same ? out('revert', 'not-fixed') : out(last ? 'look' : 'more', 'unclear');
+    }
     if (t.a.n < 2 || t.b.n < 2) return out(last ? 'look' : 'more', 'thin');
     if (t.a.mean === 1 && t.b.mean === 1) return out('look', 'already-fine');
     if (t.b.mean <= t.a.mean && t.b.mean < 1) return out(t.b.max < 1 || last ? 'revert' : 'more', t.b.max < 1 || last ? 'not-fixed' : 'unclear');
@@ -71,6 +85,7 @@ function judgeFix({ target = '', goal = '', items = [], a = [], b = [] }) {
 
 const FIX_REC_TEXT = {
     fixed: '고치려던 문제가 나아졌어요.',
+    'some-fixed': '고치려던 문제 중 일부가 나아졌어요. 아래에서 어떤 것이 남았는지 확인해 보세요.',
     better: '전보다 나아졌어요.',
     'kept-same': '줄이거나 바꾼 뒤에도 캐릭터가 나빠지지 않았어요.',
     'target-worse': '고치려던 문제가 오히려 더 나빠졌어요.',

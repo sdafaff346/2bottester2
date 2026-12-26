@@ -460,7 +460,14 @@ function dietKeywordNote(keys, { msgs = null, first = '', quietOk = false } = {}
 
 // --- replace-apply with backup ---
 
-async function applyReplace(item, newText, { tag = '요약', note = '', noun = '', ask = true } = {}) {
+/** Changes that only shorten: the comparison looks for "still the same", not "better". */
+const SAME_GOAL_TAGS = ['요약', '핵심', '중복 정리'];
+
+/**
+ * expect = the text the new one was made from: when it changed since, the creator is told (ask) or the item is skipped.
+ * group = one of several changes put in together; the caller closes them with tieGroup. Returns false or { id, verify }.
+ */
+async function applyReplace(item, newText, { tag = '요약', note = '', noun = '', ask = true, expect = null, group = 0 } = {}) {
     const nounText = noun || `${tag}본`;
     const char = getCurrentCharacter();
     if (!char) return;
@@ -468,16 +475,26 @@ async function applyReplace(item, newText, { tag = '요약', note = '', noun = '
     if (c.menuType === 'create') { toastr.warning('새 캐릭터 만들기 화면에서는 적용할 수 없어요'); return; }
     let text = newText;
     let verify = false;
-    if (item.kind === 'field' && (verifying || running)) { toastr.warning('지금은 테스트·검증이 진행 중이에요. 끝난 뒤 적용해 주세요.'); return false; }
+    if (verifying || running) { toastr.warning('지금은 테스트·검증이 진행 중이에요. 끝난 뒤 적용해 주세요.'); return false; }
+    const nowText = async () => {
+        if (item.kind === 'field') { const t = readField(item.field); if (t === null) throw new Error(editorProblem()); return t; }
+        const e = (await loadWorld(item.world))?.entries?.[item.uid];
+        if (!e) throw new Error('로어북 항목을 찾지 못했어요');
+        return String(e.content || '');
+    };
+    let moved = false;
+    try { const t = await nowText(); moved = expect !== null && !sameText(t.trim(), String(expect).trim()); } catch (e) { btError(`적용 실패: ${e.message}`); return false; }
+    if (moved && !ask) { toastr.warning(`${item.label}: 그사이 내용이 바뀌어서 건너뛰었어요. 다시 만들어 주세요.`, '', { timeOut: 8000 }); return false; }
     if (ask && c.callGenericPopup) { // ask=false: the caller already confirmed (e.g. "apply all")
         const wrap = document.createElement('div');
         wrap.className = 'bt-apply-dialog';
         wrap.innerHTML = `
             <h3>${escapeHtml(item.label)} 바꾸기</h3>
             <p class="bt-apply-note">지금 내용을 아래 <b>${escapeHtml(nounText)}</b>(으)로 <b>바꿔요</b>. 필요하면 직접 고친 뒤 <b>적용</b>을 누르세요. 원래 내용은 백업돼서 <b>도구 → 적용 기록</b>에서 되돌릴 수 있어요.</p>
+            ${moved ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} 이 결과를 만든 뒤에 지금 내용이 바뀌었어요. 적용하면 그사이 고친 글이 빠져요.</p>` : ''}
             ${note ? `<p class="bt-apply-reason">${escapeHtml(note)}</p>` : ''}
             <label>새 내용 <textarea class="bt-apply-text" rows="16"></textarea></label>
-            ${item.kind === 'field' ? `<label class="bt-apply-verify"><input type="checkbox" class="bt-apply-vcheck" ${getSettings().verifyAfterApply ? 'checked' : ''}> 적용한 뒤 <b>수정 전·후를 비교</b>하고 직접 확정하기</label>` : ''}`;
+            <label class="bt-apply-verify"><input type="checkbox" class="bt-apply-vcheck" ${getSettings().verifyAfterApply ? 'checked' : ''}> 적용한 뒤 <b>수정 전·후를 비교</b>하고 직접 확정하기</label>`;
         wrap.querySelector('textarea').value = newText;
         const res = await c.callGenericPopup(wrap, c.POPUP_TYPE.CONFIRM, '', { okButton: '적용', cancelButton: '취소', wide: true, allowVerticalScrolling: true });
         if (res !== c.POPUP_RESULT.AFFIRMATIVE && res !== true && res !== 1) return false;
@@ -486,6 +503,9 @@ async function applyReplace(item, newText, { tag = '요약', note = '', noun = '
         if (getCurrentCharacter()?.avatar !== char.avatar) { toastr.warning('그사이 캐릭터가 바뀌어서 적용하지 않았어요'); return false; }
     }
     try {
+        const base = await changeBase(char);
+        const own = group ? { group } : { ...base, verify: { state: verify ? 'pending' : 'unverified', ...(SAME_GOAL_TAGS.includes(tag) ? { goal: 'same' } : {}) } };
+        let itemId;
         if (item.kind === 'lore') {
             const data = await loadWorld(item.world);
             const e = data?.entries?.[item.uid];
@@ -494,22 +514,22 @@ async function applyReplace(item, newText, { tag = '요약', note = '', noun = '
             e.content = text;
             await saveWorld(item.world, data);
             try { c.reloadWorldInfoEditor?.(item.world, true); } catch { /* optional */ }
-            await logApply(char, { kind: 'lore-edit', label: `${item.label} (${tag})`, world: item.world, uid: item.uid, before, after: text });
+            itemId = await logApply(char, { kind: 'lore-edit', label: `${item.label} (${tag})`, world: item.world, uid: item.uid, before, after: text, ...own });
         } else {
             const before = readField(item.field);
             if (before === null) throw new Error(editorProblem());
-            const epochBefore = (await loadCharData(char)).cardEpoch || 0;
-            const beforeHash = cardHashNow(char);
             writeField(item.field, text);
-            const itemId = await logApply(char, { kind: 'field', field: item.field, label: `${item.label} (${tag})`, before, after: text, epochBefore, beforeHash, verify: { state: verify ? 'pending' : 'unverified', ...(['요약', '핵심', '중복 정리'].includes(tag) ? { goal: 'same' } : {}) } });
+            itemId = await logApply(char, { kind: 'field', field: item.field, label: `${item.label} (${tag})`, before, after: text, ...own });
             const saved = await flushCardSaves();
             if (saved) toastr.success(`${item.label}을(를) ${nounText}(으)로 바꿨어요 (원본 백업됨)`);
+            if (group) return { id: itemId, verify: verify && saved };
             if (verify && saved) verifyApply(itemId); // runs in the background; the strip shows progress
             else if (verify) { await setVerifyState(char, itemId, { state: 'unverified' }); toastr.warning('저장이 확인되지 않아서 비교는 건너뛰었어요'); }
-            return true;
+            return { id: itemId, verify };
         }
         toastr.success(`${item.label}을(를) ${nounText}(으)로 바꿨어요 (원본 백업됨)`);
-        return true;
+        if (verify && !group) verifyApply(itemId);
+        return { id: itemId, verify };
     } catch (e) {
         btError(`적용 실패: ${e.message}`);
         return false;
@@ -525,17 +545,22 @@ async function applySplit(item, r) {
         toastr.warning('이 캐릭터에 연결된 로어북이 없어요. 캐릭터 편집 화면의 🌐 버튼으로 로어북을 연결한 뒤 다시 적용하세요.');
         return false;
     }
-    const note = [r.lore.length ? `적용하면 “${worldName}” 로어북에 키워드 항목 ${r.lore.length}개가 새로 생겨요. 적용 기록에서 하나씩 되돌릴 수 있어요.` : '', dietCheckNote(r)].filter(Boolean).join(' ');
-    const ok = await applyReplace(item, r.compressed, { tag: '핵심', note });
+    const note = [r.lore.length ? `적용하면 “${worldName}” 로어북에 키워드 항목 ${r.lore.length}개가 새로 생겨요. 비교와 확정은 한 번에 해요.` : '', dietCheckNote(r)].filter(Boolean).join(' ');
+    const group = Date.now();
+    const base = await changeBase(char);
+    const ok = await applyReplace(item, r.compressed, { tag: '핵심', note, expect: r.original ?? null, group });
     if (!ok) return false;
+    const lost = [];
     let added = 0;
     for (const e of r.lore) {
         try {
             const uid = await addLoreEntry(worldName, { comment: e.name, keys: e.keys, content: e.content });
-            await logApply(char, { kind: 'lore', label: `로어북: ${e.name} (나누기)`, world: worldName, uid, after: e.content });
+            await logApply(char, { kind: 'lore', label: `로어북: ${e.name} (나누기)`, world: worldName, uid, keys: e.keys, after: e.content, group });
             added++;
-        } catch (err) { btError(`로어북 항목 추가 실패: ${err.message}`); }
+        } catch (err) { lost.push(e.name); console.error(LOG, err); }
     }
+    if (lost.length) btError(`로어북에 넣지 못한 항목이 있어요: ${lost.join(', ')}. 이 내용은 카드에서 빠진 상태예요. 결과에서 복사해 직접 넣거나, 적용 기록에서 되돌려 주세요.`);
+    await tieGroup(char, group, base, { verify: ok.verify && !lost.length, goal: 'same' });
     if (added) toastr.success(`키워드 로어북 항목 ${added}개를 추가했어요`);
     return true;
 }
@@ -657,7 +682,7 @@ function renderDietResults() {
     el.innerHTML = `
         <section class="bt-card bt-diet-hero">
             <div><span class="bt-eyebrow">결과</span><h3>${totalBefore.toLocaleString()} → ${totalAfter.toLocaleString()} 토큰</h3></div>
-            <span class="bt-diet-pct">−${pct}%</span>
+            <span class="bt-diet-pct">${pct >= 0 ? '−' : '+'}${Math.abs(pct)}%</span>
         </section>
         ${items.map(t => {
             const r = dietResults[t.id];
@@ -669,7 +694,7 @@ function renderDietResults() {
                     ${r.lore.map(e => `<details class="bt-disclosure bt-disclosure-sm"><summary><span><b>${escapeHtml(e.name)}</b> <small class="bt-muted">${escapeHtml(e.keys.join(', '))} · ${e.tokens ?? ''} 토큰</small>${e.kwNote ? ` <small class="bt-diet-kwnote">${escapeHtml(e.kwNote)}</small>` : ''}</span>${ico('chevron-down')}</summary><pre class="bt-paste">${escapeHtml(e.content)}</pre></details>`).join('')}
                 </div>` : '';
             return `<section class="bt-card">
-                <div class="bt-diet-head"><h4>${escapeHtml(t.label)}${r.mode === 'split' ? ' <small class="bt-muted">· 나누기</small>' : r.mode === 'pick' ? ' <small class="bt-muted">· 원문 고르기</small>' : ''}</h4><span class="bt-diet-tok">${r.before.toLocaleString()} → <b>${r.after.toLocaleString()}</b> <span class="bt-delta ${p > 0 ? 'up' : 'down'}">−${p}%</span></span></div>
+                <div class="bt-diet-head"><h4>${escapeHtml(t.label)}${r.mode === 'split' ? ' <small class="bt-muted">· 나누기</small>' : r.mode === 'pick' ? ' <small class="bt-muted">· 원문 고르기</small>' : ''}</h4><span class="bt-diet-tok">${r.before.toLocaleString()} → <b>${r.after.toLocaleString()}</b> <span class="bt-delta ${p > 0 ? 'up' : 'down'}">${p >= 0 ? '−' : '+'}${Math.abs(p)}%</span></span></div>
                 ${r.checks?.length ? `<div class="bt-diet-removed bt-diet-checks" role="note"><span>${ico('triangle-exclamation')} 적용 전에 확인하세요</span>${renderList(r.checks)}</div>` : ''}
                 ${r.funRisk?.length ? `<div class="bt-diet-removed bt-diet-funrisk"><span>${ico('masks-theater')} 재미가 줄어들 수 있는 부분</span>${renderList(r.funRisk)}</div>` : ''}
                 ${r.removed?.length ? `<div class="bt-diet-removed"><span>빠지거나 합쳐진 내용</span>${renderList(r.removed)}</div>` : ''}
@@ -693,7 +718,7 @@ function renderDietResults() {
         const r = dietResults[b.dataset.id];
         const t = r?.target;
         if (!t || !r) return;
-        const ok = r.mode === 'split' ? await applySplit(t, r) : await applyReplace(t, r.compressed, { note: dietCheckNote(r) });
+        const ok = r.mode === 'split' ? await applySplit(t, r) : await applyReplace(t, r.compressed, { note: dietCheckNote(r), expect: r.original ?? null });
         if (ok) { b.classList.add('disabled'); b.querySelector('span').textContent = '적용됨'; runDoctorLocal(true); refreshDietList(); }
     }));
 }
@@ -709,7 +734,9 @@ async function runDiet() {
     const positive = $id('diet_positive').checked;
     const protectFun = $id('diet_protect').checked;
     const toEnglish = $id('diet_en').checked;
-    const dietCharData = await loadCharData(getCurrentCharacter());
+    const dietChar = getCurrentCharacter();
+    const still = () => getCurrentCharacter()?.avatar === dietChar?.avatar;
+    const dietCharData = await loadCharData(dietChar);
     // other permanent parts as context so duplicates across fields can be merged
     const contextFor = (t) => dietCache.filter(x => x.id !== t.id && (x.cost === 'perm' || x.cost === 'lorec'))
         .map(x => `### ${x.label}\n${truncate(x.text, 1500)}`).join('\n\n');
@@ -727,27 +754,40 @@ async function runDiet() {
     dietResults = {};
     try {
         for (const [i, t] of targets.entries()) {
-            if (stopRequested) break;
+            if (stopRequested || !still()) break;
             const split = mode === 'split' && t.kind === 'field' && SPLITTABLE_FIELDS.includes(t.field);
             const pick = mode === 'pick';
             try {
                 const common = { text: t.text, label: t.label, level, keepExamples: keepExamples || t.field === 'mes_example', protectFun, charData: dietCharData, context: contextFor(t), toEnglish };
-                dietResults[t.id] = await withTimer(`${split ? '🗂️' : pick ? '🔎' : '✂️'} (${i + 1}/${targets.length}) ${t.label} ${split ? '나누는' : pick ? '고르는' : '줄이는'} 중…`,
+                const got = await withTimer(`${split ? '🗂️' : pick ? '🔎' : '✂️'} (${i + 1}/${targets.length}) ${t.label} ${split ? '나누는' : pick ? '고르는' : '줄이는'} 중…`,
                     split ? splitToLore(common) : pick ? pickSentences({ ...common, kind: t.kind, field: t.field || '' }) : compressText({ ...common, kind: t.kind, positive }));
-                const r = dietResults[t.id];
+                if (!still()) break;
+                const r = dietResults[t.id] = got;
                 r.original = t.text;
                 r.target = { ...t };
                 r.checks = dietChecks(t.text, r, { quotesKept: common.keepExamples && quotesStay, names, persona });
                 for (const e of r.lore || []) e.kwNote = dietKeywordNote(e.keys, { msgs, quietOk: true });
             } catch (e) {
+                if (stopRequested || !still()) break; // stopped by the creator, not a failure of this item
                 dietResults[t.id] = { error: e.message, before: t.tokens, target: { ...t } };
             }
             renderDietResults();
         }
         const done = Object.values(dietResults).filter(r => !r.error);
-        const saved = done.reduce((a, r) => a + (r.before - r.after), 0);
-        setStatus(`✅ 토큰 다이어트 완료 — 매번 ${saved.toLocaleString()} 토큰 줄일 수 있어요`);
-        toastr.success(`${saved.toLocaleString()} 토큰을 줄일 수 있어요. 확인 후 적용하세요.`);
+        const cut = (list) => list.reduce((a, r) => a + (r.before - r.after), 0);
+        if (!still()) { setStatus('⏹ 다른 캐릭터로 바뀌어서 토큰 다이어트를 멈췄어요'); return; }
+        if (!done.length) {
+            setStatus(stopRequested ? '⏹ 토큰 다이어트를 중단했어요' : '❌ 토큰 다이어트 실패: 줄인 항목이 없어요');
+            if (!stopRequested) { btError('한 항목도 줄이지 못했어요. 항목마다 이유를 적어 뒀어요.'); setMinimized(false); scrollPanelTo($id('diet_results')); }
+            return;
+        }
+        // only what is sent every turn is saved every turn
+        const each = cut(done.filter(r => ['perm', 'lorec'].includes(r.target.cost)));
+        const some = cut(done.filter(r => !['perm', 'lorec'].includes(r.target.cost)));
+        const text = [each > 0 ? `매번 ${each.toLocaleString()} 토큰` : '', some > 0 ? `가끔 들어가는 곳에서 ${some.toLocaleString()} 토큰` : ''].filter(Boolean).join(', ');
+        const left = targets.length - done.length;
+        setStatus(`${stopRequested ? '⏹ 토큰 다이어트 중단' : '✅ 토큰 다이어트 완료'} — ${text ? `${text} 줄일 수 있어요` : '줄어든 항목이 없어요'}${left ? ` (${left}개는 못 줄였어요)` : ''}`);
+        if (text) toastr.success(`${text}을 줄일 수 있어요. 확인 후 적용하세요.`);
         setMinimized(false);
         scrollPanelTo($id('diet_results'));
     } finally {
@@ -755,6 +795,8 @@ async function runDiet() {
         updateRunState();
     }
 }
+
+const REF_DIET_PART = 40000;
 
 async function runReferenceDiet() {
     if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
@@ -766,7 +808,15 @@ async function runReferenceDiet() {
     running = true;
     updateRunState();
     try {
-        const r = await withTimer('✂️ 원작 자료 요약 중…', compressText({ text: truncate(text, 60000), label: '원작 자료', kind: 'reference', level: 'normal', keepExamples: true, positive: false, isReference: true }));
+        // v4.31.0: long material is summarized piece by piece; everything after 60,000 characters used to be dropped
+        const parts = splitSource(text, REF_DIET_PART, Math.ceil(text.length / REF_DIET_PART) + 1);
+        const got = [];
+        for (const [i, p] of parts.entries()) {
+            if (stopRequested) throw new Error('중단됨');
+            got.push(await withTimer(`✂️ 원작 자료 요약 중…${parts.length > 1 ? ` (${i + 1}/${parts.length})` : ''}`, compressText({ text: p, label: '원작 자료', kind: 'reference', level: 'normal', keepExamples: true, positive: false, isReference: true })));
+        }
+        const r = { compressed: got.map(x => x.compressed).join('\n\n'), before: got.reduce((a, x) => a + x.before, 0), after: got.reduce((a, x) => a + x.after, 0) };
+        if (getCurrentCharacter()?.avatar !== char.avatar) throw new Error('그사이 다른 캐릭터로 바뀌어서 저장하지 않았어요');
         if (!String(r.compressed || '').trim() || r.after >= r.before) throw new Error('요약했더니 오히려 길어지거나 비어서, 원래 자료를 그대로 뒀어요');
         const cd = await loadCharData(char);
         cd.refBackup = ta.value; // what is on screen right now (may be unsaved edits)

@@ -42,7 +42,9 @@ const STOCK_RE = [
     /(?:표현|묘사|문구|문장 ?시작|문장 ?구조|문장 ?패턴|첫 ?문장|몸짓|동작|버릇|행동|어구|단어)[이가을를의도]?\s*(?:그대로\s*|계속\s*|자꾸\s*|자주\s*|여러 번\s*|매번\s*)*(?:반복|되풀이)/,
     /(?:반복되는|반복적인|반복된)\s*(?:같은\s*)?(?:표현|묘사|문구|문장|몸짓|동작|행동|어구|단어)/,
 ];
-const isStockNote = (...texts) => texts.some(t => STOCK_RE.some(re => re.test(String(t || ''))));
+/** v4.31.0: words that make it a note about this character or this card: a habit that should come back, or a sentence written twice in the card. */
+const STOCK_NOT_RE = /말버릇|입버릇|습관|시그니처|명대사|(?:반복|되풀이)(?:되|하|돼|해)?지\s*(?:않|못)|(?:반복|되풀이)(?:이|가)?\s*(?:없|안 )|(?:예시 대사|로어북|Description|Personality)(?:에|과|와)\s*(?:[^\s.!?]+\s+)?같은/i;
+const isStockNote = (...texts) => texts.some(t => STOCK_RE.some((re, i) => re.test(String(t || '')) && (i < 2 || !STOCK_NOT_RE.test(String(t || '')))));
 
 /** Edits must make play more fun and must not turn the character into someone else. */
 const CHANGE_DISCIPLINE = [
@@ -243,13 +245,35 @@ function collectCard(char) {
     return parts.join('\n\n');
 }
 
+/** Room for the chat in one request, and the least every message keeps when the chat is longer than that. */
+const CHAT_LOG_CHARS = 60000;
+const CHAT_MSG_MIN = 1500;
+
+/** v4.31.0: characters each message may take so that all fit. Short messages leave their room to long ones; whole messages whenever possible. */
+function msgCap(lengths, total = CHAT_LOG_CHARS, min = CHAT_MSG_MIN) {
+    let left = total;
+    const list = [...lengths].sort((a, b) => a - b);
+    for (const [i, n] of list.entries()) {
+        const share = Math.floor(left / (list.length - i));
+        if (n > share) return Math.max(min, share);
+        left -= n;
+    }
+    return Infinity;
+}
+
+/** Shortens a text in the middle: how a reply ends matters as much as how it starts. */
+function clipMiddle(s, n) {
+    s = String(s ?? '');
+    if (s.length <= n) return s;
+    const head = Math.ceil(n * 0.6);
+    return `${s.slice(0, head)}\n…(${(s.length - n).toLocaleString()} characters left out here; do not judge them)…\n${s.slice(s.length - (n - head))}`;
+}
+
 function collectChatLog(limit) {
     const { chat } = ctx();
-    return chat
-        .filter(m => m && !m.is_system && typeof m.mes === 'string')
-        .slice(-limit)
-        .map(m => `${m.is_user ? '[USER] ' : '[BOT] '}${m.name}: ${truncate(m.mes, 1500)}`)
-        .join('\n\n');
+    const part = chat.filter(m => m && !m.is_system && typeof m.mes === 'string').slice(-limit);
+    const cap = msgCap(part.map(m => m.mes.length));
+    return part.map(m => `${m.is_user ? '[USER] ' : '[BOT] '}${m.name}: ${clipMiddle(m.mes, cap)}`).join('\n\n');
 }
 
 /**
@@ -264,7 +288,7 @@ function evalSlice(limit, range = null) {
     return { list, part, head: list.slice(0, list.length - part.length) };
 }
 
-const evalLine = ({ m, idx }, n) => `[#${idx}] ${m.is_user ? '[USER] ' : '[BOT] '}${m.name}: ${truncate(m.mes, n)}`;
+const evalLine = ({ m, idx }, n) => `[#${idx}] ${m.is_user ? '[USER] ' : '[BOT] '}${m.name}: ${clipMiddle(m.mes, n)}`;
 
 /** Message numbers that appear in a numbered chat log. */
 function logMsgIds(log) {
@@ -278,7 +302,8 @@ function logMsgIds(log) {
  */
 function collectEvalChatLog(limit, range = null) {
     const { part, head } = evalSlice(limit, range);
-    const tail = part.map(x => evalLine(x, 1500)).join('\n\n');
+    const cap = msgCap(part.map(x => x.m.mes.length));
+    const tail = part.map(x => evalLine(x, cap)).join('\n\n');
     if (!head.length) return tail;
     const opening = chatOpeningItems(head);
     if (!opening.length) return tail;

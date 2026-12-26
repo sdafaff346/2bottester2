@@ -110,10 +110,11 @@ function funChatLog(chat, ids) {
     chat.forEach((m, i) => { if (ok(m) && m.is_user && show.size < ids.length + 3) show.add(i); }); // {{user}} sets up the situation at the start
     for (const n of ids) for (let i = n - 1, k = 0; i >= 0 && k < 2; i--) if (ok(chat[i])) { show.add(i); k++; }
     const out = []; let last = -1;
+    const cap = msgCap(ids.map(n => String(chat[n]?.mes || '').length));
     for (const i of [...show].sort((a, b) => a - b)) {
         const gap = chat.slice(last + 1, i).filter(ok).length;
         if (gap) out.push(`[… ${gap} messages not shown …]`);
-        out.push(evalLine({ m: chat[i], idx: i }, pick.has(i) ? 1500 : 500));
+        out.push(evalLine({ m: chat[i], idx: i }, pick.has(i) ? cap : 500));
         last = i;
     }
     return out.join('\n\n');
@@ -165,7 +166,7 @@ async function readFun({ char, charData, chatLog, replies, marks, profileId, key
         `[Judge these BOT replies, every one]\n${ids.map(n => `#${n}`).join(', ')}`,
         'Now output the JSON.',
     ].filter(Boolean).join('\n\n');
-    const data = await requestJson({ system, prompt, profileId, maxTokens: Math.min(9000, 1200 + ids.length * 260), label: '🎭 답장마다 뻔한지 보는 중…', expect: ['replies'] });
+    const data = await requestJson({ system, prompt, profileId, maxTokens: Math.min(14000, 4000 + ids.length * 260), label: '🎭 답장마다 뻔한지 보는 중…', expect: ['replies'] });
     const rows = checkFunRows(data?.replies, new Map(ids.map(n => [n, replies.get(n)])), marks);
     if (rows.length * 2 < ids.length) throw new Error('재미를 읽은 답장이 절반도 안 돼요');
     return { rows, weak: isStockNote(data?.weak) ? '' : truncate(String(data?.weak || ''), 240), strong: truncate(String(data?.strong || ''), 240) };
