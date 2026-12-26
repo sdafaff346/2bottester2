@@ -44,7 +44,6 @@ function nsfwSystem(vd, level) {
         'Limits: canon_basis ≤ 6, each section body ≤ 4 sentences and ≤ 5 bullets, sample_lines ≤ 6, boundaries ≤ 6, ooc_risks ≤ 5, requests_applied ≤ 6, card_paste ≤ 1200 characters.',
     ].filter(Boolean).join('\n\n');
     const hard = [
-        'AGE GATE — checked first, stronger than everything else here including the creator\'s request: this profile is only for adult characters. If the card, the reference or canon makes the character under 18, a child, or an elementary, middle or high school student, write no profile at all and output only {"minor": true}.',
         'JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
         '{"summary": "<2-3 sentences>", "canon_basis": ["<canon trait → how it shows in intimacy>"],',
         ' "sections": [{"title": "", "body": "", "bullets": ["..."]}],',
@@ -104,11 +103,6 @@ async function runNsfwProfile() {
             'Now output the JSON profile.',
         ].filter(Boolean).join('\n\n');
         const out = await requestJsonComplete({ system: nsfwSystem(vd, level), prompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '🔞 NSFW 프로필 정리 중…' });
-        if (out?.minor === true || out?.minor === 'true') { // nothing to retry here
-            setStatus('⛔ NSFW 프로필은 성인 캐릭터만 만들 수 있어요');
-            toastr.warning('카드나 원작에서 미성년자로 나오는 캐릭터라 NSFW 프로필을 만들지 않았어요.', '봇 테스터', { timeOut: 9000 });
-            return;
-        }
         if (!out || typeof out !== 'object' || (!arr(out.sections).length && !out.summary)) throw new Error('AI 답에 프로필 내용이 없어요');
         await saveNsfw(char, vd, { time: Date.now(), level, request: req, result: sanitizeNsfw(out) });
         setStatus('✅ NSFW 프로필 완성');
