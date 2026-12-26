@@ -248,7 +248,8 @@ const BUILD_WRITE_RULES = [
 ].join('\n');
 
 // v4.26.0: 봇 만들기 text is always English; only names and the character's own lines keep their language
-function englishTextRule(cd, what) {
+function englishTextRule(cd, what, { strict = false } = {}) {
+    if (strict) return `LANGUAGE, no exceptions: ${what} is written in ENGLISH to save tokens, whatever language the material, the notes or the Description are in. The ONLY words in another language are names and proper nouns (people, places, organizations, works, techniques) and the exact word {{char}} calls someone by: write those in Korean, once, without the original or a translation in parentheses. Headings, labels, rules, explanations and spoken lines are English too; translate Korean source lines instead of copying them. ${macroNameRule()}`;
     const nouns = {
         ja: 'Names and proper nouns (people, places, schools, teams, techniques) are written in Korean; at the FIRST mention add the Japanese original in parentheses, e.g. 한가람(韓佳藍).',
         en: 'Names and proper nouns are written in Korean; at the FIRST mention add the English original in parentheses, e.g. 존 스미스(John Smith).',

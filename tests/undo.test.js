@@ -16,7 +16,7 @@ const renderApplyLog = none, renderActiveStrip = none, renderFixReview = none, r
 const logApply = async (c, x) => { store.applyLog.unshift({ id: 99, time: 9, ...x }); };
 globalThis.UT = { set(text, log, o = {}) { field = text; fail = false; cur = { avatar: 'a' }; store = { applyLog: log.map(x => ({ time: x.id, label: 'D' + x.id, kind: 'field', field: 'description', ...x })) }; worlds = o.worlds || null; answers = o.answers || []; asked = []; said.length = 0; },
   type: v => { field = v; }, field: () => field, fail: v => { fail = v; }, log: () => store.applyLog, get: id => store.applyLog.find(x => x.id === id), worlds: () => worlds, asked: () => asked, said: () => said };`;
-const NAMES = ['sameText', 'mergeTokens?', 'tokenHunks?', 'mergeThree?', 'flipText?', 'flipKeys?', 'sameTarget?', 'isApplied?', 'laterChanges?', 'canRedo?', 'writeLoreEntry?', 'flipChange?', 'saveApplyLog?', 'refreshAfterFlip?', 'saidYes?', 'shortTime?', 'flipListHtml?', 'flipBusy?', 'flipOne?', 'flipApply?', 'undoApply', 'undoMany?', 'undoUpTo?', 'trimApplyLog?', 'reapplyItem?'];
+const NAMES = ['sameText', 'mergeTokens?', 'tokenHunks?', 'mergeThree?', 'flipText?', 'flipKeys?', 'sameTarget?', 'isApplied?', 'laterChanges?', 'canRedo?', 'writeLoreEntry?', 'flipChange?', 'placeNow?', 'placeWrite?', 'placeFlip?', 'LORE_AT_DEPTH?', 'saveApplyLog?', 'refreshAfterFlip?', 'saidYes?', 'shortTime?', 'flipListHtml?', 'flipBusy?', 'flipOne?', 'flipApply?', 'undoApply', 'undoMany?', 'undoUpTo?', 'trimApplyLog?', 'reapplyItem?'];
 const get = async (...a) => { const f = await load(NAMES, STUBS); globalThis.UT.set(...a); return [f, globalThis.UT]; };
 
 const T0 = '키가 크다. 단 것을 좋아한다.\n느긋하다.';
@@ -121,4 +121,14 @@ test('v4.26.0: 로어북 항목 끄기도 되돌리고 다시 적용', async () 
     assert.strictEqual(T.worlds().entries[3].disable, false);
     assert.strictEqual(await f.flipApply(1, { redo: true }), true);
     assert.deepStrictEqual([T.worlds().entries[3].disable, T.worlds().entries[3].content], [true, 'a']);
+});
+
+test('v4.33.0: 로어북 설정을 되돌려도 그 뒤 손으로 바꾼 값은 남음', async () => {
+    const before = { constant: true, position: 0, order: 100, depth: 4, whole: null }; const after = { constant: false, position: 1, order: 90, depth: 4, whole: null };
+    const [f, T] = await get('', [{ id: 1, kind: 'lore-place', world: 'w', uid: 3, before, after }], { worlds: { entries: { 3: { uid: 3, key: ['온실'], content: 'a', constant: false, position: 1, order: 250, depth: 4, matchWholeWords: null } } } });
+    assert.strictEqual(await f.undoApply(1), true);
+    const e = T.worlds().entries[3];
+    assert.deepStrictEqual([e.constant, e.position, e.order], [true, 0, 250]);
+    assert.strictEqual(await f.flipApply(1, { redo: true }), true);
+    assert.deepStrictEqual([T.worlds().entries[3].constant, T.worlds().entries[3].position, T.worlds().entries[3].order], [false, 1, 250]);
 });

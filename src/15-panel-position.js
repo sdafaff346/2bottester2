@@ -252,7 +252,7 @@ function updateRunState() {
     const run = $id('run');
     if (!run) return;
     updateStopUI();
-    for (const id of ['run', 'evalchat', 'evalcard', 'fetch', 'buildprofile', 'autonames', 'diet_run', 'ref_diet', 'anchor_grab', 'anchor_pin', 'cont_run', 'nsfw_run', 'build_run', 'build_write', 'build_review', 'build_again', 'fact_redo']) {
+    for (const id of ['run', 'ask_send', 'evalchat', 'evalcard', 'fetch', 'buildprofile', 'autonames', 'diet_run', 'ref_diet', 'anchor_grab', 'anchor_pin', 'cont_run', 'nsfw_run', 'build_run', 'build_write', 'build_review', 'build_again', 'fact_redo']) {
         $id(id)?.classList.toggle('disabled', running);
     }
     renderBuildProgress(); // v4.26.0: every 봇 만들기 button (lorebook, directions, replies, review, trial) follows the same lock
@@ -329,6 +329,7 @@ async function refreshPanelForChar() {
     setStatus(char ? '' : '캐릭터와 1:1 채팅을 열면 사용할 수 있어요.');
     syncRestyle(char);
     fillBuildUI();
+    tessLoad();
     renderCriteriaCard(data);
     renderActiveStrip();
     renderNextStep();

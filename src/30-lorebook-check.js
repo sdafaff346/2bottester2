@@ -61,7 +61,7 @@ function wiGlobals(wi) {
         depth: Number(wi?.world_info_depth ?? 2) || 2,
         wholeWords: !!wi?.world_info_match_whole_words,
         caseSensitive: !!wi?.world_info_case_sensitive,
-        recursive: wi?.world_info_recursive !== false,
+        recursive: !!wi?.world_info_recursive,
     };
 }
 
@@ -181,7 +181,7 @@ function lintLore({ books, entries }, char, g, chatText, chatIsKorean) {
     const big = active.filter(e => e.tokens > 600);
     if (big.length) add('low', '토큰', `아주 긴 항목이 ${big.length}개 있어요`, '켜질 때마다 토큰이 크게 늘어요. 주제별로 쪼개면 필요한 부분만 들어가요.', big.slice(0, 5).map(e => `${label(e)} (${e.tokens} 토큰)`));
 
-    const rare = active.filter(e => e.useProbability !== false && Number(e.probability ?? 100) < 100);
+    const rare = active.filter(e => e.useProbability !== false && Number(e.probability ?? 100) < 100 && Number(e.probability) !== 0);
     if (rare.length) add('low', '설정', `확률이 100%가 아닌 항목이 ${rare.length}개 있어요`, '키워드가 나와도 가끔만 들어가요. 의도한 게 아니면 확률을 100으로 바꾸세요.', rare.slice(0, 5).map(e => `${label(e)} (${e.probability}%)`));
 
     // overlap with the card → paid twice (Description/Personality are sent every turn)
@@ -215,6 +215,14 @@ function lintLore({ books, entries }, char, g, chatText, chatIsKorean) {
         const silent = active.filter(e => !e.constant && e.key.length && !entryFires({ ...e, selective: false }, chatText, g));
         if (silent.length && silent.length < active.length) add('low', '발동 안 됨', `이 채팅 전체에서 한 번도 안 켜진 항목이 ${silent.length}개 있어요`, '아직 그 이야기가 안 나왔을 수도 있지만, 실제로 쓰는 호칭·표기와 키워드가 다르면 계속 안 켜져요. 키워드를 확인해 보세요.', silent.slice(0, 6).map(e => `${label(e)} (${e.key.slice(0, 3).join(', ')})`));
     }
+
+    // settings that keep an entry out of the prompt (SillyTavern World Info documentation)
+    const never0 = active.filter(e => e.useProbability !== false && e.probability !== undefined && e.probability !== null && Number(e.probability) === 0);
+    if (never0.length) add('high', '발동 안 됨', `확률이 0%라서 절대 안 켜지는 항목이 ${never0.length}개 있어요`, '키워드가 나와도 들어가지 않아요. 확률을 100으로 바꾸세요.', never0.slice(0, 5).map(label));
+    const outlet = active.filter(e => e.position === 7 && !String(e.outletName || '').trim());
+    if (outlet.length) add('high', '발동 안 됨', `이름 없는 아웃렛 항목이 ${outlet.length}개 있어요`, '아웃렛 이름이 없으면 켜져도 프롬프트에 안 들어가요. 이름을 적거나 위치를 바꾸세요.', outlet.slice(0, 5).map(label));
+    const whole = active.filter(e => !e.constant && (e.matchWholeWords ?? g.wholeWords) && wholeWordsHurt(e.key));
+    if (whole.length) add('high', '키워드', `“낱말 전체 일치” 때문에 잘 안 켜지는 항목이 ${whole.length}개 있어요`, '조사가 붙는 한국어와 띄어쓰기가 없는 일본어·중국어 키워드는 이 설정을 끄는 게 좋아요. 봇 만들기 → “기존 로어북 맞추기”가 끄자고 제안해 줘요.', whole.slice(0, 5).map(label));
 
     const order = { high: 0, medium: 1, low: 2 };
     return findings.sort((a, b) => order[a.severity] - order[b.severity]);
@@ -393,7 +401,10 @@ async function applyLoreKeys(entryRef, addKeys) {
     if (!e) { btError('로어북 항목을 찾지 못했어요'); return false; }
     const before = [...arr(e.key)];
     const have = new Set(before.map(k => String(k).trim().toLowerCase()));
-    const add = addKeys.map(k => String(k).trim()).filter(k => k && !have.has(k.toLowerCase()));
+    const tested = testLoreKeys(addKeys.map(k => String(k).trim()).filter(k => k && !have.has(k.toLowerCase())), loreNames());
+    const add = tested.keys.filter(k => !have.has(k.toLowerCase()));
+    if (tested.dropped.length) toastr.info(`안 맞는 키워드는 뺐어요: ${escapeHtml(tested.dropped.map(d => `${d.key} (${d.why})`).join(', '))}`, '', { timeOut: 8000 });
+    if (!add.length && tested.dropped.length) return false;
     if (!add.length) { toastr.info('이미 다 들어 있는 키워드예요'); return false; }
     e.key = [...before, ...add];
     await saveWorld(entryRef.book, data);

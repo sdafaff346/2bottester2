@@ -26,6 +26,7 @@ async function cardSideNow(item) {
     const e = (await loadWorld(item.world))?.entries?.[item.uid];
     if (!e) return 'other';
     if (item.kind === 'lore-keys') { const cur = arr(e.key).map(String).join('\n'); return cur === arr(item.after).join('\n') ? 'after' : cur === arr(item.before).join('\n') ? 'before' : 'other'; }
+    if (item.kind === 'lore-place') { const cur = placeNow(e); return samePlace(cur, item.after) ? 'after' : samePlace(cur, item.before) ? 'before' : 'other'; }
     if (item.kind === 'lore-edit') return sameText(e.content, item.after) ? 'after' : sameText(e.content, item.before) ? 'before' : 'other';
     return e.disable ? 'before' : sameText(e.content, item.after) ? 'after' : 'other';
 }
@@ -49,6 +50,7 @@ async function setCardSide(items, side) {
         const data = await loadWorld(item.world);
         const e = data.entries[item.uid];
         if (item.kind === 'lore-keys') e.key = [...arr(side === 'before' ? item.before : item.after)];
+        else if (item.kind === 'lore-place') placeWrite(e, side === 'before' ? item.before : item.after);
         else if (item.kind === 'lore-edit') e.content = (side === 'before' ? item.before : item.after) ?? '';
         else e.disable = side === 'before'; // a new lorebook entry: "before" = switched off
         await saveWorld(item.world, data);

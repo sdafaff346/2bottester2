@@ -1839,6 +1839,11 @@
 #bt_panel .bt-blore-tags select { width: auto; min-width: 118px; }
 #bt_panel .bt-fit-head .bt-fixcheck { align-items: center; min-width: 0; }
 #bt_panel .bt-fit-head b { overflow-wrap: anywhere; min-width: 0; }
+#bt_panel .bt-place { display: grid; gap: 8px; min-width: 0; }
+#bt_panel .bt-place-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 8px; }
+#bt_panel .bt-place-row .bt-input { width: 100%; min-width: 0; }
+#bt_panel .bt-place-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+#bt_panel .bt-place-btns:empty { display: none; }
 #bt_panel .bt-blore-keys { font-family: ui-monospace, Consolas, monospace; }
 #bt_panel .bt-blore .bt-note { margin: 6px 0 0; }
 #bt_panel .bt-dirs .bt-stack, #bt_panel .bt-blore .bt-stack { margin-top: 12px; }
@@ -3532,3 +3537,37 @@
 .bt-plan-dialog textarea.bt-plan-after { field-sizing: content; max-height: 260px; }
 #bt_panel .bt-switch.bt-off { opacity: 0.55; cursor: default; }
 #bt_panel p.bt-apply-warn { margin: 6px 0; font-size: 14px; line-height: 1.6; color: var(--bt-warn); overflow-wrap: anywhere; word-break: keep-all; }
+
+/* 질문 탭 (v4.34.0): 테스 */
+#bt_panel#bt_panel[data-scheme] .bt-tabs { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+@media (min-width: 769px) { #bt_panel#bt_panel[data-scheme] .bt-tabs { grid-template-columns: 1fr; } }
+#bt_panel .bt-ask { padding-top: 18px; }
+#bt_panel .bt-ask-head { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+#bt_panel .bt-ask-head > div { flex: 1; min-width: 0; }
+#bt_panel .bt-ask-head h3 { margin: 0; font-size: 20px; font-weight: 700; }
+#bt_panel .bt-ask-head p { margin: 2px 0 0; font-size: 14px; color: var(--bt-muted); overflow-wrap: anywhere; }
+#bt_panel .bt-ask-head .bt-btn { flex: none; }
+#bt_panel .bt-ask-face { display: grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 50%; font-size: 19px; color: var(--bt-on-accent); background: var(--bt-accent); }
+#bt_panel .bt-ask-log { display: flex; flex-direction: column; gap: 18px; min-height: 200px; padding: 22px 0; }
+#bt_panel .bt-ask-me { align-self: flex-end; max-width: 85%; padding: 10px 15px; border-radius: 18px 18px 4px 18px; font-size: 15.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--bt-fg); background: var(--bt-accent-soft); scroll-margin-top: 12px; }
+#bt_panel .bt-ask-her { min-width: 0; font-size: 15.5px; line-height: 1.75; overflow-wrap: anywhere; word-break: keep-all; color: var(--bt-fg); scroll-margin-bottom: 90px; }
+#bt_panel .bt-ask-her p { margin: 0 0 10px; }
+#bt_panel .bt-ask-her :is(ul, ol) { margin: 0 0 12px; padding-left: 22px; }
+#bt_panel .bt-ask-her li { margin: 5px 0; }
+#bt_panel .bt-ask-her b { font-weight: 700; }
+#bt_panel .bt-ask-her code { padding: 1px 5px; border-radius: 5px; font-family: inherit; font-size: inherit; color: inherit; background: var(--bt-surface-2); white-space: pre-wrap; }
+#bt_panel#bt_panel[data-scheme] .bt-ask-her .bt-linkbtn { padding-left: 0; padding-right: 0; }
+#bt_panel .bt-ask-wait { color: var(--bt-muted); }
+#bt_panel .bt-ask-paste { margin: 4px 0 14px; padding-left: 14px; border-left: 3px solid var(--bt-accent); }
+#bt_panel .bt-ask-paste pre { margin: 0 0 8px; padding: 0; border: 0; font: inherit; font-size: 15px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--bt-fg); background: none; }
+#bt_panel .bt-ask-hello p { margin: 0 0 8px; font-size: 15.5px; line-height: 1.7; word-break: keep-all; }
+#bt_panel .bt-ask-chips { display: grid; margin-top: 14px; }
+#bt_panel .bt-ask-chips button { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 12px; align-items: baseline; width: 100%; min-height: 48px; margin: 0; padding: 12px 0; border: 0; border-top: 1px solid var(--bt-line); border-radius: 0; font: inherit; font-size: 15px; line-height: 1.5; text-align: left; color: var(--bt-fg); background: none; cursor: pointer; }
+#bt_panel .bt-ask-chips button:hover span { color: var(--bt-accent-ink); }
+#bt_panel .bt-ask-chips button:focus-visible { outline: 2px solid var(--bt-accent); outline-offset: 2px; }
+#bt_panel .bt-ask-chips b { font-size: 14px; font-weight: 650; color: var(--bt-accent-ink); }
+#bt_panel .bt-ask-chips span { word-break: keep-all; }
+#bt_panel .bt-ask-bar { position: sticky; bottom: -24px; z-index: 2; display: flex; align-items: flex-end; gap: 8px; margin: 0 calc(var(--pad) * -1); padding: 12px var(--pad) 14px; border-top: 1px solid var(--bt-line); background: var(--bt-bg); }
+#bt_panel#bt_panel[data-scheme] .bt-ask-bar textarea { flex: 1; min-width: 0; height: 50px; min-height: 50px; max-height: 160px; margin: 0; padding: 12px 14px; resize: none; line-height: 1.5; }
+#bt_panel#bt_panel[data-scheme] .bt-ask-bar .bt-btn { flex: none; width: 52px; min-width: 52px; min-height: 50px; padding: 0; justify-content: center; }
+@container bt-body (max-width: 420px) { #bt_panel .bt-ask-chips button { grid-template-columns: minmax(0, 1fr); gap: 2px; } }

@@ -4,8 +4,8 @@
 // Nothing is added to a lorebook until the creator presses the button. Existing entries are changed only by 22-lore-refit.js.
 // ---------------------------------------------------------------------------
 
-const LORE_LANGS = { ko: '한국어', en: '영어', ja: '일본어', zh: '중국어' };
-const LORE_LANG_EN = { ko: 'Korean', en: 'English', ja: 'Japanese', zh: 'Chinese (simplified, plus traditional when it differs)' };
+const LORE_LANGS = { ko: '한국어', en: '영어', ja: '일본어', zh: '중국어(간체)' };
+const LORE_LANG_EN = { ko: 'Korean', en: 'English', ja: 'Japanese', zh: 'Simplified Chinese' };
 const LORE_SOURCES = [['sheet', '사실표·원작 자료'], ['desc', '지금 Description'], ['ai', 'AI가 아는 원작']];
 const LORE_SRC_LABEL = { sheet: '자료', desc: 'Description', ai: 'AI 지식' };
 const LORE_MAX = 10;
@@ -13,7 +13,7 @@ const LORE_MAX_CONSTANT = 3;
 const LORE_KEYS_PER_LANG = 30;
 const LORE_SCRIPT = { ko: /[가-힣]/, ja: /[぀-ヿ㐀-鿿]/, zh: /^(?![\s\S]*[぀-ヿ])[\s\S]*[㐀-鿿]/, en: /[A-Za-z]/ };
 // words that come up in almost any chat: as plain keywords they would fire all the time
-const LORE_COMMON = new Set('학교 친구 가족 엄마 아빠 형 누나 오빠 언니 동생 선생님 집 방 사람 오늘 내일 어제 지금 밥 물 말 손 눈 너 나 우리 그 저 이 그녀 그는 여자 남자 마음 생각 시간 school friend family home house room people today time you me him her she he the and food water hand eyes 学校 友達 家族 先生 今日 私 君 僕 俺 人 家 朋友 老师 今天 我 你 他 她'.split(' '));
+const LORE_COMMON = new Set('학교 친구 가족 엄마 아빠 형 누나 오빠 언니 동생 선생님 집 방 사람 오늘 내일 어제 지금 밥 물 말 손 눈 너 나 우리 그 저 이 그녀 그는 여자 남자 마음 생각 시간 이야기 얘기 기분 하루 아침 점심 저녁 얼굴 목소리 표정 미소 웃음 한숨 고개 시선 눈빛 대답 진짜 정말 그냥 같이 함께 여기 거기 저기 어디 좋아 싫어 괜찮 미안 고마 있어 없어 뭐야 school friend family home house room people today time you me him her she he the and food water hand eyes face voice smile look looked eye head hair morning night day night talk think thing things really good bad man woman 学校 友達 家族 先生 今日 私 君 僕 俺 人 家 顔 目 声 手 話 時間 気持ち 本当 昨日 明日 朋友 老师 今天 昨天 明天 时间 声音 眼睛 说话 感觉 真的 我们 你们 他们 我 你 他 她'.split(' '));
 
 // --- keywords ---
 
@@ -72,18 +72,24 @@ function loreScripts(text) {
 }
 
 /** Tests all keys of an entry: { keys, dropped: [{key, why}] }. */
-function testLoreKeys(list, { fire = [], nofire = [], charName = '', userName = '' } = {}) {
+function testLoreKeys(list, { nofire = [], charName = '', userName = '' } = {}) {
     const keys = []; const dropped = [];
     for (const raw of arr(list)) {
         const r = checkLoreKey(raw, { charName, userName });
-        if (r.why) { dropped.push({ key: raw, why: r.why }); continue; }
-        const bad = arr(nofire).find(x => loreKeyFires(r.key, x));
-        if (bad) { dropped.push({ key: raw, why: `켜지면 안 될 문장에서 켜져요: “${truncate(bad, 60)}”` }); continue; }
-        if (r.key[0] === '/' && raw[0] === '/') {
-            const langs = loreScripts(r.key);
-            const same = arr(fire).filter(x => loreScripts(x).some(l => langs.includes(l)));
-            if (same.length && !same.some(x => loreKeyFires(r.key, x))) { dropped.push({ key: raw, why: '켜져야 할 문장에서 안 켜져요' }); continue; }
+        if (r.why && regexWords(raw)?.words.length > 1) { // a name among the words: take that word out, keep the rest
+            const t = trimRegexKey(raw, (k) => checkLoreKey(k, { charName, userName }).why || '');
+            if (t.key && t.cut.length && !checkLoreKey(t.key, { charName, userName }).why) { dropped.push(...t.cut); r.key = checkLoreKey(t.key, { charName, userName }).key; r.why = ''; }
         }
+        if (r.why) { dropped.push({ key: raw, why: r.why }); continue; }
+        const wrong = (k) => { const x = arr(nofire).find(y => loreKeyFires(k, y)); return x ? `켜지면 안 될 문장에서 켜져요: “${truncate(x, 60)}”` : ''; };
+        const cutDown = trimRegexKey(r.key, (k) => checkLoreKey(k, { charName, userName }).why || wrong(k));
+        dropped.push(...cutDown.cut);
+        if (!cutDown.key) continue;
+        r.key = cutDown.key;
+        const bad = arr(nofire).find(x => loreKeyFires(r.key, x));
+        const guarded = bad ? guardLoreKey(r.key, nofire) : '';
+        if (guarded && !checkLoreKey(guarded, { charName, userName }).why && !wrong(guarded)) r.key = guarded;
+        else if (bad) { dropped.push({ key: raw, why: `켜지면 안 될 문장에서 켜져요: “${truncate(bad, 60)}”` }); continue; }
         if (!keys.includes(r.key)) keys.push(r.key);
     }
     return { keys, dropped };
@@ -91,7 +97,7 @@ function testLoreKeys(list, { fire = [], nofire = [], charName = '', userName = 
 
 /** The <keys_xx> blocks of one answer, tested. missing = chosen languages left without a working keyword. */
 function readLangKeys(t, langs, opts) {
-    const byLang = langs.map(l => [l, splitLoreKeys(pickTag(t, `keys_${l}`)).slice(0, LORE_KEYS_PER_LANG)]);
+    const byLang = langs.map(l => [l, [...new Set(splitLoreKeys(pickTag(t, `keys_${l}`)).slice(0, LORE_KEYS_PER_LANG).flatMap(k => expandLoreKey(k, l)))]]);
     const { keys, dropped } = testLoreKeys([...new Set(byLang.flatMap(([, list]) => list))], opts);
     const bad = new Set(dropped.map(d => d.key));
     return { keys, dropped, missing: byLang.filter(([, list]) => !list.some(k => !bad.has(k))).map(([l]) => l) };
@@ -113,10 +119,12 @@ function parseLoreDraft(raw, langs, names = {}) {
         const constant = want && constants < LORE_MAX_CONSTANT;
         if (constant) constants++;
         const src = pickTag(t, 'src').toLowerCase();
+        const kind = loreKindOf(pickTag(t, 'kind'));
+        const rec = placeFor(kind, constant);
         return {
             id: i + 1, name, constant, demoted: want && !constant, why: truncate(pickTag(t, 'why'), 200),
             src: /ai/.test(src) ? 'ai' : /desc/.test(src) ? 'desc' : 'sheet',
-            keys, dropped, missing, fire, nofire, ask: lines(t, 'ask').slice(0, 3), content, on: constant || keys.length > 0,
+            kind, rec, place: { ...rec }, keys, dropped, missing, fire, nofire, ask: lines(t, 'ask').slice(0, 3), content, on: constant || keys.length > 0,
         };
     }).filter(Boolean);
 }
@@ -131,16 +139,18 @@ function loreEntryNotes(e, langs, names = {}, conflicts = []) {
     if (e.keys.length) {
         const miss = arr(langs).filter(l => !e.keys.some(k => loreScripts(k).includes(l)));
         if (miss.length) out.push(`${miss.map(l => LORE_LANGS[l]).join('·')} 키워드가 없어요`);
-        const silent = arr(e.fire).filter(x => loreScripts(x).some(l => arr(langs).includes(l)) && !e.keys.some(k => loreKeyFires(k, x)));
+        const silent = silentLines(e, langs);
         if (silent.length) out.push(`이 문장에서 안 켜져요: “${escapeHtml(truncate(silent[0], 60))}”`);
     }
+    for (const x of noisyKeys(e.keys).slice(0, 3)) out.push(`<code>${escapeHtml(x.key)}</code> 최근 대화 ${x.of}개 중 ${x.n}개에서 켜져요. 더 좁은 말로 바꾸는 게 좋아요`);
     if (conflicts.length) out.push(`연결된 로어북에 같은 키워드가 있어요: ${escapeHtml(conflicts.slice(0, 3).join(', '))}`);
     return out;
 }
 
 /** The options every new entry gets, whether added to a lorebook or saved as a file. */
 function loreEntryOptions(e) {
-    return { constant: !!e.constant, matchWholeWords: false, caseSensitive: false, preventRecursion: true };
+    const p = e.place;
+    return { constant: !!e.constant, matchWholeWords: false, caseSensitive: false, preventRecursion: true, ...(p ? { position: p.position, order: p.order, depth: p.depth, role: 0 } : {}) };
 }
 
 /** A lorebook file SillyTavern can import. */
@@ -164,11 +174,13 @@ function loreMakerHtml() {
     const box = (v, label, attr) => `<label class="bt-fixcheck"><input type="checkbox" value="${v}" ${attr}><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span><span>${label}</span></label>`;
     return `
       <section class="bt-card" id="bt_blore_card">
-        ${cardHead('Lorebook', '로어북 만들기', '새 항목을 만들거나, 이미 있는 로어북을 새 Description에 맞춰 고쳐요. <b>상시</b>(늘 켜짐)와 <b>키워드</b>(그 말이 나올 때만)는 AI가 나누고, 직접 바꿀 수 있어요.')}
+        ${cardHead('Lorebook', '로어북 만들기', '새 항목을 만들거나, 이미 있는 로어북을 Description에 맞춰 고쳐요. <b>상시</b>(늘 켜짐)와 <b>키워드</b>(그 말이 나올 때만)는 AI가 나누고, 직접 바꿀 수 있어요.')}
         <div class="bt-field"><span class="bt-field-label">무엇으로 만들까요</span><div class="bt-build-sources" id="bt_blore_src">${LORE_SOURCES.map(([k, l]) => box(k, l, '')).join('')}</div></div>
         <div class="bt-field"><span class="bt-field-label">키워드 언어 <span class="bt-field-hint">여러 개 골라도 돼요</span></span><div class="bt-build-sources" id="bt_blore_langs">${Object.entries(LORE_LANGS).map(([k, l]) => box(k, l, '')).join('')}</div></div>
+        ${field('새 로어북 이름 언어', `<select id="bt_blore_name" class="bt-input"><option value="ko">한국어</option><option value="en">영어</option></select>`)}
+        <p class="bt-note">“로어북 만들기”로 만드는 항목 이름과 저장 파일 이름에 써요. 내용은 이름·고유명사만 빼고 항상 영어로 써서 토큰을 아껴요.</p>
         <div class="bt-actions"><button type="button" id="bt_blore_run" class="bt-btn bt-btn-primary bt-btn-wide">${ico('book-atlas')}<span>로어북 만들기</span></button><button type="button" id="bt_blore_fitrun" class="bt-btn bt-btn-wide">${ico('arrows-rotate')}<span>기존 로어북 맞추기</span></button></div>
-        <p class="bt-note"><b>로어북 만들기</b>는 새 항목을 최대 ${LORE_MAX}개 써요(AI 1번). <b>기존 로어북 맞추기</b>는 연결된 로어북 항목을 새 Description과 비교해서 고칠 곳을 보여 줘요(항목 ${LORE_FIT_BATCH}개마다 AI 1번). 둘 다 고른 언어 전부로 키워드를 만들고, 빠진 언어가 있을 때만 AI를 1번 더 불러요. 내용은 영어로 쓰고, 버튼을 누르기 전에는 로어북을 바꾸지 않아요.</p>
+        <p class="bt-note"><b>로어북 만들기</b>는 새 항목을 최대 ${LORE_MAX}개 써요(AI 1번). <b>기존 로어북 맞추기</b>는 연결된 로어북 항목을 새 Description과 비교해서 부딪히는 내용, 겹치는 문장, 키워드, 위치·상시·순서·깊이를 고치자고 제안해요(항목 ${LORE_FIT_BATCH}개마다 AI 1번). 둘 다 고른 언어 전부로 키워드를 만들고, 빠진 언어나 시험 문장에서 안 켜지는 항목이 있을 때만 AI를 1번 더 불러요. 내용은 영어로 쓰고, 버튼을 누르기 전에는 로어북을 바꾸지 않아요.</p>
       </section>
       <div id="bt_blore_prog" class="bt-result"></div>
       <div id="bt_blore_fit" class="bt-result"></div>
@@ -176,12 +188,14 @@ function loreMakerHtml() {
 }
 
 const loreChecked = (id) => [...document.querySelectorAll(`#bt_${id} input:checked`)].map(x => x.value);
+const loreNameLang = () => (getSettings().loreNameLang === 'en' ? 'en' : 'ko');
 const loreNames = () => ({ charName: String(getCurrentCharacter()?.name || ''), userName: String(ctx().name1 || '') });
 
 async function fillLoreMaker(char) {
     if (!$id('blore_card')) return;
     const s = getSettings();
     const langs = arr(s.loreKeyLangs).filter(l => LORE_LANGS[l]);
+    if ($id('blore_name')) $id('blore_name').value = loreNameLang();
     document.querySelectorAll('#bt_blore_langs input').forEach(cb => { cb.checked = (langs.length ? langs : ['ko', 'en']).includes(cb.value); });
     document.querySelectorAll('#bt_blore_src input').forEach(cb => { cb.checked = cb.value !== 'ai' || s.buildKnow !== false; });
     if (loreView?.avatar !== char?.avatar) {
@@ -248,7 +262,16 @@ async function findLoreConflicts(char) {
 
 function loreItemNotesHtml(e, i) {
     const notes = loreEntryNotes(e, loreView.set.langs, loreNames(), arr(loreView.conflicts?.[i]));
-    return notes.length ? `<div class="bt-build-flag warn"><b>${ico('triangle-exclamation')} 확인할 것</b><ul class="bt-list">${notes.map(n => `<li>${n}</li>`).join('')}</ul></div>`
+    const low = new Set(e.keys.map(k => k.toLowerCase()));
+    const twins = loreView.set.entries.filter(o => o !== e).flatMap(o => o.keys.filter(k => low.has(k.toLowerCase())).map(k => `${k} (${o.name})`));
+    if (twins.length) notes.push(`이 초안의 다른 항목에도 같은 키워드가 있어요: ${escapeHtml(twins.slice(0, 3).join(', '))}`);
+    const dups = descDupRows(e.content);
+    notes.push(...descDupNotes(dups));
+    const cut = dups.length && removeSpans(e.content, dups).trim() ? `<button type="button" class="bt-btn bt-btn-sm" data-act="dup"><span>겹친 문장 빼기</span></button>` : '';
+    if (dups.length && !cut) notes.push('내용이 전부 Description과 겹쳐요. 체크를 풀거나 지워도 돼요');
+    const korean = koreanLines(e.content);
+    if (korean.length) notes.push(`내용에 한국어 문장이 있어요. 영어로 바꾸면 토큰을 아껴요: “${escapeHtml(truncate(korean[0], 60))}”`);
+    return notes.length ? `<div class="bt-build-flag warn"><b>${ico('triangle-exclamation')} 확인할 것</b><ul class="bt-list">${notes.map(n => `<li>${n}</li>`).join('')}</ul>${cut}</div>`
         : `<p class="bt-note bt-blore-ok">${ico('circle-check')} ${e.constant && !e.keys.length ? '상시라서 키워드 없이도 켜져요' : '키워드 시험 통과'}</p>`;
 }
 
@@ -280,6 +303,7 @@ function renderLoreSet() {
             ${e.why || e.demoted ? `<p class="bt-note">${escapeHtml(e.why)}${e.demoted ? ` (상시가 ${LORE_MAX_CONSTANT}개를 넘어서 키워드로 바꿨어요)` : ''}</p>` : ''}
             <label class="bt-dir-f"><span>키워드 <small>한 줄에 하나. /…/ 는 정규식</small></span><textarea class="bt-input bt-read bt-editing bt-blore-keys" rows="${Math.min(7, Math.max(2, e.keys.length))}" data-act="keys" spellcheck="false">${escapeHtml(e.keys.join('\n'))}</textarea></label>
             <div class="bt-blore-notes">${loreItemNotesHtml(e, i)}</div>
+            ${e.place ? `<div class="bt-place">${placeHtml(e.place, { kind: e.kind, rec: e.rec })}</div>` : ''}
             ${arr(e.dropped).length ? `<details class="bt-disclosure bt-disclosure-sm"><summary><span>시험에서 뺀 키워드 ${e.dropped.length}개</span>${ico('chevron-down')}</summary><ul class="bt-list">${e.dropped.map(d => `<li><code>${escapeHtml(d.key)}</code> ${escapeHtml(d.why)}</li>`).join('')}</ul></details>` : ''}
             <label class="bt-dir-f"><span>내용</span><textarea class="bt-input bt-read bt-editing" rows="3" data-act="content">${escapeHtml(e.content)}</textarea></label>
             ${e.check ? `<div class="bt-build-flag${verdict[e.check.verdict][2]}"><b>${ico(verdict[e.check.verdict][0])} ${verdict[e.check.verdict][1]}</b>${e.check.note ? `<p>${escapeHtml(e.check.note)}</p>` : ''}${e.check.fixed ? `<pre class="bt-paste">${escapeHtml(e.check.fixed)}</pre><button type="button" class="bt-btn bt-btn-sm" data-act="fix">${ico('check')}<span>이 내용으로 바꾸기</span></button>` : ''}</div>` : ''}
@@ -313,10 +337,17 @@ async function renderLoreCounts() {
 function bindLoreMaker() {
     $id('blore_run')?.addEventListener('click', () => runLoreMaker());
     $id('blore_langs')?.addEventListener('change', () => { getSettings().loreKeyLangs = loreChecked('blore_langs'); saveSettings(); });
+    $id('blore_name')?.addEventListener('change', (ev) => { getSettings().loreNameLang = ev.target.value; saveSettings(); });
     bindLoreFit();
     const el = $id('blore_result');
     if (!el) return;
     const entryOf = (t) => { const box = t.closest('.bt-blore-item'); return box && loreView ? { box, i: Number(box.dataset.i), e: loreView.set.entries[Number(box.dataset.i)] } : {}; };
+    const setPlace = (x, place) => {
+        x.e.place = place;
+        if (x.e.applied) { x.e.stale = true; refresh(x); }
+        x.box.querySelector('.bt-place').innerHTML = placeHtml(place, { kind: x.e.kind, rec: x.e.rec });
+        saveLoreSoon();
+    };
     const refresh = ({ box, i, e }) => { box.querySelector('.bt-blore-notes').innerHTML = loreItemNotesHtml(e, i); };
     el.addEventListener('input', (ev) => {
         const x = entryOf(ev.target);
@@ -332,9 +363,12 @@ function bindLoreMaker() {
     el.addEventListener('change', (ev) => {
         const x = entryOf(ev.target);
         if (!x.e) return;
+        const place = x.e.place && placeEdit(x.e.place, ev.target);
+        if (place) { setPlace(x, place); return; }
         if (ev.target.dataset.act === 'on') { x.e.on = ev.target.checked; x.box.classList.toggle('off', !x.e.on); }
         else if (ev.target.dataset.act === 'type') { x.e.constant = ev.target.value === 'constant'; x.e.demoted = false; if (x.e.applied) x.e.stale = true; refresh(x); }
-        else if (ev.target.dataset.act !== 'content') return;
+        else if (ev.target.dataset.act === 'content') refresh(x);
+        else return;
         renderLoreCounts();
         saveLoreSoon();
     });
@@ -342,7 +376,9 @@ function bindLoreMaker() {
         const b = ev.target.closest('button[data-act]');
         const x = b ? entryOf(b) : {};
         if (!x.e) return;
+        if (b.dataset.act === 'prec') { setPlace(x, { ...x.e.rec }); return; }
         if (b.dataset.act === 'del') { loreView.set.entries.splice(x.i, 1); arr(loreView.conflicts).length && loreView.conflicts.splice(x.i, 1); }
+        else if (b.dataset.act === 'dup') { x.e.content = removeSpans(x.e.content, descDupRows(x.e.content)).trim(); delete x.e.check; if (x.e.applied) x.e.stale = true; }
         else if (b.dataset.act === 'fix') { x.e.content = x.e.check.fixed; delete x.e.check; if (x.e.applied) x.e.stale = true; }
         renderLoreSet();
         saveLoreSoon();
@@ -351,41 +387,48 @@ function bindLoreMaker() {
 
 // --- making ---
 
-/** One rule for every keyword the AI writes (v4.26.0): all chosen languages, many plain words plus one English regex. */
+/**
+ * One rule for every keyword the AI writes. Endings and spelling variants that follow a rule are made by expandLoreKey;
+ * the AI is asked for what only it can know: which words people use for this topic.
+ */
 function loreKeywordRules(langs, name) {
+    const verb = 'Write a verb or adjective in DICTIONARY form behind "v:"; a program adds every ending. ';
     const how = {
-        ko: 'Korean: plain words, 6-20. Cut each word where its endings start so that every form is caught, and list spelling and spacing variants separately: 싸움, 싸우, 싸웠, 다퉜, 말다툼, 화내, 화났, 화가 나, 화가나, 주먹, 멱살.',
-        en: 'English: ONE regex per entry that holds all the words with their endings, e.g. /\\b(fight(s|ing)?|fought|argu(e|ed|ing|ment)|punch(ed|es|ing)?|pissed off)\\b/i. No plain English words beside it.',
-        ja: 'Japanese: plain words, 5-15. Kanji, kana and common short forms, verbs cut before the ending: 喧嘩, ケンカ, 殴っ, 殴る, 怒っ, 言い争.',
-        zh: 'Chinese: plain words, 5-15, simplified, plus the traditional form when it differs: 吵架, 打架, 争吵, 爭吵, 生气, 生氣.',
+        ko: `Korean: 6-15 lines. Nouns bare, without particles or 하다 (고백, 말다툼). ${verb}e.g. v:싸우다, v:다투다, v:화가 나다. Use v: only for verbs that point at this topic by themselves; with a one-syllable stem (가다, 쓰다, 듣다) write the whole phrase instead (v:편지를 쓰다). Add short forms, slang and loanword spellings people type (알바, 케이크, 케익).`,
+        en: 'English: ONE regex per entry that holds all the words with their endings and irregular forms, e.g. /\\b(fight(s|ing)?|fought|argu(e|ed|es|ing|ments?)|punch(ed|es|ing)?|pissed off)\\b/i. Write out the forms instead of cutting a stem (universe is not university). British and American spelling: gr[ae]y, apologi[sz]e. No plain English words beside it.',
+        ja: `Japanese: 6-15 lines. Nouns in each script people use for them: kanji, hiragana, katakana (喧嘩, けんか, ケンカ), and both okurigana spellings when they differ (取り扱い, 取扱い). ${verb}e.g. v:殴る, v:言い争う, v:怖い; add the kana spelling when people write the word in kana. Loanwords in their common katakana spellings.`,
+        zh: `Simplified Chinese: 6-15 lines of words with two or more characters (打架, 争吵, 生气). A verb-object word that people split with other characters goes behind "v:" so that 吵了一架 or 洗个澡 is found too: v:吵架, v:生气, v:见面, v:道歉. Not for words that never split (学习, 喜欢, 讨厌). Add spoken forms as well as written ones. No traditional characters.`,
     };
     return [
-        `KEYWORDS: write <keys_xx> for EVERY one of these languages, never leaving one empty: ${langs.map(l => LORE_LANG_EN[l]).join(', ')}. A language is not optional because the character comes from another country. One keyword per line. They are what people really type in chat when the topic comes up:`,
+        `KEYWORDS: write <keys_xx> for EVERY one of these languages, never leaving one empty: ${langs.map(l => LORE_LANG_EN[l]).join(', ')}. A language is not optional because the character comes from another country. One keyword per line.`,
+        'Two people rarely choose the same word for the same thing, so cover the topic from several sides: its name and short names, how {{char}} calls it, everyday synonyms, what one does there or with it, the gestures and feelings of that situation, and what people say when they bring it up WITHOUT its name. In each language write what its speakers would really type, not a translation of the list before.',
+        'CHECK each word: if it came up in a chat, would this entry\'s content help the next reply? If usually not, leave it out. A word that fits many topics belongs to none.',
         ...langs.map(l => `- ${how[l]}`),
-        `For a person, place, object or term: official name, short name, nicknames, how {{char}} calls them, spelling variants. For a situation or feeling: the words, verbs and gestures of that situation. Never use ${name}'s own name, {{user}}, {{char}}, single characters, or words that come up in any chat whatever the topic.`,
-        'Outside English use a REGEX only when a plain word would also fire inside other words or in another meaning, e.g. /그림(?!자)/ (picture, not shadow). Format /pattern/ or /pattern/i, every slash inside escaped as \\/. \\b works for Latin letters only. No ^ or $ anchors, no nested repeats, no g flag.',
+        `Never use ${name}'s own name, {{user}}, {{char}}, single characters, or words that come up in any chat whatever the topic.`,
+        'Outside English write a REGEX only for what plain words and v: cannot do: a one-character word (/猫(?!背)/) or a word that is part of another one, e.g. /그림(?!자)/ (picture, not shadow). Format /pattern/ or /pattern/i, every slash inside escaped as \\/. \\b works for Latin letters only. No ^ or $ anchors, no nested repeats, no g flag.',
+        `TEST SENTENCES, run by a program: <fire> = two natural chat lines for EACH keyword language that must switch the entry on, one naming the topic and one that brings it up in other words. <nofire> = 1-3 lines where a similar-looking word means something else and the entry must stay off (사과 the fruit / the apology, 그림 / 그림자); needed for every short word.`,
     ].join('\n');
 }
 
-function loreSystem({ langs, useAi, char, cd }) {
+function loreSystem({ langs, useAi, char, cd, nameLang = 'ko' }) {
     return withCustom([
         `You write a SillyTavern lorebook for a fan-made roleplay bot of ${char.name}. The Description already carries the core character; the lorebook adds what is only needed when it comes up.`,
         'HOW IT WORKS: an entry\'s <content> is put into the prompt when one of its keywords appears in the recent chat (keyword entry), or always (constant entry). The AI never sees the entry name or its keywords, so each content must name its subject in the first words and make sense alone.',
         `WHAT TO WRITE: people and how {{char}} treats and addresses them, places, organizations, terms, abilities, past events, objects, situations with special behavior. As many as the material supports, at most ${LORE_MAX}. Never pad, never split one topic into several, never repeat what the Description or the existing lorebook already says.`,
         'CONTENT: 2-4 dense sentences or short lines. Facts plus how they show in play: how {{char}} reacts, what they avoid saying, what it changes in the scene. Where behavior depends on the moment, write it as "when X → does Y; but not when Z" and keep the rule and its exception in the same entry. A PERSON entry says how {{char}} addresses them, what {{char}} wants from or hides from them, and one concrete way it shows. Hostile or scheming people: give their aim and method, not just "cruel". A PLACE or OBJECT entry gives something to do or notice there, not an encyclopedia line. Never decide {{user}}\'s feelings, words or actions. No sexual content. Keep faults and hostility at canon strength.',
         `TYPE — decide for each entry: "constant" only when the AI would play almost ANY scene wrong without it (a world rule, a permanent condition, the current era) and the Description does not say it; at most ${LORE_MAX_CONSTANT}, often zero. Everything else is "keyword". Irrelevant text in every reply makes replies worse. <why>: one short Korean line for the choice.`,
+        LORE_KIND_RULE,
         loreKeywordRules(langs, char.name),
-        'Use a REGEX only when a plain word would also fire inside other words or in another meaning; otherwise a plain word. Format /pattern/ or /pattern/i, escape every slash inside as \\/. Korean attaches particles, so block wrong continuations with lookaround, e.g. /그림(?!자)/ (picture, not shadow) or /(?<![가-힣])샘(?=[^가-힣]|$|이|은|을|아)/. \\b works for Latin letters only, e.g. /\\b(Sam|Sammy)\\b/i. Do not use ^ or $ as anchors, nested repeats, or the g flag.',
-        'TEST SENTENCES: <fire> = one natural chat line per keyword language that must switch the entry on. <nofire> = 1-3 lines with a similar-looking word that must NOT (required when there is a regex). They are run by a program, so write them exactly as people type.',
         useAi ? 'SOURCES: the given material first. You may add canon you know yourself, only when you are confident; mark such an entry <src>ai</src> and give in <ask> 1-3 neutral questions that would check its facts without revealing the answer. Leave out what you are unsure of. Never mix versions of the work (comic / film / anime / game); follow the version named.'
             : 'SOURCES: ONLY the given material. Add nothing from your own memory.',
         '<src>: "sheet" (fact sheet or reference), "desc" (the Description), or "ai". Lines the creator rejected are wrong or unwanted: never use them. Fan interpretation only where the sheet has it, and say so in the content.',
         'If a story timepoint is given, nothing after it has happened.',
         caehGuide(cd), chosenDirectionBlock(cd), botTypeGuide(cd), NO_SHIP_RULE,
-        englishTextRule(cd, '<content>'), '<name>, <why> and <ask> are in Korean.',
+        englishTextRule(cd, '<content>', { strict: true }),
+        `<name> is the entry's title, seen only by the creator: write it in ${nameLang === 'en' ? 'ENGLISH, short, proper nouns romanized' : 'KOREAN, short'}. <why> and <ask> are in Korean.`,
         'Output format (no markdown fences, no JSON):',
         useAi ? '<familiar>high | medium | low — how well you really know this character</familiar>\n<version>the work and version you followed (Korean, one line)</version>' : '',
-        `<lore>\n<entry>\n<name></name>\n<type>keyword | constant</type>\n<why></why>\n<src></src>\n${langs.map(l => `<keys_${l}>\none per line\n</keys_${l}>`).join('\n')}\n<fire>\none per line\n</fire>\n<nofire>\none per line\n</nofire>\n${useAi ? '<ask>\none per line\n</ask>\n' : ''}<content>\n</content>\n</entry>\n</lore>`,
+        `<lore>\n<entry>\n<name></name>\n<type>keyword | constant</type>\n<kind></kind>\n<why></why>\n<src></src>\n${langs.map(l => `<keys_${l}>\none per line\n</keys_${l}>`).join('\n')}\n<fire>\none per line\n</fire>\n<nofire>\none per line\n</nofire>\n${useAi ? '<ask>\none per line\n</ask>\n' : ''}<content>\n</content>\n</entry>\n</lore>`,
     ].filter(Boolean).join('\n'), 'diet');
 }
 
@@ -442,14 +485,15 @@ async function runLoreMaker() {
             have.length ? `[Topics already in the linked lorebook — skip them]\n${truncate(have.map(x => `- ${x}`).join('\n'), 3000)}` : '',
             'Now write the lorebook.',
         ].filter(Boolean).join('\n\n');
-        const raw = await requestTagged({ system: loreSystem({ langs, useAi, char, cd }), prompt, maxTokens: 12000, lastTag: 'lore', label: '📚 봇 만들기 · 로어북 만드는 중…' });
+        const raw = await requestTagged({ system: loreSystem({ langs, useAi, char, cd, nameLang: loreNameLang() }), prompt, maxTokens: 12000, lastTag: 'lore', label: '📚 봇 만들기 · 로어북 만드는 중…' });
         if (stopRequested) throw new Error('중단됨');
         setBuildStep(1);
-        const entries = parseLoreDraft(raw, langs, loreNames());
+        const entries = dropCrossKeys(parseLoreDraft(raw, langs, loreNames()));
         if (!entries.length) throw new Error('로어북 결과가 비어 있어요');
         await fillLoreKeys(entries, langs, char);
         if (getCurrentCharacter()?.avatar !== char.avatar) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
         loreView = { avatar: char.avatar, set: { entries, langs, familiar: useAi ? familiarity(raw) : '', version: useAi ? truncate(pickTag(raw, 'version'), 120) : '', time: Date.now() }, conflicts: [] };
+        loreView.set.nameLang = loreNameLang();
         saveLoreSoon();
         await flushLoreSave();
         await findLoreConflicts(char);
@@ -545,7 +589,7 @@ function saveLoreFile() {
     const url = URL.createObjectURL(new Blob([JSON.stringify(loreFile(list), null, 4)], { type: 'application/json' }));
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${name}_로어북.json`;
+    a.download = `${name}_${(loreView.set.nameLang || loreNameLang()) === 'en' ? 'Lorebook' : '로어북'}.json`;
     document.body.append(a);
     a.click();
     a.remove();

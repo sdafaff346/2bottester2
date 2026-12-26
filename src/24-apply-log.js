@@ -90,7 +90,7 @@ function laterChanges(log, item) {
 }
 
 const canRedo = (item) => !!item.undone && !item.undoneWith
-    && (['field', 'lore-edit', 'lore-keys', 'lore-off'].includes(item.kind) || (item.kind === 'lore' && !!(item.removed || String(item.after || '').trim())));
+    && (['field', 'lore-edit', 'lore-keys', 'lore-off', 'lore-place'].includes(item.kind) || (item.kind === 'lore' && !!(item.removed || String(item.after || '').trim())));
 
 async function writeLoreEntry(item, change) {
     const data = await loadWorld(item.world);
@@ -131,6 +131,9 @@ async function flipChange(cd, item, { redo = false, whole = false } = {}) {
         }
     } else if (item.kind === 'lore-off') { // an entry switched off, not deleted
         out.gone = !await writeLoreEntry(item, (e) => { e.disable = redo; });
+        if (out.gone && redo) throw new Error('그 로어북 항목이 지금은 없어요');
+    } else if (item.kind === 'lore-place') {
+        out.gone = !await writeLoreEntry(item, (e) => placeFlip(e, redo ? item.before : item.after, redo ? item.after : item.before));
         if (out.gone && redo) throw new Error('그 로어북 항목이 지금은 없어요');
     } else if (item.kind === 'lore-keys') {
         out.gone = !await writeLoreEntry(item, (e) => { e.key = flipKeys(arr(e.key).map(String), item, redo); });
@@ -309,6 +312,7 @@ function applyDiffHtml(item) {
         const a = arr(item.before).map(String); const b = arr(item.after).map(String);
         return `<h5>뺀 키워드</h5>${lines(a.filter(k => !b.includes(k)), 'del')}<h5>넣은 키워드</h5>${lines(b.filter(k => !a.includes(k)), 'add')}`;
     }
+    if (item.kind === 'lore-place') return `<h5>바꾸기 전</h5><p class="del">${escapeHtml(placeText(item.before))}</p><h5>바꾼 뒤</h5><p class="add">${escapeHtml(placeText(item.after))}</p>`;
     if (item.kind === 'lore-off') return '<p class="bt-note">이 항목을 껐어요. 내용과 키워드는 로어북에 그대로 있어요.</p>';
     const isNew = item.kind === 'lore';
     const { del, add } = changedSentences(isNew ? '' : item.before, item.after);

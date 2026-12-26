@@ -5,8 +5,10 @@ const { load } = require('./harness');
 
 const NAMES = ['stripReasoning', 'truncate', 'pickTag', 'tagLines', 'escapeHtml', 'parseRegexKey', 'keyMatches', 'LORE_LANGS', 'readLangKeys', 'LORE_MAX', 'LORE_MAX_CONSTANT', 'LORE_KEYS_PER_LANG',
     'LORE_SCRIPT', 'LORE_COMMON', 'splitLoreKeys', 'checkLoreKey', 'loreKeyFires', 'loreScripts', 'testLoreKeys', 'parseLoreDraft', 'loreEntryNotes',
+    'koSplit', 'koJoin', 'KO_FUSE', 'KO_REGULAR_B', 'KO_REGULAR_H', 'koVerbForms', 'koTrim', 'KO_NEXT', 'koVerbKey', 'JA_GODAN', 'JA_ICHIDAN_END', 'JA_ICHIDAN_ONE', 'jaVerbForms', 'zhVerbForms', 'KO_TAIL', 'expandLoreKey', 'loreLineLang', 'silentLines', 'guardLoreKey', 'regexWords', 'trimRegexKey', 'dropCrossKeys', 'noisyKeys',
+    'LORE_POS', 'LORE_AT_DEPTH', 'LORE_KINDS', 'LORE_KIND_RULE', 'loreKindOf', 'placeNow', 'placeFor', 'samePlace', 'placeText', 'wholeWordsHurt', 'placeWrite', 'placeFlip', 'placeEdit',
     'loreEntryOptions', 'loreFile', 'parseLoreVerify', 'usableLore'];
-const STUBS = 'const charNameToMacro = (t) => t; const getCurrentCharacter = () => null; const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);';
+const STUBS = 'const charNameToMacro = (t) => t; const getCurrentCharacter = () => null; const ctx = () => ({ chat: [] }); const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);';
 const get = () => load(NAMES, STUBS);
 const entry = (o) => `<entry><name>${o.name ?? '이름'}</name><type>${o.type || 'keyword'}</type><why>이유</why><src>${o.src || 'sheet'}</src><keys_ko>\n${o.ko || ''}\n</keys_ko><keys_en>\n${o.en || ''}\n</keys_en><fire>\n${o.fire || ''}\n</fire><nofire>\n${o.nofire || ''}\n</nofire><ask>\n${o.ask || ''}\n</ask><content>${o.content ?? '내용'}</content></entry>`;
 
@@ -37,14 +39,13 @@ test('키워드 점검: 실리태번이 못 읽거나 늘 켜지는 것은 이�
     assert.ok(f.loreKeyFires('/\\bAl\\b/i', '어제 Al 만났어') && !f.loreKeyFires('/\\bAl\\b/i', 'I also know'));
 });
 
-test('키워드 시험: 켜지면 안 될 문장에서 켜지거나, 켜져야 할 문장에서 안 켜지면 뺌', async () => {
+test('키워드 시험: 켜지면 안 될 문장에서 켜지면 그 말만 피하게 고치고, 안 되면 뺌', async () => {
     const f = await get();
     const o = { fire: ['그림 그리러 갈래?', 'Did you see Sam?'], nofire: ['그림자가 길다', 'the same thing'] };
     assert.deepStrictEqual(f.testLoreKeys(['/그림(?!자)/', '/\\bSam\\b/i'], o), { keys: ['/그림(?!자)/', '/\\bSam\\b/i'], dropped: [] });
-    const r = f.testLoreKeys(['그림', '/크로키/', '스케치북'], o);
-    assert.deepStrictEqual(r.keys, ['스케치북']);
+    const r = f.testLoreKeys(['그림', '그림자', '스케치북'], o);
+    assert.deepStrictEqual(r.keys, ['/그림(?!자)/', '스케치북']);
     assert.match(r.dropped[0].why, /그림자가 길다/);
-    assert.match(r.dropped[1].why, /안 켜져요/);
 });
 
 test('초안 읽기: 끝난 항목만, 상시는 3개까지, 고른 언어만, 키워드 없는 항목은 체크 해제', async () => {
@@ -101,4 +102,48 @@ test('되돌린 항목을 다시 적용하면 키워드·상시 설정이 그대
     const e = globalThis.__btWorld.entries[again];
     assert.deepStrictEqual([e.key, e.constant, e.preventRecursion, e.comment, e.content], [['도서관', '/책(?!상)/'], true, true, '도서관', '내용']);
     assert.strictEqual(globalThis.__btWorld.entries[0].comment, '원래 있던 것');
+});
+
+test('v4.33.0 활용: 사전형 하나로 네 언어의 바뀐 꼴에 켜지고, 비슷한 다른 말에는 안 켜짐', async () => {
+    const f = await get();
+    const on = (lang, word, yes, no) => {
+        const keys = f.expandLoreKey(word, lang);
+        for (const k of keys) assert.ok(!f.checkLoreKey(k).why, `${word} → ${k}: ${f.checkLoreKey(k).why}`);
+        for (const s of yes) assert.ok(keys.some(k => f.loreKeyFires(k, s)), `${word}: "${s}"에서 안 켜짐 ${keys}`);
+        for (const s of no) assert.ok(!keys.some(k => f.loreKeyFires(k, s)), `${word}: "${s}"에서 켜짐 ${keys}`);
+    };
+    on('ko', 'v:싸우다', ['또 싸웠어?', '싸우지 마', '싸울 거야', '또 싸움 났어'], ['싸게 샀어']);
+    on('ko', 'v:무섭다', ['무서워', '무섭지 않아', '무서운 얘기', '무서움을 느껴'], ['무시하지 마']);
+    on('ko', 'v:부르다', ['불러 줘', '부르지 마', '불렀잖아'], ['불을 꺼']);
+    on('ko', 'v:울다', ['왜 울어', '우는 거야?', '울었잖아'], ['겨울이야', '우리 가자', '서울은 멀어', '우아하다']);
+    on('ko', 'v:화가 나다', ['화가 났어', '화가나서 그래'], ['화가 선생님']);
+    on('ko', 'v:짓다', ['집을 지었어', '이름을 짓자'], ['지금 가']);
+    on('ko', 'v:고백하다', ['고백했어', '고백을 받았어'], []);
+    on('ja', 'v:殴る', ['殴られた', '殴って', '殴るぞ'], []);
+    on('ja', 'v:泣く', ['泣いてる', '泣かないで'], []);
+    on('ja', 'v:怖い', ['怖くない', '怖かった'], []);
+    on('ja', 'コンピューター', ['コンピュータが壊れた', 'コンピューターだ'], []);
+    on('zh', 'v:吵架', ['又吵架了', '吵了一架', '别吵吵架架'], ['吵死了']);
+    on('zh', 'v:洗澡', ['洗个澡', '洗了两次澡'], ['洗衣服']);
+    on('en', "/\\b(don't cry|cr(y|ies|ied|ying))\\b/i", ['She cried', 'don’t cry'], ['crown']);
+});
+
+test('v4.33.0 정규식: 나쁜 낱말 하나 때문에 통째로 버리지 않고 그 낱말만 뺌', async () => {
+    const f = await get();
+    const r = f.testLoreKeys(['/\\b(friend|greenhouse(s)?|Robin)\\b/i'], { charName: 'Robin' });
+    assert.deepStrictEqual(r.keys, ['/\\b(greenhouse(s)?)\\b/i']);
+    assert.deepStrictEqual(r.dropped.map(d => d.key).sort(), ['Robin', 'friend']);
+});
+
+test('v4.33.0 배치 추천: 종류로 정하고, 일부러 둔 위치·순서는 지킴', async () => {
+    const f = await get();
+    assert.deepStrictEqual([f.placeFor('world', true).position, f.placeFor('person', false).position, f.placeFor('speech', false).position, f.placeFor('speech', false).depth], [0, 1, 4, 4]);
+    const now = { constant: false, position: 2, order: 55, depth: 4, whole: null };
+    assert.deepStrictEqual(f.placeFor('person', false, now), now, '작가 노트 자리는 그대로');
+    assert.strictEqual(f.placeFor('person', false, { ...now, position: 1, order: 250 }).order, 250);
+    assert.deepStrictEqual(f.placeFor('', false, now), now, '종류를 모르면 그대로');
+    assert.ok(f.wholeWordsHurt(['온실']) && f.wholeWordsHurt(['喧嘩']) && !f.wholeWordsHurt(['greenhouse', '/온실/']));
+    const e = f.loreEntryOptions({ constant: false, place: f.placeFor('scene', false) });
+    assert.deepStrictEqual([e.position, e.depth, e.order, e.role], [4, 4, 100, 0]);
+    assert.strictEqual('position' in f.loreEntryOptions({ constant: true }), false, '예전 초안은 기본 위치');
 });

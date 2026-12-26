@@ -171,6 +171,7 @@ function buildPanel() {
     <button type="button" class="bt-tab" data-tab="test" title="자동 테스트·바로 평가">${ico('flask')}<span>테스트</span></button>
     <button type="button" class="bt-tab" data-tab="result" title="평가 결과">${ico('chart-simple')}<span>결과</span></button>
     <button type="button" class="bt-tab" data-tab="tools" title="말투·성격 검증, 카드 진단·고치기">${ico('toolbox')}<span>도구</span></button>
+    <button type="button" class="bt-tab" data-tab="ask" title="테스에게 로어북·Description·캐해 물어보기">${ico('comments')}<span>질문</span></button>
   </nav>
   <div id="bt_next" class="bt-next" aria-live="polite"></div>
   <div id="bt_active" class="bt-active" style="display:none" aria-live="polite"></div>
@@ -306,6 +307,7 @@ ${continuityCardHtml()}
 ${voicePageHtml()}
 
 ${doctorPageHtml()}
+${askPageHtml()}
 
     <div class="bt-page" data-page="settings" style="display:none">
       <h4 class="bt-set-head">설정</h4>
@@ -316,6 +318,7 @@ ${doctorPageHtml()}
         ${cardHead('Models', '연결')}
         ${field('테스터용 연결', '<select id="bt_testerprofile" class="bt-input"></select>', '생각(Reasoning)을 끈 빠른 모델 추천')}
         ${field('평가용 연결', '<select id="bt_evalprofile" class="bt-input"></select>', '똑똑한 모델 추천')}
+        ${field('테스 전용 연결', '<select id="bt_askprofile" class="bt-input"></select>', '질문 탭에서 답하는 모델')}
         <p class="bt-note">Connection Profiles(연결 프로필) 중에서 골라요. 비워두면 지금 연결된 API를 써요.</p>
         <p class="bt-note" id="bt_samemodel_note"></p>
       </section>
@@ -595,6 +598,7 @@ function bindPanel() {
     bindVoicePage();
     bindNsfwUI();
     bindCustomPromptUI();
+    bindAskPage();
     bindDoctorPage();
     bindDietUI();
     $id('ab_runb').addEventListener('click', () => { if (!running) runAbB(); });
@@ -757,6 +761,8 @@ function switchTab(name) {
         fillProfileSelect($id('testprofile'), s.testProfile);
         fillPresetSelect($id('testpreset'), s.testPreset);
     }
+    if (name === 'ask' || name === 'settings') fillAskProfile();
+    if (name === 'ask') tessLoad();
     if (name === 'test') { renderTestPromptNote(); renderTestOptionSum(); }
     if (name === 'source') fillBuildRefOptions();
 }
@@ -819,6 +825,7 @@ function renderNextStep() {
     let text = '';
     let go = null;
     if (curPage === 'settings') { text = '바꾸면 바로 저장돼요.'; go = [`tab:${prevPage}`, 'arrow-left', '돌아가기']; }
+    else if (curPage === 'ask') text = '';
     else if (!getCurrentCharacter()) text = '캐릭터와 1:1 채팅을 열면 쓸 수 있어요.';
     else if (curPage === 'source') {
         if (hasRef && !hasResult) { text = '자료가 준비됐어요.'; go = ['tab:test', 'flask', '테스트로']; }

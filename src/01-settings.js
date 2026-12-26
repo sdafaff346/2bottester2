@@ -44,6 +44,7 @@ const defaultSettings = Object.freeze({
     evalMaxTokens: 16000,
     testerProfile: '',   // '' = current connection
     evalProfile: '',     // '' = current connection
+    askProfile: '',      // connection of 테스, the helper in the 질문 tab ('' = current connection)
     autoEvalAfterTest: true,
     // voice & personality check
     searchEngine: 'auto',    // auto (DuckDuckGo→Bing + Reddit) | serper | tavily | serpapi
@@ -66,6 +67,7 @@ const defaultSettings = Object.freeze({
     buildKnow: true,         // 봇 만들기 may use what the AI itself knows about the work (tagged AI 지식, v4.17.0)
     trialMode: 'short',      // 장면 시험: 'short' scenes | 'long' conversation | 'canon' lines (v4.23.0)
     trialLines: '',          // 장면 시험 lines the creator wrote (one per line, '' = built-in three, v4.18.0)
+    loreNameLang: 'ko', // titles of newly made lorebook entries and the file name (ko | en)
     loreKeyLangs: ['ko', 'en'], // languages of the trigger keywords (ko | en | ja | zh)
     // readability
     textSize: 'md',          // sm | md | lg | xl

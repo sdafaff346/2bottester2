@@ -393,7 +393,10 @@ async function applyLoreKeySet(part, keys, group = 0) {
     const e = data?.entries?.[part.uid];
     if (!e) throw new Error('로어북 항목을 찾지 못했어요');
     const before = [...arr(e.key)];
-    e.key = [...keys];
+    const { keys: tested } = testLoreKeys(keys.filter(k => !before.includes(k)), loreNames());
+    const next = keys.map(k => (before.includes(k) ? k : '')).filter(Boolean).concat(tested);
+    if (!next.length) return;
+    e.key = next;
     await saveWorld(part.book, data);
     try { ctx().reloadWorldInfoEditor?.(part.book, true); } catch { /* optional */ }
     await logApply(char, { kind: 'lore-keys', label: `로어북 키워드: ${part.label.replace(/^로어북: /, '')} (함께 고치기)`, world: part.book, uid: part.uid, before, after: e.key, ...(group ? { group } : {}) });
