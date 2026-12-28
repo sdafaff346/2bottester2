@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.35.0';
+const BT_VERSION = '4.35.1';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -197,7 +197,9 @@ async function loadCharData(char) {
     const { localforage } = SillyTavern.libs;
     const loadedAt = Date.now();
     try {
-        let data = await localforage.getItem(charKey(char));
+        let data;
+        try { data = await localforage.getItem(charKey(char)); }
+        catch { await sleep(300); data = await localforage.getItem(charKey(char)); } // a busy browser storage can fail once
         if (!data && getSettings().backupOn) {
             // nothing in this browser (new device / cleared site data): take the server backup first,
             // so a fresh empty record can never be saved over it
@@ -207,10 +209,11 @@ async function loadCharData(char) {
         const out = Object.assign(emptyCharData(), data || {});
         charNames.set(char.avatar || char.name, { list: [out.names?.ko, out.names?.en, out.names?.ja, out.names?.zh].filter(Boolean), multi: (out.botKind || 'single') !== 'single' });
         Object.defineProperty(out, '_loadedAt', { value: loadedAt, enumerable: false }); // not stored
+        rememberFields(out);
         return out;
     } catch (e) {
         console.warn(LOG, 'load failed', e);
-        return emptyCharData();
+        return Object.defineProperty(emptyCharData(), '_failed', { value: true, enumerable: false }); // unread, not empty: must never be saved
     }
 }
 
@@ -221,20 +224,44 @@ async function loadCharData(char) {
 const HAND_KEYS = ['urls', 'refText', 'refBackup', 'authorNote', 'timePoint', 'timePast', 'workTitle', 'buildFacts', 'buildDraft', 'caehDir', 'sourceRead', 'buildPicks', 'buildLoreSet', 'buildLoreFit', 'inputEn', 'caehBase', 'caehCaution', 'anchorBind', 'anchorText', 'anchorTime', 'sourceLang', 'botKind', 'rosterText', 'marks', 'applyLog', 'cardEpoch'];
 const handSaved = new Map(); // charKey → { field: time of the last save that changed it on purpose }
 
+/** What every field looked like when it was read, so a save can tell which ones this copy changed. */
+function rememberFields(data) {
+    Object.defineProperty(data, '_was', { value: new Map(Object.keys(data).map(k => [k, JSON.stringify(data[k])])), enumerable: false, configurable: true });
+}
+
+const saveQueues = new Map(); // charKey → the save before this one: two at once would each miss what the other wrote
+
 /** hand = the HAND_KEYS this save changes on purpose (they are written as given). */
-async function saveCharData(char, data, { hand = [] } = {}) {
-    if (!char) return;
+function saveCharData(char, data, opts = {}) {
+    if (!char) return Promise.resolve();
+    const key = charKey(char);
+    const work = (saveQueues.get(key) || Promise.resolve()).then(() => writeCharData(key, data, opts));
+    saveQueues.set(key, work);
+    return work;
+}
+
+async function writeCharData(key, data, { hand = [] } = {}) {
     const { localforage } = SillyTavern.libs;
+    if (data._failed) {
+        btError('저장된 자료를 읽지 못한 상태라 저장하지 않았어요. 예전 자료를 지우지 않으려고 멈췄어요. 새로고침한 뒤 다시 해 주세요.');
+        return;
+    }
     try {
-        const key = charKey(char);
+        const cur = (await localforage.getItem(key)) || {};
+        if (data._was && cur._savedAt !== data._savedAt) {
+            // saved by someone else since this copy was read: fields this copy did not change keep the newer value
+            for (const k of Object.keys(cur)) {
+                if (k === '_savedAt' || hand.includes(k)) continue;
+                const was = data._was.get(k);
+                if (JSON.stringify(data[k]) === was && JSON.stringify(cur[k]) !== was) data[k] = cur[k];
+            }
+        }
         const stamps = handSaved.get(key) || {};
         const stale = HAND_KEYS.filter(k => !hand.includes(k) && (stamps[k] || 0) > (data._loadedAt || 0));
-        if (stale.length) {
-            const cur = (await localforage.getItem(key)) || {};
-            for (const k of stale) { if (Object.hasOwn(cur, k)) data[k] = cur[k]; else delete data[k]; }
-        }
-        data._savedAt = Date.now(); // newest copy wins when backups from two devices are merged
+        for (const k of stale) { if (Object.hasOwn(cur, k)) data[k] = cur[k]; else delete data[k]; }
+        data._savedAt = Math.max(Date.now(), (cur._savedAt || 0) + 1); // newest copy wins when backups from two devices are merged
         await localforage.setItem(key, data);
+        if (data._was) rememberFields(data); // the same copy may be saved again later
         if (hand.length) { const now = Date.now(); for (const k of hand) stamps[k] = now; handSaved.set(key, stamps); }
         scheduleBackup();
     } catch (e) {
@@ -1024,11 +1051,12 @@ const TOKEN_STEPS = [64000, 32000, 16000, 8192, 4096];
  * that start together would mix those lengths up, so the next one starts only after the one before it has left.
  */
 let rawGate = Promise.resolve();
-function sendRaw(send) {
+function sendRaw(send, signal) {
     const before = rawGate;
     let left;
     rawGate = new Promise(r => { left = r; });
     return before.then(() => {
+        if (signal?.aborted) { left(); throw new Error('중단됨'); } // stopped or asked again while waiting: do not spend a request on it
         const { eventSource, event_types } = ctx();
         const names = [event_types?.CHAT_COMPLETION_SETTINGS_READY, event_types?.GENERATE_AFTER_DATA].filter(Boolean);
         const gone = () => setTimeout(left, 200); // SillyTavern puts the length back in the same event
@@ -1055,7 +1083,7 @@ async function callLLMRaw({ system, prompt, profileId = '', maxTokens = 600 }, s
             );
             out = String(res?.content ?? '').trim();
         } else {
-            out = String(await sendRaw(() => c.generateRaw({ systemPrompt: system, prompt, responseLength: maxTokens, signal })) ?? '').trim();
+            out = String(await sendRaw(() => c.generateRaw({ systemPrompt: system, prompt, responseLength: maxTokens, signal }), signal) ?? '').trim();
         }
         rec.answer = out;
         rec.ms = Date.now() - rec.time;
@@ -2278,6 +2306,13 @@ async function runTest(turnsOverride, opts = {}) {
         }
         if (Number.isInteger(opts.greeting) && opts.greeting > 0) await useGreeting(opts.greeting);
 
+        // the creator can open another chat while a message is being written: never talk into that one
+        const testChat = ctx().getCurrentChatId?.() ?? '';
+        const here = () => {
+            const sameChat = (ctx().getCurrentChatId?.() ?? '') === testChat || (run.script.length > 0 && (ctx().chat || []).some(m => m?.is_user && m.mes === run.script.at(-1)));
+            if (!isOpenChar(char) || !sameChat) throw new Error('다른 채팅으로 바뀌어서 테스트를 멈췄어요');
+        };
+
         let script = fixedScript;
         if (!script && useBench) {
             script = await benchScriptFor(char, charData, turns);
@@ -2296,7 +2331,9 @@ async function runTest(turnsOverride, opts = {}) {
             msg = plainNarration(msg); // saved scripts from before v4.13.1 may still have *actions*
             if (!msg) throw new Error('테스트 메시지 생성 결과가 비어 있어요');
             if (stopRequested) break;
+            here();
             await withTimer(`💬 ${opts.label || opts.role ? `[${opts.label || '수정 후'}] ` : ''}${i + 1}/${total}턴: 봇 응답 대기 중…`, sendAsUserAndWait(msg));
+            if (!isOpenChar(char)) here();
             run.script.push(msg);
             run.replies.push(lastBotReply());
             if (Number(s.delayMs) > 0) await sleep(Number(s.delayMs));
@@ -2336,12 +2373,13 @@ async function runTest(turnsOverride, opts = {}) {
                     r.eval = run.eval;
                     await saveCharData(char, cd2);
                 }
-                renderAbPanel(cd2);
+                if (isOpenChar(char)) renderAbPanel(cd2);
                 if (opts.role === 'B') {
                     const a = arr(cd2.runs).find(x => x.id === cd2.abBaselineId);
                     if (a && a.id !== run.id) {
                         cd2.abLast = { a: a.id, b: run.id };
                         await saveCharData(char, cd2);
+                        if (!isOpenChar(char)) return run;
                         renderAbCompare(cd2);
                         switchTab('result');
                         scrollPanelTo($id('ab_compare'));
@@ -2544,6 +2582,7 @@ async function runLangTests() {
     const batch = { time: Date.now(), turns: base.length, items: [] };
     for (const [i, lang] of langs.entries()) {
         const L = TEST_LANGS[lang];
+        if (!isOpenChar(char)) { toastr.warning(`다른 캐릭터로 바뀌어서 남은 언어 ${langs.length - i}개는 테스트하지 않았어요`); break; } // else the next test would run on that one
         toastr.info(`${i + 1}/${langs.length}: ${L.label} 테스트를 시작해요`, '봇 테스터', { timeOut: 3000 });
         const run = await runTest(undefined, { script: scripts[lang], lang, role: L.label, noBaseline: true });
         if (!run) break; // stopped or failed: runTest already said why
@@ -2551,7 +2590,7 @@ async function runLangTests() {
         const cd = await loadCharData(char);
         cd.langRuns = batch;
         await saveCharData(char, cd);
-        renderLangResults(cd);
+        if (isOpenChar(char)) renderLangResults(cd);
     }
     if (batch.items.length) {
         const bad = batch.items.filter(x => x.overall === null).length;
@@ -2950,7 +2989,12 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
     const langRow = useChat && chatId ? arr(charData.langRuns?.items).find(x => x.chatId === chatId && (!testLang || x.lang === testLang)) : null;
     if (langRow) testLang = langRow.lang;
     const marks = useChat ? marksForEval(charData, chatId, validMsgs) : [];
-    const funTexts = useChat ? [...botReplyTexts(validMsgs).values()] : [];
+    // everything read from the chat and the card is taken now: another chat may be opened while the AI answers
+    const chatNow = [...(ctx().chat || [])];
+    const replies = useChat ? botReplyTexts(validMsgs) : new Map();
+    const scriptKey = useChat ? hashText(evalUserLines(evalLimit, range).join('\n')) : '';
+    const cardHash = cardHashNow(char);
+    const funTexts = [...replies.values()];
     const funKey = funTexts.length ? hashText(funTexts.join('\n')) : '';
     if (useChat && !chatLog.trim()) {
         toastr.warning('평가할 대화가 없어요. 먼저 테스트를 돌리거나 “카드만 평가”를 눌러주세요.');
@@ -3031,14 +3075,13 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                 const sheetPrompt = prompt.replace('Now output the JSON evaluation.', `${timeBlock ? `${timeBlock}\n\n` : ''}[CRITERIA SHEET — grade every item]\n${criteriaPromptBlock(items, subq)}\n\nNow output the JSON.`);
                 const canonPool = [String(charData.refText || ''), refBlock.startsWith('[No reference') ? '' : refBlock, String(loreRef || '')].join('\n').trim();
                 const critSystem = withCustom(criteriaEvalSystem(charData, { useChat, loreRef, marks, subq, canonRef: !!canonPool, timed: !!timeBlock }), 'eval');
-                const replies = botReplyTexts(validMsgs);
                 const funOn = items.some(x => x.group === CRIT_FUN_GROUP);
                 const grade = () => requestJsonComplete({ system: critSystem, prompt: sheetPrompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📋 기준표로 채점 중…' });
                 // v4.32.0: none of these needs another one's answer, so they go out together instead of one after another
                 const [g1, g2, fun] = await together('📋 기준표로 채점 중…', [
                     grade,
                     twice || s.evalTwice ? grade : null, // the same transcript graded twice can differ: merge both so one harsh pass doesn't decide
-                    useChat && funOn ? () => readFun({ char, charData, chatLog, replies, marks, profileId: s.evalProfile, key: funKey }) : null,
+                    useChat && funOn ? () => readFun({ char, charData, chatLog, replies, marks, profileId: s.evalProfile, key: funKey, chat: chatNow }) : null,
                 ]);
                 if (g1.e) throw g1.e;
                 let raw = g1.v;
@@ -3073,7 +3116,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                     raw = applyCanonBasis(items, raw, canonPool);
                     raw = applyCreatorMarks(items, raw, marks); // a re-check can never undo the creator's own marks
                 }
-                const funPool = useChat ? funReadPick(replies, marks, ctx().chat || []).pool : [];
+                const funPool = useChat ? funReadPick(replies, marks, chatNow).pool : [];
                 if (fun.e) console.warn(LOG, 'reading the replies for fun failed, the fun score is capped', fun.e);
                 const funRead = fun.v || null;
                 const funOpts = { read: funRead, marks: marks.filter(m => funPool.includes(m.idx)), replyCount: funPool.length };
@@ -3114,12 +3157,12 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
             mode: useChat ? 'chat' : 'card',
             chatId,
             lang: useChat && testLang ? testLang : undefined,
-            scriptKey: useChat ? hashText(evalUserLines(evalLimit, range).join('\n')) : '',
+            scriptKey,
             range: range || undefined,
             ...(funKey ? { funKey, funSamples: funTexts.slice(-2).map(x => truncate(x.replace(/\s+/g, ' '), 260)) } : {}),
             marksUsed: marks.length ? { good: marks.filter(x => x.kind === 'good').length, bad: marks.filter(x => x.kind === 'bad').length, dull: marks.filter(x => x.kind === 'dull').length } : undefined,
             sheet: result.sheet || (s.evalMode === 'classic' ? 'classic' : ''),
-            cardHash: cardHashNow(char),
+            cardHash,
             result,
             nsfwUsed,
             nsfwConfidence: nsfwUsed ? (charData.nsfwProfile.result.confidence || null) : null,
@@ -3129,6 +3172,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
         charData.history = [entry, ...arr(charData.history)].slice(0, 20);
         if (langRow && !range) Object.assign(langRow, { overall: result.overall, fun: result.fun ?? null, summary: result.summary || '', error: '' });
         await saveCharData(char, charData);
+        if (!canShow(char, '평가')) return entry;
         renderResult(entry, ...comparablePrev(charData.history, entry));
         renderHistory(charData.history);
         if (langRow) renderLangResults(charData);
@@ -4410,6 +4454,13 @@ let refreshSeq = 0;
 let sourceFor = null; // the character whose texts are in the source tab right now
 const isOpenChar = (char) => getCurrentCharacter()?.avatar === char?.avatar;
 
+/** A job ended: may its result be drawn? Not over another character opened meanwhile, whose card its buttons would change. */
+function canShow(char, what) {
+    if (isOpenChar(char)) return true;
+    setStatus(`✅ ${char.name} ${what} 결과를 저장했어요. 그 캐릭터를 열면 볼 수 있어요`);
+    return false;
+}
+
 async function refreshPanelForChar() {
     if (!$id('panel')) return;
     const seq = ++refreshSeq; // v4.11.1: a slower earlier refresh (another character) must not fill the panel last
@@ -4420,6 +4471,11 @@ async function refreshPanelForChar() {
     $id('charname').textContent = char ? char.name : '캐릭터 없음';
     const data = await loadCharData(char);
     if (seq !== refreshSeq) return;
+    if (data._failed) { // empty boxes here would be saved over the real texts later
+        sourceFor = null;
+        setStatus('⚠️ 저장된 자료를 읽지 못했어요. 자료는 지우지 않았어요. 새로고침한 뒤 다시 열어 주세요.');
+        return;
+    }
     resolveCharWorld(char).catch(() => {});
     if (!running && sourceFor?.avatar !== char?.avatar) clearRetry(); // 다시 하기 belongs to the bot that was open before
     sourceFor = char;
@@ -4654,11 +4710,11 @@ function renderResult(entry, prevEntry, cmpNote = '') {
         </section>` : ''}
         ${critParts ? critParts.tail : ''}${crit ? funReadHtml(entry) : ''}
         ${cats ? foldCard('chart-simple', crit ? '묶음별 점수' : '항목별 점수', '', `<div class="bt-meters">${cats}</div>`) : ''}
-        ${r.per_character?.length ? `<section class="bt-card">${cardHead('', '캐릭터별')}<div class="bt-meters">${r.per_character.map(c => meterHtml(escapeHtml(c.name || ''), c.score ?? null, { sub: c.comment })).join('')}</div></section>` : ''}
-        ${r.strengths?.length ? foldCard('check', '잘 된 점', `${r.strengths.length}개`, renderList(r.strengths, 'bt-list-check')) : ''}
+        ${arr(r.per_character).length ? `<section class="bt-card">${cardHead('', '캐릭터별')}<div class="bt-meters">${arr(r.per_character).map(c => meterHtml(escapeHtml(c.name || ''), c.score ?? null, { sub: c.comment })).join('')}</div></section>` : ''}
+        ${arr(r.strengths).length ? foldCard('check', '잘 된 점', `${arr(r.strengths).length}개`, renderList(arr(r.strengths), 'bt-list-check')) : ''}
         ${issues && !crit ? `<section class="bt-card">${cardHead('', '수정이 필요한 점')}<div class="bt-stack">${issues}</div></section>` : ''}
         ${sugg ? `<section class="bt-card">${cardHead('', '카드 수정 제안', '복사해서 캐릭터 카드에 붙여넣으세요.')}<div class="bt-stack">${sugg}</div></section>` : ''}
-        ${r.missing_info?.length ? foldCard('book-open', '카드에 빠진 원작 정보', `${r.missing_info.length}개`, `${renderList(r.missing_info)}<div class="bt-actions"><button type="button" id="bt_missing_put" class="bt-btn">${ico('file-import')}<span>카드에 넣을 문장 만들기</span></button></div><p class="bt-note">AI를 1번 불러요. 넣기 전에 전부 보여 주고, 필요 없는 것은 뺄 수 있어요.</p>`) : ''}
+        ${arr(r.missing_info).length ? foldCard('book-open', '카드에 빠진 원작 정보', `${arr(r.missing_info).length}개`, `${renderList(arr(r.missing_info))}<div class="bt-actions"><button type="button" id="bt_missing_put" class="bt-btn">${ico('file-import')}<span>카드에 넣을 문장 만들기</span></button></div><p class="bt-note">AI를 1번 불러요. 넣기 전에 전부 보여 주고, 필요 없는 것은 뺄 수 있어요.</p>`) : ''}
         ${myFunHtml(entry)}
         ${crit ? `<details class="bt-card bt-fold-card bt-scorenotes"><summary>${ico('calculator')}<span>점수를 어떻게 냈나</span>${ico('chevron-down')}</summary>${strictScoreNotes(entry, false)}${cmpHtml}${judgeNote}${wobbleHtml}</details>` : ''}
         <div class="bt-actions bt-actions-end"><button type="button" id="bt_copyall" class="bt-btn">${ico('clipboard')}<span>결과 전체 복사</span></button></div>`;
@@ -4694,7 +4750,8 @@ function renderRawResult(raw, where = 'result') {
 }
 
 function resultToMarkdown(entry) {
-    const r = entry.result || {};
+    const r = { ...entry.result };
+    for (const k of ['criteria', 'other', 'categories', 'strengths', 'issues', 'card_suggestions', 'missing_info']) r[k] = arr(r[k]); // the AI sometimes answers with one sentence where a list belongs
     const lines = [`# ${r.criteria?.length ? '총점' : '원작 일치도'} ${r.overall}%`, '', ...(r.fun !== undefined && r.fun !== null ? [`- 재미 ${r.fun}%${r.my_fun ? ` (내가 매김, AI는 ${r.ai?.fun ?? '—'}%)${r.my_fun.note ? ` · ${r.my_fun.note}` : ''}` : ''}`, ''] : []), r.summary || '', ''];
     if (entry.nsfwUsed) {
         lines.push('## NSFW 프로필 반영');
@@ -5661,7 +5718,8 @@ async function requestJsonComplete(opts) {
         if (!second.__truncated) return second;
         toastr.warning('결과가 길어서 일부가 잘렸어요. 평가용 연결을 생각(Reasoning)을 줄인 모델로 바꾸면 전부 나와요.');
         return second;
-    } catch {
+    } catch (e) {
+        if (stopRequested) throw e; // stopped by the creator: not a finished answer
         return first;
     }
 }
@@ -5820,6 +5878,7 @@ async function runVoiceCheck(setKey = 'ja_ko') {
         charData.voiceResults = charData.voiceResults || {};
         charData.voiceResults[setKey] = [entry, ...arr(charData.voiceResults[setKey])].slice(0, 10);
         await saveVoiceData(char, charData);
+        if (!canShow(char, `${set.label} 검증`)) return;
         currentVoiceSet = setKey;
         renderVoiceResults(charData);
         const p = result.personality || {};
@@ -6721,6 +6780,7 @@ async function runCardDoctor() {
         const cd = await loadCharData(char);
         cd.doctor = { ...(cd.doctor || {}), card: { time: Date.now(), result, permanent: stats.permanent } };
         await saveCharData(char, cd);
+        if (!canShow(char, '카드 진단')) return;
         renderDoctorCard(cd.doctor.card);
         setStatus(`✅ 카드 진단 완료 — 롤플 적합도 ${pctText(result.overall)}`);
         toastr.success('카드 진단 완료');
@@ -6777,6 +6837,7 @@ async function runChatDoctor() {
         const cd = await loadCharData(char);
         cd.doctor = { ...(cd.doctor || {}), chat: { time: Date.now(), result, stats: st } };
         await saveCharData(char, cd);
+        if (!canShow(char, '채팅 진단')) return;
         renderDoctorChat(cd.doctor.chat);
         setStatus(`✅ 채팅 진단 완료 — 롤플 품질 ${pctText(result.overall)}`);
         toastr.success('채팅 진단 완료');
@@ -6847,6 +6908,7 @@ async function runGreetDoctor() {
         const cd2 = await loadCharData(char);
         cd2.doctor = { ...(cd2.doctor || {}), greet: { time: Date.now(), hash: hashText(greets.map(g => g.text).join('\n---\n')), lens: Object.fromEntries(greets.map(g => [g.i, g.text.length])), result: { ...result, greetings: rows } } };
         await saveCharData(char, cd2);
+        if (!canShow(char, '첫 메시지 진단')) return;
         renderGreetDoctor(cd2.doctor.greet);
         setStatus(`✅ 첫 메시지 진단 완료 — 인사말 ${rows.length}개`);
         toastr.success('첫 메시지 진단 완료');
@@ -6976,6 +7038,7 @@ async function runMemoryCheck() {
     const validMsgs = logMsgIds(logs.join('\n\n'));
     if (many) toastr.info(`채팅이 길어서 ${logs.length}부분으로 나눠 읽어요. AI를 ${logs.length + 1}번 불러요.`, '봇 테스터', { timeOut: 7000 });
     const chatId = ctx().getCurrentChatId?.() ?? '';
+    const chat = [...arr(ctx().chat)]; // a copy: SillyTavern empties the list when another chat is opened
     if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
@@ -7010,7 +7073,7 @@ async function runMemoryCheck() {
                 catch (e) { if (stopRequested || e.message === '중단됨') throw e; lostParts++; console.warn(LOG, 'memory check: one part failed', e); }
             }
             if (!got.length) throw new Error('AI가 채팅을 한 부분도 읽지 못했어요. 다시 눌러 주세요');
-            const who = (n) => (arr(ctx().chat)[n]?.is_user ? 'USER' : 'BOT');
+            const who = (n) => (chat[n]?.is_user ? 'USER' : 'BOT');
             const facts = got.flatMap(x => arr(x?.facts)).map(x => ({ n: Number(String(x?.n ?? '').replace(/^#/, '')), fact: String(x?.fact || ''), quote: String(x?.quote || '') }))
                 .filter(x => validMsgs.has(x.n) && x.fact && x.quote).sort((a, b) => a.n - b.n);
             const across = facts.length ? await ask('[Facts read from the whole chat, in order. The quotes are exact words of the messages. Report only pairs you can support with two of these quotes, copied unchanged]', facts.map(x => `[#${x.n}] [${who(x.n)}] ${truncate(x.fact, 200)} — "${truncate(x.quote, 200)}"`).join('\n'), false, `🧠 (${logs.length + 1}/${logs.length + 1}) 앞뒤 맞춰 보는 중…`) : null;
@@ -7018,7 +7081,6 @@ async function runMemoryCheck() {
             const all = [...arr(across?.items), ...got.flatMap(x => arr(x?.items))].filter(x => { const k = `${x?.earlier}:${x?.later}`; return !seen.has(k) && seen.add(k); });
             raw = { summary: across?.summary || got.map(x => x?.summary).filter(Boolean).at(-1) || '', items: all };
         }
-        const chat = arr(ctx().chat);
         const num = (v) => Number(String(v ?? '').replace(/^#/, ''));
         const inMsg = (n, q) => { const m = chat[n]; return !!m && typeof m.mes === 'string' && quoteKey(q).length >= 4 && quoteKey(m.mes).includes(quoteKey(q)); };
         const all = arr(raw?.items);
@@ -7035,6 +7097,7 @@ async function runMemoryCheck() {
         const entry = { time: Date.now(), chatId, range: { from: r.from, to: r.to }, per, parts: logs.length, lostParts, summary: String(raw?.summary || ''), items, dropped: all.length - items.length };
         cd.doctor = { ...(cd.doctor || {}), memory: entry };
         await saveCharData(char, cd);
+        if (!canShow(char, '기억 모순 찾기')) return;
         renderMemResult(entry);
         setStatus(`✅ 기억 모순 찾기 완료 — ${items.length}개 찾았어요`);
         scrollPanelTo($id('doc_mem'));
@@ -7101,6 +7164,7 @@ async function runSwipeCheck() {
     const t = swipeTarget($id('swipemsg')?.value);
     if (t.error) { toastr.warning(t.error); return; }
     const chat = arr(ctx().chat);
+    const chatId = ctx().getCurrentChatId?.() ?? '';
     const msg = chat[t.n];
     const swipes = arr(msg.swipes).map((x, i) => ({ i, text: String(x || '') })).filter(x => x.text.trim()).slice(0, 8);
     const s = getSettings();
@@ -7137,7 +7201,7 @@ async function runSwipeCheck() {
         });
         const scored = rows.filter(x => x.score !== null).map(x => x.score);
         const entry = {
-            time: Date.now(), msg: t.n, chatId: ctx().getCurrentChatId?.() ?? '',
+            time: Date.now(), msg: t.n, chatId,
             summary: String(raw?.summary || ''), rows,
             spread: scored.length >= 2 ? Math.max(...scored) - Math.min(...scored) : null,
             steady: arr(raw?.steady).map(String).filter(Boolean).slice(0, 6),
@@ -7149,6 +7213,7 @@ async function runSwipeCheck() {
         };
         cd.doctor = { ...(cd.doctor || {}), swipe: entry };
         await saveCharData(char, cd);
+        if (!canShow(char, '스와이프 비교')) return;
         renderSwipeResult(entry);
         setStatus(`✅ 스와이프 비교 완료 — #${t.n} 답장 ${rows.length}개${entry.spread !== null ? `, 점수 차이 ${entry.spread}점` : ''}`);
         scrollPanelTo($id('doc_swipe'));
@@ -7375,7 +7440,7 @@ function renderDoctorChat(entry) {
         ${patterns ? `<section class="bt-card">${cardHead('Weak points', '롤플에서 아쉬운 점')}<div class="bt-stack">${patterns}</div>
           <div class="bt-actions"><button type="button" id="bt_chat_fix" class="bt-btn bt-btn-primary bt-btn-wide">${ico('file-import')}<span>고칠 문장 만들어서 카드에 넣기</span></button></div>
           <p class="bt-note">AI가 카드 전체와 로어북에서 원인이 되는 문장을 찾아 바꿀 문장을 만들어요(AI 1번). 넣기 전에 전부 보여 주고, 뺄 것은 뺄 수 있어요.</p></section>` : ''}
-        ${r.strengths?.length ? `<section class="bt-card">${cardHead('', '잘 된 점')}${renderList(r.strengths, 'bt-list-check')}</section>` : ''}`;
+        ${arr(r.strengths).length ? `<section class="bt-card">${cardHead('', '잘 된 점')}${renderList(arr(r.strengths), 'bt-list-check')}</section>` : ''}`;
     el.querySelectorAll('.bt-chatcopy').forEach(btn => btn.addEventListener('click', () => copyText(sorted[Number(btn.dataset.idx)]?.paste || '')));
     // v4.31.0: the same way in as the grading result; it used to put every text into Description, whatever the cause was
     $id('chat_fix')?.addEventListener('click', () => openFixPlan(sorted.map((pt, i) => ({ id: `p${i + 1}`, text: String(pt.name || ''), evidence: arr(pt.evidence).join(' / '), cause: [pt.cause, pt.fix_before ? `"${pt.fix_before}"` : '', pt.fix].filter(Boolean).join(' — '), fix_where: pt.fix_where || '', fix_paste: String(pt.paste || '') }))));
@@ -7812,7 +7877,7 @@ async function generateCriteria(char, cd, { silent = false } = {}) {
     cd.criteria = { items: [...made, ...uni, ...keep], time: Date.now(), kind, rev: CRIT_SHEET_REV, timeKey: String(cd.timePoint || '').trim(), refKey: hashText(String(cd.refText || '').trim()) };
     await saveCharData(char, cd);
     if (!silent) toastr.success(`평가 기준표를 만들었어요 (캐릭터 기준 ${made.length}개 + 공통 ${uni.length}개)`);
-    renderCriteriaCard(cd);
+    if (isOpenChar(char)) renderCriteriaCard(cd);
     return cd;
 }
 
@@ -8106,8 +8171,8 @@ function funTasteBlock(cd, exceptKey = '') {
 }
 
 /** Reads every bot reply for predictability. Throws when the answer covers less than half of them. */
-async function readFun({ char, charData, chatLog, replies, marks, profileId, key = '' }) {
-    const { ids } = funReadPick(replies, marks, ctx().chat || []);
+async function readFun({ char, charData, chatLog, replies, marks, profileId, key = '', chat = ctx().chat || [] }) {
+    const { ids } = funReadPick(replies, marks, chat);
     if (!ids.length) return null;
     const system = withCustom([
         'You judge ONE thing: how much fun the bot\'s replies are to play with. You are a jaded roleplayer who has read thousands of bot replies. Correct, polite, well-written and in character is the MINIMUM, not fun.',
@@ -16875,6 +16940,7 @@ async function runContinuity() {
         const fresh = await loadCharData(char);
         fresh.contLast = res;
         await saveCharData(char, fresh);
+        if (!canShow(char, '이어하기 비교')) return;
         renderContResult(res);
         const d = (res.after.continuity + res.after.fun) - (res.before.continuity + res.before.fun);
         setStatus(d >= 0 ? '✅ 이어하기 비교 완료 — 지금 카드가 괜찮아요' : '⚠️ 이어하기 비교 완료 — 수정 전 카드가 더 잘 이어져요');
@@ -19738,9 +19804,10 @@ async function tessLoad() {
     if (tessView.key === key) { renderTess(); return; }
     const seq = ++tessSeq;
     let log = [];
-    try { log = arr(await SillyTavern.libs.localforage.getItem(key)); } catch (e) { console.warn(LOG, 'tess: talk not loaded', e); }
+    let read = true;
+    try { log = arr(await SillyTavern.libs.localforage.getItem(key)); } catch (e) { read = false; console.warn(LOG, 'tess: talk not loaded', e); }
     if (seq !== tessSeq) return; // another character was opened meanwhile
-    tessView = { key, log, wiped: null };
+    tessView = { key: read ? key : null, log, wiped: null }; // unread is not empty: the next question reads it again
     renderTess();
 }
 

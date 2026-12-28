@@ -278,6 +278,13 @@ let refreshSeq = 0;
 let sourceFor = null; // the character whose texts are in the source tab right now
 const isOpenChar = (char) => getCurrentCharacter()?.avatar === char?.avatar;
 
+/** A job ended: may its result be drawn? Not over another character opened meanwhile, whose card its buttons would change. */
+function canShow(char, what) {
+    if (isOpenChar(char)) return true;
+    setStatus(`✅ ${char.name} ${what} 결과를 저장했어요. 그 캐릭터를 열면 볼 수 있어요`);
+    return false;
+}
+
 async function refreshPanelForChar() {
     if (!$id('panel')) return;
     const seq = ++refreshSeq; // v4.11.1: a slower earlier refresh (another character) must not fill the panel last
@@ -288,6 +295,11 @@ async function refreshPanelForChar() {
     $id('charname').textContent = char ? char.name : '캐릭터 없음';
     const data = await loadCharData(char);
     if (seq !== refreshSeq) return;
+    if (data._failed) { // empty boxes here would be saved over the real texts later
+        sourceFor = null;
+        setStatus('⚠️ 저장된 자료를 읽지 못했어요. 자료는 지우지 않았어요. 새로고침한 뒤 다시 열어 주세요.');
+        return;
+    }
     resolveCharWorld(char).catch(() => {});
     if (!running && sourceFor?.avatar !== char?.avatar) clearRetry(); // 다시 하기 belongs to the bot that was open before
     sourceFor = char;
@@ -522,11 +534,11 @@ function renderResult(entry, prevEntry, cmpNote = '') {
         </section>` : ''}
         ${critParts ? critParts.tail : ''}${crit ? funReadHtml(entry) : ''}
         ${cats ? foldCard('chart-simple', crit ? '묶음별 점수' : '항목별 점수', '', `<div class="bt-meters">${cats}</div>`) : ''}
-        ${r.per_character?.length ? `<section class="bt-card">${cardHead('', '캐릭터별')}<div class="bt-meters">${r.per_character.map(c => meterHtml(escapeHtml(c.name || ''), c.score ?? null, { sub: c.comment })).join('')}</div></section>` : ''}
-        ${r.strengths?.length ? foldCard('check', '잘 된 점', `${r.strengths.length}개`, renderList(r.strengths, 'bt-list-check')) : ''}
+        ${arr(r.per_character).length ? `<section class="bt-card">${cardHead('', '캐릭터별')}<div class="bt-meters">${arr(r.per_character).map(c => meterHtml(escapeHtml(c.name || ''), c.score ?? null, { sub: c.comment })).join('')}</div></section>` : ''}
+        ${arr(r.strengths).length ? foldCard('check', '잘 된 점', `${arr(r.strengths).length}개`, renderList(arr(r.strengths), 'bt-list-check')) : ''}
         ${issues && !crit ? `<section class="bt-card">${cardHead('', '수정이 필요한 점')}<div class="bt-stack">${issues}</div></section>` : ''}
         ${sugg ? `<section class="bt-card">${cardHead('', '카드 수정 제안', '복사해서 캐릭터 카드에 붙여넣으세요.')}<div class="bt-stack">${sugg}</div></section>` : ''}
-        ${r.missing_info?.length ? foldCard('book-open', '카드에 빠진 원작 정보', `${r.missing_info.length}개`, `${renderList(r.missing_info)}<div class="bt-actions"><button type="button" id="bt_missing_put" class="bt-btn">${ico('file-import')}<span>카드에 넣을 문장 만들기</span></button></div><p class="bt-note">AI를 1번 불러요. 넣기 전에 전부 보여 주고, 필요 없는 것은 뺄 수 있어요.</p>`) : ''}
+        ${arr(r.missing_info).length ? foldCard('book-open', '카드에 빠진 원작 정보', `${arr(r.missing_info).length}개`, `${renderList(arr(r.missing_info))}<div class="bt-actions"><button type="button" id="bt_missing_put" class="bt-btn">${ico('file-import')}<span>카드에 넣을 문장 만들기</span></button></div><p class="bt-note">AI를 1번 불러요. 넣기 전에 전부 보여 주고, 필요 없는 것은 뺄 수 있어요.</p>`) : ''}
         ${myFunHtml(entry)}
         ${crit ? `<details class="bt-card bt-fold-card bt-scorenotes"><summary>${ico('calculator')}<span>점수를 어떻게 냈나</span>${ico('chevron-down')}</summary>${strictScoreNotes(entry, false)}${cmpHtml}${judgeNote}${wobbleHtml}</details>` : ''}
         <div class="bt-actions bt-actions-end"><button type="button" id="bt_copyall" class="bt-btn">${ico('clipboard')}<span>결과 전체 복사</span></button></div>`;
@@ -562,7 +574,8 @@ function renderRawResult(raw, where = 'result') {
 }
 
 function resultToMarkdown(entry) {
-    const r = entry.result || {};
+    const r = { ...entry.result };
+    for (const k of ['criteria', 'other', 'categories', 'strengths', 'issues', 'card_suggestions', 'missing_info']) r[k] = arr(r[k]); // the AI sometimes answers with one sentence where a list belongs
     const lines = [`# ${r.criteria?.length ? '총점' : '원작 일치도'} ${r.overall}%`, '', ...(r.fun !== undefined && r.fun !== null ? [`- 재미 ${r.fun}%${r.my_fun ? ` (내가 매김, AI는 ${r.ai?.fun ?? '—'}%)${r.my_fun.note ? ` · ${r.my_fun.note}` : ''}` : ''}`, ''] : []), r.summary || '', ''];
     if (entry.nsfwUsed) {
         lines.push('## NSFW 프로필 반영');

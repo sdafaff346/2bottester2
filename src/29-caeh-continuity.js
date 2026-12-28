@@ -369,6 +369,7 @@ async function runContinuity() {
         const fresh = await loadCharData(char);
         fresh.contLast = res;
         await saveCharData(char, fresh);
+        if (!canShow(char, '이어하기 비교')) return;
         renderContResult(res);
         const d = (res.after.continuity + res.after.fun) - (res.before.continuity + res.before.fun);
         setStatus(d >= 0 ? '✅ 이어하기 비교 완료 — 지금 카드가 괜찮아요' : '⚠️ 이어하기 비교 완료 — 수정 전 카드가 더 잘 이어져요');

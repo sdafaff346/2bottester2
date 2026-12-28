@@ -708,7 +708,8 @@ async function requestJsonComplete(opts) {
         if (!second.__truncated) return second;
         toastr.warning('결과가 길어서 일부가 잘렸어요. 평가용 연결을 생각(Reasoning)을 줄인 모델로 바꾸면 전부 나와요.');
         return second;
-    } catch {
+    } catch (e) {
+        if (stopRequested) throw e; // stopped by the creator: not a finished answer
         return first;
     }
 }
@@ -867,6 +868,7 @@ async function runVoiceCheck(setKey = 'ja_ko') {
         charData.voiceResults = charData.voiceResults || {};
         charData.voiceResults[setKey] = [entry, ...arr(charData.voiceResults[setKey])].slice(0, 10);
         await saveVoiceData(char, charData);
+        if (!canShow(char, `${set.label} 검증`)) return;
         currentVoiceSet = setKey;
         renderVoiceResults(charData);
         const p = result.personality || {};

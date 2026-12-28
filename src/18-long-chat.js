@@ -67,6 +67,7 @@ async function runMemoryCheck() {
     const validMsgs = logMsgIds(logs.join('\n\n'));
     if (many) toastr.info(`채팅이 길어서 ${logs.length}부분으로 나눠 읽어요. AI를 ${logs.length + 1}번 불러요.`, '봇 테스터', { timeOut: 7000 });
     const chatId = ctx().getCurrentChatId?.() ?? '';
+    const chat = [...arr(ctx().chat)]; // a copy: SillyTavern empties the list when another chat is opened
     if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
@@ -101,7 +102,7 @@ async function runMemoryCheck() {
                 catch (e) { if (stopRequested || e.message === '중단됨') throw e; lostParts++; console.warn(LOG, 'memory check: one part failed', e); }
             }
             if (!got.length) throw new Error('AI가 채팅을 한 부분도 읽지 못했어요. 다시 눌러 주세요');
-            const who = (n) => (arr(ctx().chat)[n]?.is_user ? 'USER' : 'BOT');
+            const who = (n) => (chat[n]?.is_user ? 'USER' : 'BOT');
             const facts = got.flatMap(x => arr(x?.facts)).map(x => ({ n: Number(String(x?.n ?? '').replace(/^#/, '')), fact: String(x?.fact || ''), quote: String(x?.quote || '') }))
                 .filter(x => validMsgs.has(x.n) && x.fact && x.quote).sort((a, b) => a.n - b.n);
             const across = facts.length ? await ask('[Facts read from the whole chat, in order. The quotes are exact words of the messages. Report only pairs you can support with two of these quotes, copied unchanged]', facts.map(x => `[#${x.n}] [${who(x.n)}] ${truncate(x.fact, 200)} — "${truncate(x.quote, 200)}"`).join('\n'), false, `🧠 (${logs.length + 1}/${logs.length + 1}) 앞뒤 맞춰 보는 중…`) : null;
@@ -109,7 +110,6 @@ async function runMemoryCheck() {
             const all = [...arr(across?.items), ...got.flatMap(x => arr(x?.items))].filter(x => { const k = `${x?.earlier}:${x?.later}`; return !seen.has(k) && seen.add(k); });
             raw = { summary: across?.summary || got.map(x => x?.summary).filter(Boolean).at(-1) || '', items: all };
         }
-        const chat = arr(ctx().chat);
         const num = (v) => Number(String(v ?? '').replace(/^#/, ''));
         const inMsg = (n, q) => { const m = chat[n]; return !!m && typeof m.mes === 'string' && quoteKey(q).length >= 4 && quoteKey(m.mes).includes(quoteKey(q)); };
         const all = arr(raw?.items);
@@ -126,6 +126,7 @@ async function runMemoryCheck() {
         const entry = { time: Date.now(), chatId, range: { from: r.from, to: r.to }, per, parts: logs.length, lostParts, summary: String(raw?.summary || ''), items, dropped: all.length - items.length };
         cd.doctor = { ...(cd.doctor || {}), memory: entry };
         await saveCharData(char, cd);
+        if (!canShow(char, '기억 모순 찾기')) return;
         renderMemResult(entry);
         setStatus(`✅ 기억 모순 찾기 완료 — ${items.length}개 찾았어요`);
         scrollPanelTo($id('doc_mem'));
@@ -192,6 +193,7 @@ async function runSwipeCheck() {
     const t = swipeTarget($id('swipemsg')?.value);
     if (t.error) { toastr.warning(t.error); return; }
     const chat = arr(ctx().chat);
+    const chatId = ctx().getCurrentChatId?.() ?? '';
     const msg = chat[t.n];
     const swipes = arr(msg.swipes).map((x, i) => ({ i, text: String(x || '') })).filter(x => x.text.trim()).slice(0, 8);
     const s = getSettings();
@@ -228,7 +230,7 @@ async function runSwipeCheck() {
         });
         const scored = rows.filter(x => x.score !== null).map(x => x.score);
         const entry = {
-            time: Date.now(), msg: t.n, chatId: ctx().getCurrentChatId?.() ?? '',
+            time: Date.now(), msg: t.n, chatId,
             summary: String(raw?.summary || ''), rows,
             spread: scored.length >= 2 ? Math.max(...scored) - Math.min(...scored) : null,
             steady: arr(raw?.steady).map(String).filter(Boolean).slice(0, 6),
@@ -240,6 +242,7 @@ async function runSwipeCheck() {
         };
         cd.doctor = { ...(cd.doctor || {}), swipe: entry };
         await saveCharData(char, cd);
+        if (!canShow(char, '스와이프 비교')) return;
         renderSwipeResult(entry);
         setStatus(`✅ 스와이프 비교 완료 — #${t.n} 답장 ${rows.length}개${entry.spread !== null ? `, 점수 차이 ${entry.spread}점` : ''}`);
         scrollPanelTo($id('doc_swipe'));
@@ -466,7 +469,7 @@ function renderDoctorChat(entry) {
         ${patterns ? `<section class="bt-card">${cardHead('Weak points', '롤플에서 아쉬운 점')}<div class="bt-stack">${patterns}</div>
           <div class="bt-actions"><button type="button" id="bt_chat_fix" class="bt-btn bt-btn-primary bt-btn-wide">${ico('file-import')}<span>고칠 문장 만들어서 카드에 넣기</span></button></div>
           <p class="bt-note">AI가 카드 전체와 로어북에서 원인이 되는 문장을 찾아 바꿀 문장을 만들어요(AI 1번). 넣기 전에 전부 보여 주고, 뺄 것은 뺄 수 있어요.</p></section>` : ''}
-        ${r.strengths?.length ? `<section class="bt-card">${cardHead('', '잘 된 점')}${renderList(r.strengths, 'bt-list-check')}</section>` : ''}`;
+        ${arr(r.strengths).length ? `<section class="bt-card">${cardHead('', '잘 된 점')}${renderList(arr(r.strengths), 'bt-list-check')}</section>` : ''}`;
     el.querySelectorAll('.bt-chatcopy').forEach(btn => btn.addEventListener('click', () => copyText(sorted[Number(btn.dataset.idx)]?.paste || '')));
     // v4.31.0: the same way in as the grading result; it used to put every text into Description, whatever the cause was
     $id('chat_fix')?.addEventListener('click', () => openFixPlan(sorted.map((pt, i) => ({ id: `p${i + 1}`, text: String(pt.name || ''), evidence: arr(pt.evidence).join(' / '), cause: [pt.cause, pt.fix_before ? `"${pt.fix_before}"` : '', pt.fix].filter(Boolean).join(' — '), fix_where: pt.fix_where || '', fix_paste: String(pt.paste || '') }))));

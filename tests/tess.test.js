@@ -58,3 +58,12 @@ test('테스: 답은 안전하게 바꿔서 그림', async () => {
     assert.match(f.tessHtml('넣을 문장: ```{{char}} hums.```'), /<pre>\{\{char\}\} hums\.<\/pre>/); // one line: the text is not a language name
     assert.match(f.tessHtml('**`depth` 먼저** `a**b**`'), /<b><code>depth<\/code> 먼저<\/b> <code>a\*\*b\*\*<\/code>/);
 });
+
+test('v4.35.1: 저장된 대화를 못 읽었으면 빈 대화로 여기지 않고 다음에 다시 읽음', async () => {
+    globalThis.__btFail = 1;
+    const f = await load(['tessLoad', 'tessLog'], `const arr = v => (Array.isArray(v) ? v : []); const LOG = ''; let tessSeq = 0; let tessView = { key: null, log: [], wiped: null };
+        const console = { warn() {} }; const getCurrentCharacter = () => ({ avatar: 'a.png' }); const tessKeyOf = c => 'k:' + c.avatar; const renderTess = () => {};
+        const SillyTavern = { libs: { localforage: { getItem: async () => { if (globalThis.__btFail-- > 0) throw new Error('busy'); return [{ who: 'me', text: '예전 질문' }]; } } } };`);
+    await f.tessLoad();
+    assert.strictEqual((await f.tessLog('k:a.png')).length, 1);
+});

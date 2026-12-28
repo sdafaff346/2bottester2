@@ -137,8 +137,8 @@ function funTasteBlock(cd, exceptKey = '') {
 }
 
 /** Reads every bot reply for predictability. Throws when the answer covers less than half of them. */
-async function readFun({ char, charData, chatLog, replies, marks, profileId, key = '' }) {
-    const { ids } = funReadPick(replies, marks, ctx().chat || []);
+async function readFun({ char, charData, chatLog, replies, marks, profileId, key = '', chat = ctx().chat || [] }) {
+    const { ids } = funReadPick(replies, marks, chat);
     if (!ids.length) return null;
     const system = withCustom([
         'You judge ONE thing: how much fun the bot\'s replies are to play with. You are a jaded roleplayer who has read thousands of bot replies. Correct, polite, well-written and in character is the MINIMUM, not fun.',

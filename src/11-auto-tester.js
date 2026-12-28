@@ -381,6 +381,13 @@ async function runTest(turnsOverride, opts = {}) {
         }
         if (Number.isInteger(opts.greeting) && opts.greeting > 0) await useGreeting(opts.greeting);
 
+        // the creator can open another chat while a message is being written: never talk into that one
+        const testChat = ctx().getCurrentChatId?.() ?? '';
+        const here = () => {
+            const sameChat = (ctx().getCurrentChatId?.() ?? '') === testChat || (run.script.length > 0 && (ctx().chat || []).some(m => m?.is_user && m.mes === run.script.at(-1)));
+            if (!isOpenChar(char) || !sameChat) throw new Error('다른 채팅으로 바뀌어서 테스트를 멈췄어요');
+        };
+
         let script = fixedScript;
         if (!script && useBench) {
             script = await benchScriptFor(char, charData, turns);
@@ -399,7 +406,9 @@ async function runTest(turnsOverride, opts = {}) {
             msg = plainNarration(msg); // saved scripts from before v4.13.1 may still have *actions*
             if (!msg) throw new Error('테스트 메시지 생성 결과가 비어 있어요');
             if (stopRequested) break;
+            here();
             await withTimer(`💬 ${opts.label || opts.role ? `[${opts.label || '수정 후'}] ` : ''}${i + 1}/${total}턴: 봇 응답 대기 중…`, sendAsUserAndWait(msg));
+            if (!isOpenChar(char)) here();
             run.script.push(msg);
             run.replies.push(lastBotReply());
             if (Number(s.delayMs) > 0) await sleep(Number(s.delayMs));
@@ -439,12 +448,13 @@ async function runTest(turnsOverride, opts = {}) {
                     r.eval = run.eval;
                     await saveCharData(char, cd2);
                 }
-                renderAbPanel(cd2);
+                if (isOpenChar(char)) renderAbPanel(cd2);
                 if (opts.role === 'B') {
                     const a = arr(cd2.runs).find(x => x.id === cd2.abBaselineId);
                     if (a && a.id !== run.id) {
                         cd2.abLast = { a: a.id, b: run.id };
                         await saveCharData(char, cd2);
+                        if (!isOpenChar(char)) return run;
                         renderAbCompare(cd2);
                         switchTab('result');
                         scrollPanelTo($id('ab_compare'));

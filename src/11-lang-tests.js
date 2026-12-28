@@ -156,6 +156,7 @@ async function runLangTests() {
     const batch = { time: Date.now(), turns: base.length, items: [] };
     for (const [i, lang] of langs.entries()) {
         const L = TEST_LANGS[lang];
+        if (!isOpenChar(char)) { toastr.warning(`다른 캐릭터로 바뀌어서 남은 언어 ${langs.length - i}개는 테스트하지 않았어요`); break; } // else the next test would run on that one
         toastr.info(`${i + 1}/${langs.length}: ${L.label} 테스트를 시작해요`, '봇 테스터', { timeOut: 3000 });
         const run = await runTest(undefined, { script: scripts[lang], lang, role: L.label, noBaseline: true });
         if (!run) break; // stopped or failed: runTest already said why
@@ -163,7 +164,7 @@ async function runLangTests() {
         const cd = await loadCharData(char);
         cd.langRuns = batch;
         await saveCharData(char, cd);
-        renderLangResults(cd);
+        if (isOpenChar(char)) renderLangResults(cd);
     }
     if (batch.items.length) {
         const bad = batch.items.filter(x => x.overall === null).length;

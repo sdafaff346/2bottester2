@@ -227,9 +227,10 @@ async function tessLoad() {
     if (tessView.key === key) { renderTess(); return; }
     const seq = ++tessSeq;
     let log = [];
-    try { log = arr(await SillyTavern.libs.localforage.getItem(key)); } catch (e) { console.warn(LOG, 'tess: talk not loaded', e); }
+    let read = true;
+    try { log = arr(await SillyTavern.libs.localforage.getItem(key)); } catch (e) { read = false; console.warn(LOG, 'tess: talk not loaded', e); }
     if (seq !== tessSeq) return; // another character was opened meanwhile
-    tessView = { key, log, wiped: null };
+    tessView = { key: read ? key : null, log, wiped: null }; // unread is not empty: the next question reads it again
     renderTess();
 }
 

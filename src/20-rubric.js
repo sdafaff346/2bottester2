@@ -119,7 +119,7 @@ async function generateCriteria(char, cd, { silent = false } = {}) {
     cd.criteria = { items: [...made, ...uni, ...keep], time: Date.now(), kind, rev: CRIT_SHEET_REV, timeKey: String(cd.timePoint || '').trim(), refKey: hashText(String(cd.refText || '').trim()) };
     await saveCharData(char, cd);
     if (!silent) toastr.success(`평가 기준표를 만들었어요 (캐릭터 기준 ${made.length}개 + 공통 ${uni.length}개)`);
-    renderCriteriaCard(cd);
+    if (isOpenChar(char)) renderCriteriaCard(cd);
     return cd;
 }
 

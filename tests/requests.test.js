@@ -63,3 +63,15 @@ test('v4.11.1: 테스트용 연결·프리셋이 끝나면(끊긴 뒤 다시 켜
         assert.strictEqual(`${globalThis.__btW.profile}/${globalThis.__btW.preset}`, 'o/MyPreset', `${name}: 끊긴 뒤 복구`);
     }
 });
+
+test('v4.35.1: 차례를 기다리다 멈춘 요청은 보내지 않고, 다음 요청은 그대로 나감', async () => {
+    const { load: ld } = require('./harness');
+    const { sendRaw } = await ld(['rawGate', 'sendRaw'], `const ctx = () => ({ event_types: {}, eventSource: { on() {}, removeListener() {} } });`);
+    const sent = [];
+    const one = (n, signal) => sendRaw(async () => { sent.push(n); return n; }, signal);
+    const ac = new AbortController();
+    const a = one(1); const b = one(2, ac.signal).catch(e => e.message); const c = one(3);
+    ac.abort();
+    require('assert').deepStrictEqual([await a, await b, await c], [1, '중단됨', 3]);
+    require('assert').deepStrictEqual(sent, [1, 3]);
+});

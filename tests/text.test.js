@@ -18,3 +18,10 @@ test('잘린 메시지 알아보기', async () => {
     assert.strictEqual(f.looksTruncated('"좋아 *웃'), true);
     assert.strictEqual(f.looksTruncated(''), true);
 });
+
+test('v4.35.1: AI가 목록 대신 문장을 줘도 결과 복사가 됨', async () => {
+    const { load: ld } = require('./harness');
+    const f = await ld(['resultToMarkdown'], 'const arr = v => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []); const CRIT_VERDICT = {}; const CONF_LABEL = {};');
+    const out = f.resultToMarkdown({ result: { overall: 70, categories: '문장', strengths: '좋아요', card_suggestions: 'x', missing_info: '없음', issues: [null, { severity: 'high', category: '말투', problem: '어긋남' }] } });
+    require('assert').ok(out.includes('70%') && out.includes('말투: 어긋남'));
+});

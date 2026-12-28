@@ -234,7 +234,12 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
     const langRow = useChat && chatId ? arr(charData.langRuns?.items).find(x => x.chatId === chatId && (!testLang || x.lang === testLang)) : null;
     if (langRow) testLang = langRow.lang;
     const marks = useChat ? marksForEval(charData, chatId, validMsgs) : [];
-    const funTexts = useChat ? [...botReplyTexts(validMsgs).values()] : [];
+    // everything read from the chat and the card is taken now: another chat may be opened while the AI answers
+    const chatNow = [...(ctx().chat || [])];
+    const replies = useChat ? botReplyTexts(validMsgs) : new Map();
+    const scriptKey = useChat ? hashText(evalUserLines(evalLimit, range).join('\n')) : '';
+    const cardHash = cardHashNow(char);
+    const funTexts = [...replies.values()];
     const funKey = funTexts.length ? hashText(funTexts.join('\n')) : '';
     if (useChat && !chatLog.trim()) {
         toastr.warning('평가할 대화가 없어요. 먼저 테스트를 돌리거나 “카드만 평가”를 눌러주세요.');
@@ -315,14 +320,13 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                 const sheetPrompt = prompt.replace('Now output the JSON evaluation.', `${timeBlock ? `${timeBlock}\n\n` : ''}[CRITERIA SHEET — grade every item]\n${criteriaPromptBlock(items, subq)}\n\nNow output the JSON.`);
                 const canonPool = [String(charData.refText || ''), refBlock.startsWith('[No reference') ? '' : refBlock, String(loreRef || '')].join('\n').trim();
                 const critSystem = withCustom(criteriaEvalSystem(charData, { useChat, loreRef, marks, subq, canonRef: !!canonPool, timed: !!timeBlock }), 'eval');
-                const replies = botReplyTexts(validMsgs);
                 const funOn = items.some(x => x.group === CRIT_FUN_GROUP);
                 const grade = () => requestJsonComplete({ system: critSystem, prompt: sheetPrompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📋 기준표로 채점 중…' });
                 // v4.32.0: none of these needs another one's answer, so they go out together instead of one after another
                 const [g1, g2, fun] = await together('📋 기준표로 채점 중…', [
                     grade,
                     twice || s.evalTwice ? grade : null, // the same transcript graded twice can differ: merge both so one harsh pass doesn't decide
-                    useChat && funOn ? () => readFun({ char, charData, chatLog, replies, marks, profileId: s.evalProfile, key: funKey }) : null,
+                    useChat && funOn ? () => readFun({ char, charData, chatLog, replies, marks, profileId: s.evalProfile, key: funKey, chat: chatNow }) : null,
                 ]);
                 if (g1.e) throw g1.e;
                 let raw = g1.v;
@@ -357,7 +361,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
                     raw = applyCanonBasis(items, raw, canonPool);
                     raw = applyCreatorMarks(items, raw, marks); // a re-check can never undo the creator's own marks
                 }
-                const funPool = useChat ? funReadPick(replies, marks, ctx().chat || []).pool : [];
+                const funPool = useChat ? funReadPick(replies, marks, chatNow).pool : [];
                 if (fun.e) console.warn(LOG, 'reading the replies for fun failed, the fun score is capped', fun.e);
                 const funRead = fun.v || null;
                 const funOpts = { read: funRead, marks: marks.filter(m => funPool.includes(m.idx)), replyCount: funPool.length };
@@ -398,12 +402,12 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
             mode: useChat ? 'chat' : 'card',
             chatId,
             lang: useChat && testLang ? testLang : undefined,
-            scriptKey: useChat ? hashText(evalUserLines(evalLimit, range).join('\n')) : '',
+            scriptKey,
             range: range || undefined,
             ...(funKey ? { funKey, funSamples: funTexts.slice(-2).map(x => truncate(x.replace(/\s+/g, ' '), 260)) } : {}),
             marksUsed: marks.length ? { good: marks.filter(x => x.kind === 'good').length, bad: marks.filter(x => x.kind === 'bad').length, dull: marks.filter(x => x.kind === 'dull').length } : undefined,
             sheet: result.sheet || (s.evalMode === 'classic' ? 'classic' : ''),
-            cardHash: cardHashNow(char),
+            cardHash,
             result,
             nsfwUsed,
             nsfwConfidence: nsfwUsed ? (charData.nsfwProfile.result.confidence || null) : null,
@@ -413,6 +417,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
         charData.history = [entry, ...arr(charData.history)].slice(0, 20);
         if (langRow && !range) Object.assign(langRow, { overall: result.overall, fun: result.fun ?? null, summary: result.summary || '', error: '' });
         await saveCharData(char, charData);
+        if (!canShow(char, '평가')) return entry;
         renderResult(entry, ...comparablePrev(charData.history, entry));
         renderHistory(charData.history);
         if (langRow) renderLangResults(charData);

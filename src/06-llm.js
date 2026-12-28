@@ -24,11 +24,12 @@ const TOKEN_STEPS = [64000, 32000, 16000, 8192, 4096];
  * that start together would mix those lengths up, so the next one starts only after the one before it has left.
  */
 let rawGate = Promise.resolve();
-function sendRaw(send) {
+function sendRaw(send, signal) {
     const before = rawGate;
     let left;
     rawGate = new Promise(r => { left = r; });
     return before.then(() => {
+        if (signal?.aborted) { left(); throw new Error('중단됨'); } // stopped or asked again while waiting: do not spend a request on it
         const { eventSource, event_types } = ctx();
         const names = [event_types?.CHAT_COMPLETION_SETTINGS_READY, event_types?.GENERATE_AFTER_DATA].filter(Boolean);
         const gone = () => setTimeout(left, 200); // SillyTavern puts the length back in the same event
@@ -55,7 +56,7 @@ async function callLLMRaw({ system, prompt, profileId = '', maxTokens = 600 }, s
             );
             out = String(res?.content ?? '').trim();
         } else {
-            out = String(await sendRaw(() => c.generateRaw({ systemPrompt: system, prompt, responseLength: maxTokens, signal })) ?? '').trim();
+            out = String(await sendRaw(() => c.generateRaw({ systemPrompt: system, prompt, responseLength: maxTokens, signal }), signal) ?? '').trim();
         }
         rec.answer = out;
         rec.ms = Date.now() - rec.time;

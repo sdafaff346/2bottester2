@@ -476,6 +476,7 @@ async function runCardDoctor() {
         const cd = await loadCharData(char);
         cd.doctor = { ...(cd.doctor || {}), card: { time: Date.now(), result, permanent: stats.permanent } };
         await saveCharData(char, cd);
+        if (!canShow(char, '카드 진단')) return;
         renderDoctorCard(cd.doctor.card);
         setStatus(`✅ 카드 진단 완료 — 롤플 적합도 ${pctText(result.overall)}`);
         toastr.success('카드 진단 완료');
@@ -532,6 +533,7 @@ async function runChatDoctor() {
         const cd = await loadCharData(char);
         cd.doctor = { ...(cd.doctor || {}), chat: { time: Date.now(), result, stats: st } };
         await saveCharData(char, cd);
+        if (!canShow(char, '채팅 진단')) return;
         renderDoctorChat(cd.doctor.chat);
         setStatus(`✅ 채팅 진단 완료 — 롤플 품질 ${pctText(result.overall)}`);
         toastr.success('채팅 진단 완료');
@@ -602,6 +604,7 @@ async function runGreetDoctor() {
         const cd2 = await loadCharData(char);
         cd2.doctor = { ...(cd2.doctor || {}), greet: { time: Date.now(), hash: hashText(greets.map(g => g.text).join('\n---\n')), lens: Object.fromEntries(greets.map(g => [g.i, g.text.length])), result: { ...result, greetings: rows } } };
         await saveCharData(char, cd2);
+        if (!canShow(char, '첫 메시지 진단')) return;
         renderGreetDoctor(cd2.doctor.greet);
         setStatus(`✅ 첫 메시지 진단 완료 — 인사말 ${rows.length}개`);
         toastr.success('첫 메시지 진단 완료');

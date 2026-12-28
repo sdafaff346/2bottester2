@@ -3,14 +3,14 @@
 const assert = require('assert');
 const { load } = require('./harness');
 
-const STUBS = `const charNames = new Map(); const STORE_PREFIX = 'bot_tester::'; const LOG = ''; const mem = new Map(); globalThis.__btMem = mem;
+const STUBS = `const sleep = () => {}; const charNames = new Map(); const STORE_PREFIX = 'bot_tester::'; const LOG = ''; const mem = new Map(); globalThis.__btMem = mem;
 const SillyTavern = { libs: { localforage: {
     getItem: async k => (mem.has(k) ? structuredClone(mem.get(k)) : null),
     setItem: async (k, v) => { await new Promise(r => setTimeout(r, 2)); mem.set(k, structuredClone(v)); },
 } } };
 const getSettings = () => ({ backupOn: false }); const restoreOnce = async () => {}; const scheduleBackup = () => {};
 const btError = (e) => { throw new Error(e); };`;
-const get = () => load(['emptyCharData', 'charKey', 'loadCharData', 'HAND_KEYS?', 'handSaved?', 'saveCharData'], STUBS);
+const get = () => load(['emptyCharData', 'charKey', 'loadCharData', 'HAND_KEYS?', 'handSaved?', 'rememberFields?', 'saveQueues?', 'writeCharData?', 'saveCharData'], STUBS);
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const CH = { avatar: 'a.png' };
 const stored = () => globalThis.__btMem.get('bot_tester::a.png');
@@ -53,4 +53,43 @@ test('지운 표시는 오래된 작업이 되살리지 않음, 나중에 불러
     assert.ok(!stored().marks.c1);
     const fresh = await f.loadCharData(CH); fresh.history = [{ score: 1 }]; await f.saveCharData(CH, fresh);
     assert.strictEqual(stored().history.length, 1);
+});
+
+test('v4.35.1: 저장소를 못 읽었을 때 빈 자료로 덮어쓰지 않음', async () => {
+    const f = await load(['emptyCharData', 'charKey', 'loadCharData', 'HAND_KEYS?', 'handSaved?', 'rememberFields?', 'saveQueues?', 'writeCharData?', 'saveCharData'],
+        STUBS.replace('getItem: async k => (', 'getItem: async k => (globalThis.__btBroken-- > 0 ? Promise.reject(new Error("busy")) : ')
+            .replace('throw new Error(e);', 'globalThis.__btErr = e;'));
+    globalThis.__btBroken = 0;
+    await f.saveCharData(CH, Object.assign(f.emptyCharData(), { refText: '소중한 자료' }));
+    globalThis.__btBroken = 1;
+    assert.strictEqual((await f.loadCharData(CH)).refText, '소중한 자료', '한 번 실패하면 다시 읽음');
+    globalThis.__btBroken = 2;
+    const d = await f.loadCharData(CH); d.history = [{ score: 1 }];
+    globalThis.__btErr = '';
+    await f.saveCharData(CH, d);
+    assert.strictEqual(stored().refText, '소중한 자료');
+    assert.ok(/저장하지 않았어요/.test(globalThis.__btErr));
+});
+
+test('v4.35.1: 작업하는 동안 바꾼 다른 칸(기준표 체크·원작 비교)도 남고, 작업 결과도 남음', async () => {
+    const f = await get();
+    await f.saveCharData(CH, Object.assign(f.emptyCharData(), { criteria: { items: [{ id: 1, on: true }] }, canonCompare: { n: 1 } }));
+    const job = await f.loadCharData(CH);
+    const u = await f.loadCharData(CH); u.criteria.items[0].on = false; u.canonCompare.n = 2; await f.saveCharData(CH, u);
+    job.history = [{ score: 80 }]; await f.saveCharData(CH, job);
+    assert.strictEqual(stored().criteria.items[0].on, false);
+    assert.strictEqual(stored().canonCompare.n, 2);
+    assert.strictEqual(stored().history[0].score, 80);
+    job.criteria = { items: [{ id: 2, on: true }] }; await f.saveCharData(CH, job); // the same copy again, changed on purpose
+    assert.strictEqual(stored().criteria.items[0].id, 2);
+    assert.ok(!('_was' in stored()));
+});
+
+test('v4.35.1: 동시에 저장해도 서로의 칸을 지우지 않음', async () => {
+    const f = await get();
+    await f.saveCharData(CH, f.emptyCharData());
+    const [a, b] = [await f.loadCharData(CH), await f.loadCharData(CH)];
+    a.workTitle = 'A'; b.voiceMember = 'B';
+    await Promise.all([f.saveCharData(CH, a), f.saveCharData(CH, b)]);
+    assert.deepStrictEqual([stored().workTitle, stored().voiceMember], ['A', 'B']);
 });
