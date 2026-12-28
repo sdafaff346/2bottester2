@@ -139,10 +139,10 @@ async function recheckPasses(items, raw, { char, charData, chatLog, replies, pro
 /** The voice sheet from 말투·성격 검증, as the yardstick for voice and personality criteria. */
 function voiceEvalBlock(charData, chatLog, testLang = '') {
     const lang = chatLangOf(String(chatLog || ''));
-    const v = { ko: 'ko_official', ja: 'ja', en: 'en_us' }[lang] || 'ja';
+    const v = { ko: 'ko_official', ja: 'ja', zh: 'zh', en: 'en_us' }[lang] || 'ja';
     const parts = buildVoiceProfiles(charData).slice(0, 4).map(({ who, p }) => {
         const prof = p?.profile || {};
-        const speech = testLang ? null : prof.speech?.[v] || prof.speech?.ja; // a language test already brings its own sheet
+        const speech = testLang ? null : prof.speech?.[v] || prof.speech?.ja || prof.speech?.zh; // a language test already brings its own sheet
         const c = prof.personality?.canon || {};
         const traits = { core_traits: c.core_traits, emotional_expression: c.emotional_expression, behaviors: c.behaviors };
         const hasTraits = Object.values(traits).some(x => (Array.isArray(x) ? x.length : x));

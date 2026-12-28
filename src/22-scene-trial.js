@@ -49,7 +49,7 @@ async function playScenes(text, name, lines, onStep, long = false) {
     return out;
 }
 
-function trialJudgeSystem(cd, long = false, canon = false) {
+function trialJudgeSystem(cd, long = false, canon = false, userOff = false) {
     return withCustom([
         'You read real replies that a roleplay bot gave when played with the Description below, find why they are flat or off, and fix the DESCRIPTION so the next replies are more alive. You do not rewrite the replies.',
         `Name problems with these Korean labels: ${[...TRIAL_KINDS, ...(long ? TALK_KINDS : [])].map(x => `[${x}]`).join(' ')}.`,
@@ -60,7 +60,7 @@ function trialJudgeSystem(cd, long = false, canon = false) {
         'FIX: for each problem find the line of the Description that caused it (vague, missing, buried, too mild) and change or add only that: write what brings the reaction out, how strong it is, what it looks or sounds like, and when it does not show. Do not write rules for these three scenes only; the fix must help in other scenes too. Do not add events, relationships or habits without grounds. Directives say what to do; "Never…" only for a real character break, with what to do instead. Length may grow by at most 20%. Keep the format, the language and everything that already works.',
         STOCK_RULE,
         REVIEW_BASIS_RULE,
-        BUILD_DEPTH_RULE, funStyleBlock(), caehGuide(cd), chosenDirectionBlock(cd), pickedRepliesBlock(cd), botTypeGuide(cd), NO_SHIP_RULE, macroNameRule(),
+        BUILD_DEPTH_RULE, funStyleBlock(), caehGuide(cd), chosenDirectionBlock(cd), pickedRepliesBlock(cd), botTypeGuide(cd), NO_SHIP_RULE, macroNameRule(), userOff ? USER_OFF_RULE : USER_EDIT_RULE,
         'Output format (no markdown fences, Korean in the notes):',
         ...(canon ? ['<verdicts>', '#1 [verdict] "the sentence that decided it" → why, one short sentence', '</verdicts>'] : []),
         '<issues>', '- [label] "short quote from the reply" → what you changed in the Description', '</issues>',
@@ -183,7 +183,7 @@ async function runTrial(where, { replay = false } = {}) {
         else {
             setBuildStep(at + 1);
             const raw = await requestTagged({
-                system: trialJudgeSystem(cd, long, canon),
+                system: trialJudgeSystem(cd, long, canon, build && !!r.checkOpts?.userOff),
                 prompt: [
                     `[Character: ${char.name}]`, timePointBlock(cd), characterMaterial(cd),
                     build && r.grounds ? `[What else it was written from — valid grounds]\n${r.grounds}` : '',

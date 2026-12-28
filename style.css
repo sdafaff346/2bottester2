@@ -3591,3 +3591,20 @@
 #bt_panel .bt-hist-item { display: flex; flex-wrap: wrap; gap: 4px 10px; }
 #bt_panel .bt-hist-score { flex: none; min-width: 54px; }
 #bt_panel .bt-hist-date { flex: 1 1 120px; min-width: 0; }
+
+/* 원작 비교 */
+#bt_panel .bt-cmp-list { display: grid; }
+#bt_panel .bt-cmp-item { display: grid; gap: 12px; min-width: 0; padding: 20px 0; border-top: 1px solid var(--bt-line); }
+#bt_panel .bt-cmp-item > p { margin: 0; font-size: 15px; line-height: 1.65; word-break: keep-all; overflow-wrap: anywhere; }
+#bt_panel .bt-cmp-item:has(.bt-cmp-on:not(:checked)) .bt-cmp-row { opacity: 0.7; }
+#bt_panel .bt-cmp-item > p.bt-cmp-entry { font-size: 14px; color: var(--bt-muted); }
+#bt_panel .bt-cmp-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+#bt_panel .bt-cmp-head .bt-fixcheck { align-items: center; min-height: 32px; font-size: 16px; }
+#bt_panel .bt-cmp-head small { font-size: 13.5px; color: var(--bt-muted); }
+#bt_panel .bt-cmp-row { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 14.5px; line-height: 1.65; }
+#bt_panel .bt-cmp-row > span { color: var(--bt-muted); font-size: 13.5px; line-height: 1.75; }
+#bt_panel .bt-cmp-row p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+#bt_panel .bt-cmp-row textarea { width: 100%; min-height: 64px; margin: 0; field-sizing: content; max-height: 280px; }
+@container bt-body (max-width: 420px) { #bt_panel .bt-cmp-row { grid-template-columns: minmax(0, 1fr); } }
+#bt_panel #bt_cmp_note { margin-top: 12px; }
+#bt_panel :is(#bt_cmp_result, #bt_cmp_lore_result) .bt-lead { margin-bottom: 16px; }

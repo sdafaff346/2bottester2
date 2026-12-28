@@ -30,7 +30,7 @@ async function loadCharData(char) {
             data = await localforage.getItem(charKey(char));
         }
         const out = Object.assign(emptyCharData(), data || {});
-        charNames.set(char.avatar || char.name, { list: [out.names?.ko, out.names?.en, out.names?.ja].filter(Boolean), multi: (out.botKind || 'single') !== 'single' });
+        charNames.set(char.avatar || char.name, { list: [out.names?.ko, out.names?.en, out.names?.ja, out.names?.zh].filter(Boolean), multi: (out.botKind || 'single') !== 'single' });
         Object.defineProperty(out, '_loadedAt', { value: loadedAt, enumerable: false }); // not stored
         return out;
     } catch (e) {

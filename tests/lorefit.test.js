@@ -83,7 +83,7 @@ test('맞추기 적용: 비교한 뒤 바뀐 항목은 안 건드리고, 끄기�
 });
 
 test('영어로 쓰기: 이름·대사·괄호는 괜찮고 한국어 설명만 잡아서, 많이 남았을 때만 한 번 더 바꿈', async () => {
-    const stub = `${STUBS} const getSettings = () => ({ pasteKeepLines: true }); const sourceOrigin = () => 'ko'; const macroNameRule = () => '';`;
+    const stub = `${STUBS} const getSettings = () => ({ pasteKeepLines: true }); const properNounRule = () => ''; const macroNameRule = () => '';`;
     globalThis.__fitAsk = [];
     const f = await load(['pickTag', 'koreanLines', 'englishTextRule', 'toEnglishText'], stub.replace("const englishTextRule = () => '';", ''));
     const good = '- 한가람 (Han Garam), second-year at 달빛 고등학교.\n- Says "나는 그런 거 정말 몰라요." when cornered.\n- Friends: 이도윤, 박서진, 최은호, 정하늘.';
@@ -128,8 +128,8 @@ test('v4.33.0 상시 제안은 3개까지, 키워드 없는 항목을 키워드�
 });
 
 test('v4.33.0 이름 언어: 내용은 이름·고유명사 빼고 영어, 항목 이름만 고른 언어', async () => {
-    const stub = "const withCustom = (t) => t; const macroNameRule = () => ''; const getSettings = () => ({}); const caehGuide = () => ''; const chosenDirectionBlock = () => ''; const botTypeGuide = () => ''; const NO_SHIP_RULE = '';";
-    const f = await load(['LORE_LANG_EN', 'LORE_MAX', 'LORE_MAX_CONSTANT', 'LORE_KIND_RULE', 'loreKeywordRules', 'englishTextRule', 'loreSystem'], stub);
+    const stub = "const withCustom = (t) => t; const properNounRule = () => ''; const macroNameRule = () => ''; const getSettings = () => ({}); const caehGuide = () => ''; const chosenDirectionBlock = () => ''; const botTypeGuide = () => ''; const NO_SHIP_RULE = '';";
+    const f = await load(['LORE_LANG_EN', 'LORE_MAX', 'LORE_MAX_CONSTANT', 'LORE_KIND_RULE', 'loreKeywordRules', 'englishTextRule', 'USER_OFF_RULE', 'USER_ON_RULE', 'withoutUser', 'userRules', 'loreSystem'], stub);
     const ask = (nameLang) => f.loreSystem({ langs: ['ko'], useAi: false, char: { name: '봇' }, cd: {}, nameLang });
     assert.match(ask('en'), /write it in ENGLISH, short/);
     assert.match(ask('ko'), /write it in KOREAN, short/);

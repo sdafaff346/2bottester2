@@ -19,7 +19,8 @@ function toInput(text) {
 /** Headings keep the Korean word: the writing rules point to it. */
 const inputHead = (l) => (INPUT_HEADS[l] ? `${INPUT_HEADS[l]} (${l})` : '');
 
-const inputKey = (l) => `${hashText(l)}${l.length}`;
+/** origin: a line translated with Korean names is not reused once the character's language says otherwise (v4.35.0). */
+const inputKey = (l, origin = '') => `${hashText(l)}${l.length}${!origin || origin === 'ko' || origin === 'other' ? '' : `@${origin}`}`;
 
 /** "3| text" lines → { 3: text }. */
 function parseInputLines(raw) {
@@ -40,8 +41,9 @@ async function englishInputNow(texts) {
     const lines = [...new Set(texts.flatMap(t => [...t.matchAll(INPUT_MARK)].map(m => m[1])))].filter(l => l && !inputHead(l));
     const char = getCurrentCharacter();
     const cd = char ? await loadCharData(char) : {};
+    const keyOf = (l) => inputKey(l, sourceOrigin(cd));
     const have = { ...(cd.inputEn || {}) };
-    const need = lines.filter(l => !have[inputKey(l)]);
+    const need = lines.filter(l => !have[keyOf(l)]);
     for (let at = 0; at < need.length; at += INPUT_LINES) {
         const part = need.slice(at, at + INPUT_LINES);
         const raw = stripReasoning(await withTimer('🌐 사실표를 AI에 넣을 영어로 바꾸는 중…', callLLM({
@@ -54,7 +56,7 @@ async function englishInputNow(texts) {
         if (stopRequested) throw new Error('중단됨');
         const got = parseInputLines(raw);
         const fresh = {};
-        part.forEach((l, i) => { if (got[i + 1] && !koreanLines(got[i + 1]).length) fresh[inputKey(l)] = got[i + 1]; });
+        part.forEach((l, i) => { if (got[i + 1] && !koreanLines(got[i + 1]).length) fresh[keyOf(l)] = got[i + 1]; });
         Object.assign(have, fresh);
         if (char && Object.keys(fresh).length) {
             const saved = await loadCharData(char);
@@ -62,5 +64,5 @@ async function englishInputNow(texts) {
             await saveCharData(char, saved, { hand: ['inputEn'] });
         }
     }
-    return texts.map(t => t.replace(INPUT_MARK, (_, l) => inputHead(l) || have[inputKey(l)] || l));
+    return texts.map(t => t.replace(INPUT_MARK, (_, l) => inputHead(l) || have[keyOf(l)] || l));
 }

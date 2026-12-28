@@ -7,7 +7,7 @@ const NAMES = ['INPUT_LINES', 'INPUT_KEEP', 'INPUT_HEADS', 'INPUT_MARK', 'toInpu
 const get = (say) => {
     globalThis.__in = { db: {}, asks: [], say };
     return load(NAMES, `const arr = (v) => (Array.isArray(v) ? v : []); let stopRequested = false;
-        const getCurrentCharacter = () => ({ avatar: 'a' }); const getSettings = () => ({}); const stripReasoning = (t) => t; const withTimer = (l, p) => p; const englishTextRule = () => '';
+        const getCurrentCharacter = () => ({ avatar: 'a' }); const getSettings = () => ({}); const stripReasoning = (t) => t; const withTimer = (l, p) => p; const englishTextRule = () => ''; const sourceOrigin = (cd) => cd?.sourceLang || 'ko';
         const loadCharData = async () => structuredClone(globalThis.__in.db); const saveCharData = async (c, d) => { globalThis.__in.db = structuredClone(d); };
         const callLLM = async (o) => { globalThis.__in.asks.push(o.prompt); return globalThis.__in.say(o.prompt); };`);
 };

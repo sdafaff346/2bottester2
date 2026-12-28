@@ -11,7 +11,7 @@ const TEST_LANGS = {
     ja: { label: '일본어', name: 'Japanese (日本語)', voice: 'ja', detect: 'ja' },
     en_us: { label: '미국식 영어', name: 'American English (US spelling and vocabulary)', voice: 'en_us', detect: '' },
     en_gb: { label: '영국식 영어', name: 'British English (UK spelling and vocabulary)', voice: 'en_gb', detect: '' },
-    zh: { label: '중국어(간체)', name: 'Simplified Chinese (简体中文)', voice: null, detect: '' },
+    zh: { label: '중국어(간체)', name: 'Simplified Chinese (简体中文)', voice: 'zh', detect: '' },
 };
 const LANG_PROMPT_KEY = 'bot_tester_test_lang';
 
@@ -53,10 +53,11 @@ function langEvalBlock(lang, charData) {
     const L = TEST_LANGS[lang];
     if (!L) return '';
     const sp = L.voice ? charData?.voiceProfile?.profile?.speech?.[L.voice] : null;
+    const sheet = !!sp || L.voice !== 'zh'; // only Chinese characters have a Chinese sheet
     return [
         `[Test language — this test chat was held in ${L.name}]`,
-        `Judge the bot's voice as it should sound in ${L.name}: first person, how it addresses {{user}}, endings, register and tics as rendered in that language${L.voice ? ' (the official/expected version below when given)' : ''}.`,
-        L.voice ? '' : 'There is no language-version voice sheet for this language: judge that the personality, attitude and relationship distance stay the same as in canon, and that the language reads natural and in character.',
+        `Judge the bot's voice as it should sound in ${L.name}: first person, how it addresses {{user}}, endings, register and tics as rendered in that language${sheet ? ' (the official/expected version below when given)' : ''}.`,
+        sheet ? '' : 'There is no language-version voice sheet for this language: judge that the personality, attitude and relationship distance stay the same as in canon, and that the language reads natural and in character.',
         'Replies written in another language than the test language are a problem to report (category: voice), unless a line is a canon catchphrase kept in its original language.',
         'The chat language never changes the output format: explanations stay in Korean, verdict words and keys stay in English, and JSON punctuation stays ASCII (" , :). Inside a string, wrap quoted lines in 「」, never in ".',
         sp ? `[${L.label} voice sheet]\n${truncate(JSON.stringify(sp), 1500)}` : '',

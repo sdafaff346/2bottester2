@@ -105,7 +105,7 @@ function loreFitSystem({ langs, char, cd }) {
         loreKeywordRules(langs, char.name),
         'Every entry gets keywords, also with "keep"; entries you leave constant and "off" may leave them empty. The existing keywords stay by themselves: do not repeat them, except that a language is never left empty, so repeat one there when nothing is missing. <drop_keys>: existing keywords that fire at the wrong time or belong to a setting that is gone; usually empty.',
         NO_SHIP_RULE,
-        englishTextRule(cd, '<content>'),
+        englishTextRule(cd, '<content>'), USER_EDIT_RULE,
         '<why> is one short Korean sentence naming the exact point that clashed, or why it can stay.',
         'Output one block per entry, all entries, in order (no markdown fences):',
         `<fit>\n<item>\n<id>number</id>\n<verdict>keep | fix | off</verdict>\n<kind></kind>\n<type>keyword | constant</type>\n<why></why>\n<dup></dup>\n${langs.map(l => `<keys_${l}>\none per line\n</keys_${l}>`).join('\n')}\n<drop_keys></drop_keys>\n<fire>\none per line\n</fire>\n<nofire></nofire>\n<content></content>\n</item>\n</fit>`,
@@ -113,7 +113,7 @@ function loreFitSystem({ langs, char, cd }) {
 }
 
 /** Asks once for what is still open, all entries together: languages without a keyword, test sentences nothing answers to, Korean prose in a new entry. A failure only leaves the warning. */
-async function fillLoreKeys(list, langs, char) {
+async function fillLoreKeys(list, langs, char, cd = null) {
     const todo = arr(list).filter(e => e.verdict !== 'off').map(e => {
         const always = e.was ? e.place.constant : e.constant;
         const silent = always ? [] : silentLines(e, langs);
@@ -125,7 +125,7 @@ async function fillLoreKeys(list, langs, char) {
         const raw = await requestTagged({
             system: ['You write missing trigger keywords for SillyTavern lorebook entries.', loreKeywordRules(langs, char.name),
                 'For each entry write ONLY the languages listed under "write". "must fire on" = chat lines that no keyword answers to yet: add a word that is in them and points at this topic.',
-                need.some(x => x.prose) ? `Where "translate" is listed, also give the full entry text again as <content>, same facts and line breaks. ${englishTextRule(null, '<content>', { strict: true })}` : '',
+                need.some(x => x.prose) ? `Where "translate" is listed, also give the full entry text again as <content>, same facts and line breaks. ${englishTextRule(cd, '<content>', { strict: true })}` : '',
                 'Output: <more>, then per entry <item><id>number</id><keys_xx>one per line</keys_xx><content>only when asked</content></item>, then </more>'].filter(Boolean).join('\n'),
             prompt: need.map(({ e, silent, langs: l, prose }, i) => `#${i + 1} ${e.name}\nwrite: ${[...l.map(x => `keys_${x}`), prose ? 'translate' : ''].filter(Boolean).join(', ')}${silent.length ? `\nmust fire on: ${silent.slice(0, 4).join(' / ')}` : ''}\nkeywords now: ${e.keys.slice(0, 12).join(', ')}\n${prose ? e.content : truncate(e.text || e.content, 400)}`).join('\n\n'),
             maxTokens: 5000, lastTag: 'more', label: '🔑 로어북 · 빠진 키워드 채우는 중…',
@@ -226,7 +226,7 @@ async function runLoreFit({ more = false } = {}) {
             } catch (e) { failed = e; break; }
         }
         if (!got.length) throw failed || new Error('비교 결과가 비어 있어요');
-        if (!failed) { setBuildStep(1); await fillLoreKeys(got, langs, char).catch(e => { failed = e; }); }
+        if (!failed) { setBuildStep(1); await fillLoreKeys(got, langs, char, cd).catch(e => { failed = e; }); }
         if (getCurrentCharacter()?.avatar !== char.avatar) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
         loreFit = { avatar: char.avatar, items: capConstants([...old, ...got]), langs, draft: desc.draft, rest: todo.length - got.length, time: Date.now() };
         await saveLoreFit();

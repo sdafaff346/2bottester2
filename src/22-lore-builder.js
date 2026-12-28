@@ -419,8 +419,8 @@ function loreKeywordRules(langs, name) {
     ].join('\n');
 }
 
-function loreSystem({ langs, useAi, char, cd, nameLang = 'ko' }) {
-    return withCustom([
+function loreSystem({ langs, useAi, char, cd, nameLang = 'ko', userOff = false }) {
+    return withCustom(userRules(userOff, [
         `You write a SillyTavern lorebook for a fan-made roleplay bot of ${char.name}. The Description already carries the core character; the lorebook adds what is only needed when it comes up.`,
         'HOW IT WORKS: an entry\'s <content> is put into the prompt when one of its keywords appears in the recent chat (keyword entry), or always (constant entry). The AI never sees the entry name or its keywords, so each content must name its subject in the first words and make sense alone.',
         `WHAT TO WRITE: people and how {{char}} treats and addresses them, places, organizations, terms, abilities, past events, objects, situations with special behavior. As many as the material supports, at most ${LORE_MAX}. Never pad, never split one topic into several, never repeat what the Description or the existing lorebook already says.`,
@@ -438,7 +438,7 @@ function loreSystem({ langs, useAi, char, cd, nameLang = 'ko' }) {
         'Output format (no markdown fences, no JSON):',
         useAi ? '<familiar>high | medium | low — how well you really know this character</familiar>\n<version>the work and version you followed (Korean, one line)</version>' : '',
         `<lore>\n<entry>\n<name></name>\n<type>keyword | constant</type>\n<kind></kind>\n<why></why>\n<src></src>\n${langs.map(l => `<keys_${l}>\none per line\n</keys_${l}>`).join('\n')}\n<fire>\none per line\n</fire>\n<nofire>\none per line\n</nofire>\n${useAi ? '<ask>\none per line\n</ask>\n' : ''}<content>\n</content>\n</entry>\n</lore>`,
-    ].filter(Boolean).join('\n'), 'diet');
+    ].filter(Boolean).join('\n')), 'diet');
 }
 
 /** The Description a lorebook has to match: the new draft when there is one, else what the card says now. */
@@ -494,12 +494,13 @@ async function runLoreMaker() {
             have.length ? `[Topics already in the linked lorebook — skip them]\n${truncate(have.map(x => `- ${x}`).join('\n'), 3000)}` : '',
             'Now write the lorebook.',
         ].filter(Boolean).join('\n\n');
-        const raw = await requestTagged({ system: loreSystem({ langs, useAi, char, cd, nameLang: loreNameLang() }), prompt, maxTokens: 12000, lastTag: 'lore', label: '📚 봇 만들기 · 로어북 만드는 중…' });
+        const userOff = !userAsked(cd, $id('build_req')?.value);
+        const raw = await requestTagged({ system: loreSystem({ langs, useAi, char, cd, nameLang: loreNameLang(), userOff }), prompt, maxTokens: 12000, lastTag: 'lore', label: '📚 봇 만들기 · 로어북 만드는 중…' });
         if (stopRequested) throw new Error('중단됨');
         setBuildStep(1);
-        const entries = dropCrossKeys(parseLoreDraft(raw, langs, loreNames()));
+        const entries = dropCrossKeys(parseLoreDraft(raw, langs, loreNames())).map(e => (userOff ? { ...e, content: userOutOfText(e.content).text } : e)).filter(e => e.content);
         if (!entries.length) throw new Error('로어북 결과가 비어 있어요');
-        await fillLoreKeys(entries, langs, char);
+        await fillLoreKeys(entries, langs, char, cd);
         if (getCurrentCharacter()?.avatar !== char.avatar) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
         loreView = { avatar: char.avatar, set: { entries, langs, familiar: useAi ? familiarity(raw) : '', version: useAi ? truncate(pickTag(raw, 'version'), 120) : '', time: Date.now() }, conflicts: [] };
         loreView.set.nameLang = loreNameLang();

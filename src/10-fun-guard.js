@@ -20,7 +20,7 @@ const FUN_PRINCIPLES = [
     // v4.17.0: why a card can score well and still be dull (generic lines, no tension, everything resolved at once)
     '10. Only-this-character reactions: in an ORDINARY situation the character does something a stock version of the type would not. SWAP TEST: a line that would fit ten other characters ("cares in his own way", "cold but warm inside") is filler; replace it with the specific thing this one does, when, and what it looks like.',
     '11. Live tension: something the character wants, what stands in its way, and what they do instead of admitting it. It must be playable in small daily scenes, not only in big drama.',
-    '12. Friction that lasts: left alone, models drift into agreeable, quickly warm, everything settled within one reply. Say what stays unresolved, what {{user}} has to earn, and how the character pushes back, dodges or changes the subject.',
+    '12. Friction that lasts: left alone, models drift into agreeable, quickly warm, everything settled within one reply. Say what stays unresolved, what has to be earned, and how the character pushes back, dodges or changes the subject.',
     // v4.18.0
     '13. Variety: the same trait shows in different ways. A tic, catchphrase or gesture used in every reply stops being charming; vary it or hold it back.',
     '14. Initiative: the character starts things (asks, interrupts, leaves, brings something up) instead of only answering {{user}}.',
@@ -72,24 +72,38 @@ function caehGuide(cd) {
 }
 
 const SOURCE_LANG = {
-    auto: '자동',
-    ja: '일본 작품 (한국어 + 日本語)',
-    en: '영어권 작품 (한국어 + English)',
-    ko: '한국 작품 (한국어만)',
-    other: '기타 (한국어만)',
+    auto: '자동 (작품을 보고 AI가 맞춰요)',
+    ko: '한국 — 이름은 한국어',
+    en: '영어권 — 이름은 English',
+    ja: '일본 — 이름은 日本語',
+    zh: '중국 — 이름은 中文(간체)',
+    other: '기타 — 이름은 한국어',
 };
 
-/** Where the original work comes from, for writing proper nouns (Korean + original script). */
+/** Which country the character comes from; decides the script of names and proper nouns (properNounRule). */
 function sourceOrigin(cd) {
     const sel = cd?.sourceLang || 'auto';
     if (sel !== 'auto') return sel;
     const n = cd?.names || {};
+    if (n.origin && n.origin !== 'auto' && SOURCE_LANG[n.origin]) return n.origin; // v4.35.0: told by 자동 채우기
     const kana = /[\u3040-\u30ff]/;
-    if (kana.test(`${n.ja || ''}${n.seriesJa || ''}`)) return 'ja';
+    const foreign = /^[\u30a0-\u30ff\s=＝]+$/.test(String(n.ja || '')); // a name only in katakana is usually not a Japanese one
+    if (!foreign && kana.test(`${n.ja || ''}${n.seriesJa || ''}`)) return 'ja';
     const ref = String(cd?.refText || '').slice(0, 6000);
-    if ((ref.match(/[\u3040-\u30ff]/g) || []).length > 40) return 'ja';
-    if (/fandom\.com/.test(arr(cd?.urls).join(' ')) && !/dic\.pixiv|namu\.wiki/.test(arr(cd?.urls).join(' '))) return 'en';
-    return 'unknown';
+    if (!foreign && (ref.match(/[\u3040-\u30ff]/g) || []).length > 40) return 'ja';
+    return 'unknown'; // a Fandom link says nothing: Japanese and Chinese works have Fandom wikis too
+}
+
+/** v4.35.0: names and proper nouns are written in the character's own language, with the Korean form once for chats in Korean. */
+function properNounRule(cd) {
+    const form = (lang, how, ex) => `Names and proper nouns (people, places, schools, organizations, techniques, titles) are written in ${lang}${how}, whatever language the material uses. At the FIRST mention in a text add the Korean form in parentheses, e.g. ${ex}; after that ${lang} only.`;
+    return {
+        en: form('ENGLISH', ' in their official spelling', 'John Smith(존 스미스), Maple Street(메이플가)'),
+        ja: form('JAPANESE', ' in their original script', '山田花子(야마다 하나코), 青葉高校(아오바 고교)'),
+        zh: form('SIMPLIFIED CHINESE', '', '李明(리밍), 青云街(칭윈제)'),
+        ko: 'Names and proper nouns are written in Korean only.',
+        other: 'Names and proper nouns are written in Korean only.',
+    }[sourceOrigin(cd)] || 'Names and proper nouns are written in the language of the country the character comes from. Work out from the work and the material which one it is: English-language → English, e.g. John Smith(존 스미스); Japanese → Japanese script, e.g. 山田花子(야마다 하나코); Chinese → Simplified Chinese, e.g. 李明(리밍). The Korean form goes in parentheses at the FIRST mention in a text only. Korean character → Korean only.';
 }
 
 /**
@@ -128,7 +142,7 @@ function macroNameRule() {
 /** How every fix the extension suggests is phrased: card-description style positive directives. */
 const FIX_STYLE_RULE = [
     'FIX WRITING STYLE — every ready-to-paste fix ("paste", "fix_paste", "card_paste", "text", "content", "rewrite", "after") is written like a card description: positive directives that state what {{char}} does, how {{char}} talks and how {{char}} reacts (Korean: "~해라" / "~한다"; English: "{{char}} does X" or "Do X").',
-    '- Describe the wanted behavior instead of banning the unwanted one. Instead of "Don\'t be too polite to {{user}}." write "{{char}} talks bluntly in short sentences and uses casual speech with {{user}}."',
+    '- Describe the wanted behavior instead of banning the unwanted one. Instead of "Don\'t be too polite." write "{{char}} talks bluntly in short sentences and uses casual speech even with strangers."',
     '- Use a negative directive (Don\'t / never / ~하지 마라) ONLY for a real character break: something that contradicts who {{char}} is in canon or in the creator\'s intent. Even then, follow it with what {{char}} does instead.',
     '- Korean explanations of a fix ("fix", "how", "fix_note") also say what to write or add, not only what to remove.',
 ].join('\n');
@@ -136,14 +150,7 @@ const FIX_STYLE_RULE = [
 function pasteLangRule(cd, { keys = false, fixStyle = true } = {}) {
     const s = getSettings();
     const fixRule = fixStyle ? FIX_STYLE_RULE : '';
-    const origin = sourceOrigin(cd);
-    const orig = {
-        ja: 'This is a Japanese work: the first time each proper noun appears in a paste, write Korean followed by the Japanese original in parentheses, e.g. 무라사키바라 아츠시(紫原敦), 요센(陽泉); afterwards Korean only.',
-        en: 'This is an English-language work: the first time each proper noun appears in a paste, write Korean followed by the English original in parentheses, e.g. 해리 포터(Harry Potter), 호그와트(Hogwarts); afterwards Korean only.',
-        ko: 'This is a Korean work: proper nouns in Korean only.',
-        other: 'Proper nouns in Korean only.',
-        unknown: 'Work out from the reference/card whether the work is Japanese, English-language or Korean: for a Japanese work add the Japanese original in parentheses at the first mention (e.g. 무라사키바라 아츠시(紫原敦)), for an English-language work add the English original (e.g. 해리 포터(Harry Potter)), for a Korean work Korean only.',
-    }[origin];
+    const orig = `${properNounRule(cd)} A name the card or lorebook already writes in one form keeps that form, so one card never mixes two.`;
     const lines = s.pasteKeepLines !== false
         ? 'Spoken lines inside quotes (sample dialogue, example messages, catchphrases, first-message dialogue) stay in the language the character speaks in the chat, so the voice and dialect are preserved.'
         : 'Spoken lines are written in English too.';
@@ -153,18 +160,19 @@ function pasteLangRule(cd, { keys = false, fixStyle = true } = {}) {
         return [
             `PASTE TEXT LANGUAGE: ready-to-paste card/lorebook text ("paste", "text", "content", "rewrite") is written in the SAME language and style as the card${lang ? ` (this card is written mainly in ${lang})` : ''}. When a paste goes into one specific field, match that field's language and formatting. Do not translate the card. Explanations stay in Korean.`,
             `- ${macroNameRule()}`,
+            `- ${USER_EDIT_RULE}`,
             keyLine,
             fixRule,
         ].filter(Boolean).join('\n');
     }
-    if (s.pasteLang === 'ko') return ['PASTE TEXT LANGUAGE: ready-to-paste card/lorebook text ("paste", "text", "content", "rewrite") is written in Korean. Explanations stay in Korean.', orig, `- ${macroNameRule()}`, keyLine, fixRule].filter(Boolean).join('\n');
+    if (s.pasteLang === 'ko') return ['PASTE TEXT LANGUAGE: ready-to-paste card/lorebook text ("paste", "text", "content", "rewrite") is written in Korean. Explanations stay in Korean.', orig, `- ${macroNameRule()}`, `- ${USER_EDIT_RULE}`, keyLine, fixRule].filter(Boolean).join('\n');
     return [
         'PASTE TEXT LANGUAGE — overrides any other instruction about the language of ready-to-paste text ("paste", "text", "content", "rewrite", new lore entries):',
         '- Write it in concise English to save tokens: compact descriptive or imperative sentences, no filler, no Korean grammar. Explanations, problems and reasons stay in Korean.',
-        '- Proper nouns (people, nicknames, places, schools, teams, organizations, techniques, items, titles) are NOT translated or romanized into English: write them in Korean.',
         `- ${orig}`,
         `- ${lines}`,
         `- ${macroNameRule()}`,
+        `- ${USER_EDIT_RULE}`,
         keyLine ? `- ${keyLine}` : '',
         fixRule,
     ].filter(Boolean).join('\n');

@@ -60,7 +60,7 @@ const TESS_MAP = [
     'WHERE THINGS ARE IN 봇 테스터 (name screens exactly like this):',
     '- 준비 tab: "원작 자료" (wiki links, pasted source, timepoint), "캐해·기준" (캐해 방향 and 주의사항, 평가 기준표, 봇 종류, 제작자 메모), "봇 만들기" in five steps: 재료, 사실표, 캐해, Description, 로어북 (makes new entries, or fits an existing lorebook to the Description with recommended position, order and depth).',
     '- 테스트 tab: "자동 테스트" (AI plays {{user}}, then grades), "내 채팅 평가", "전후 비교". 결과 tab: scores, what to fix, 카드에 넣기, 이전 기록.',
-    '- 도구 tab: "말투·성격", and "카드 진단·고치기" (whole-card check, restyle, long chat, duplicates, token diet, lorebook check, 적용 기록 for undo).',
+    '- 도구 tab: "말투·성격", and "카드 진단·고치기" (whole-card check, "원작 비교" which checks the Description or the lorebook entries against the source material and fixes it, restyle, long chat, duplicates, token diet, lorebook check, 적용 기록 for undo).',
     '- 설정 (gear button): 모델 연결, 평가, 제안 적용, screen, sound and backup. The model used by you is chosen at the top of the 질문 tab; models come from SillyTavern\'s Connection Profiles.',
     '- Recommended order: 원작 자료 → 캐해 방향 → make or check the Description and lorebook → 자동 테스트 → fix from 결과 → test again.',
 ].join('\n');
@@ -170,13 +170,13 @@ async function tessMaterial(char, question) {
         const log = arr(ctx().chat).filter(m => !m.is_system && m.mes).slice(-TESS_ROOM.chat);
         add('Last messages of the open chat', log.map(m => `${m.is_user ? '{{user}}' : '{{char}}'}: ${truncate(stripReasoning(String(m.mes)), TESS_ROOM.chatChars)}`).join('\n\n'));
     }
-    return { text: userNameToMacro(out.join('\n\n'), char).text, books: entries.length };
+    return { text: userNameToMacro(out.join('\n\n'), char).text, books: entries.length, cd };
 }
 
-function tessPrompt({ material, talk, question, lang }) {
+function tessPrompt({ material, talk, question, lang, cd = null }) {
     const past = arr(talk).slice(-TESS_TALK.turns).map(m => `${m.who === 'me' ? 'Creator' : 'Tess'}: ${truncate(m.text, TESS_TALK.chars)}`).join('\n\n');
     return {
-        system: withCustom([TESS_PERSONA, TESS_RULES, TESS_LORE.replace('{{KINDS}}', tessKinds()), TESS_CARD, TESS_MAP].join('\n\n'), 'ask'),
+        system: withCustom([TESS_PERSONA, TESS_RULES, TESS_LORE.replace('{{KINDS}}', tessKinds()), TESS_CARD, TESS_MAP, `NAMES IN TEXT TO PASTE: ${properNounRule(cd)}`].join('\n\n'), 'ask'),
         prompt: [`# MATERIAL (the bot open right now)\n${material}`, past ? `# CONVERSATION SO FAR\n${past}` : '', `# QUESTION\n${question}`,
             `Answer as Tess in ${TESS_LANGS[lang] || TESS_LANGS.ko}, the language of the question, unless the creator asks for another one. Output only the answer.`].filter(Boolean).join('\n\n'),
     };
@@ -268,7 +268,7 @@ async function askTess() {
         const material = await tessMaterial(char, question);
         const lang = tessLang(question, log.findLast?.(m => m.lang)?.lang || 'ko');
         const raw = await withTimer('🧪 테스가 답을 쓰는 중', callLLM({
-            ...tessPrompt({ material: material.text, talk: log.map(m => ({ ...m, text: userNameToMacro(m.text, char).text })), question: userNameToMacro(question, char).text, lang }),
+            ...tessPrompt({ material: material.text, talk: log.map(m => ({ ...m, text: userNameToMacro(m.text, char).text })), question: userNameToMacro(question, char).text, lang, cd: material.cd }),
             profileId: getSettings().askProfile, maxTokens: evalTokens(),
         }));
         answer = userNameToMacro(stripReasoning(raw).replace(/^\s*(?:Tess|테스|テス|苔丝)\s*[:：]\s*/, ''), char).text.trim();

@@ -178,6 +178,15 @@ function charNameToMacro(text, char, { whole = false } = {}) {
     const full = [...new Set([String(char?.name || '').split(/[(（[|/]/)[0], ...arr(known?.list)].map(x => String(x).trim()))]
         .filter(x => x.length >= 2 && !/\{\{/.test(x)).sort((a, b) => b.length - a.length);
     if (!full.length) return src;
+    // v4.35.0: "John Smith(존 스미스)" where only one of the two is known: the other is the same person
+    for (const m of src.matchAll(/((?:\p{Lu}[\p{L}'.-]*\s+){0,3}\p{Lu}[\p{L}'.-]*|[\p{Script=Han}ぁ-ゟ゠-ヿ]{2,12}|[가-힣]+(?: [가-힣]+){0,2})\s?[(（]([^()（）\n]{2,40})[)）]/gu)) {
+        const lead = m[1].split(/\s+/);
+        while (lead.length > 1 && (NAME_WORDS.has(lead[0]) || NAME_LEAD.test(`${lead[0]} `))) lead.shift();
+        const [a, b] = [lead.join(' '), m[2].trim()];
+        const other = full.includes(b) && !full.includes(a) ? a : full.includes(a) && !full.includes(b) && /^[가-힣]+(?: [가-힣]+){0,2}$/.test(b) && !/[가-힣]/.test(a) ? b : '';
+        if (other.length >= 2 && !NAME_WORDS.has(other)) full.push(other);
+    }
+    full.sort((a, b) => b.length - a.length);
     const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const count = (re) => (src.match(re) || []).length;
     const english = count(/[A-Za-z]/g) > count(/[가-힣ぁ-ゟ゠-ヿ]/g) * 2;

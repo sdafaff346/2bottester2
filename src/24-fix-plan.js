@@ -140,7 +140,10 @@ async function planFixes(char, cd, rows) {
         'Now output the JSON.',
     ].filter(Boolean).join('\n\n');
     const data = await requestJson({ system: fixPlanSystem(cd, { hasLore: lore.length > 0, canAdd }), prompt, profileId: getSettings().evalProfile, maxTokens: Math.min(16000, 6000 + rows.length * 500), label: `🧩 고칠 문장 ${rows.length}개를 카드에 맞추는 중…`, expect: ['edits', 'skipped'] });
-    return { ...readFixPlan(data, { rows, texts, lore, names: quoteNames(), canAdd }), loreLeft: found.items.length - lore.length };
+    const plan = readFixPlan(data, { rows, texts, lore, names: quoteNames(), canAdd });
+    const asked = userAsked(cd);
+    plan.edits = plan.edits.map(e => ({ ...e, after: editUserOut(e.after, e.how === 'replace' ? e.before : '', asked) })).filter(e => e.after || (e.how === 'replace' && e.before));
+    return { ...plan, loreLeft: found.items.length - lore.length };
 }
 
 /** True once nothing waits for a decision; asks when an earlier change does. */
@@ -262,7 +265,7 @@ function readPlanForm(wrap, edits, char) {
 }
 
 /** Writes the edits: one log entry per field / lorebook entry, tied together by `group`, compared as one change. */
-async function commitEdits(char, edits, rows, verify) {
+async function commitEdits(char, edits, rows, verify, { crit = true, tag = '' } = {}) {
     const names = quoteNames();
     const cd = await loadCharData(char);
     const epochBefore = cd.cardEpoch || 0;
@@ -280,7 +283,7 @@ async function commitEdits(char, edits, rows, verify) {
             const r = applyEdits(before, list, names);
             if (sameText(r.text, before)) { missed += list.length; continue; }
             writeField(field, r.text);
-            took(list, r.missed, { kind: 'field', field, label: APPLY_FIELDS[field].label, before, after: r.text, quietVersion: true });
+            took(list, r.missed, { kind: 'field', field, label: `${APPLY_FIELDS[field].label}${tag ? ` (${tag})` : ''}`, before, after: r.text, quietVersion: true });
         }
         const saved = await flushCardSaves();
         if (!saved) verify = false;
@@ -296,7 +299,7 @@ async function commitEdits(char, edits, rows, verify) {
             entry.content = r.text;
             await saveWorld(world, data);
             try { ctx().reloadWorldInfoEditor?.(world, true); } catch { /* optional */ }
-            took(list, r.missed, { kind: 'lore-edit', world, uid, label: `로어북: ${name}`, before, after: r.text });
+            took(list, r.missed, { kind: 'lore-edit', world, uid, label: `로어북: ${name}${tag ? ` (${tag})` : ''}`, before, after: r.text });
         }
         for (const e of edits.filter(x => x.kind === 'lore')) {
             const world = charWorldName(char);
@@ -310,7 +313,7 @@ async function commitEdits(char, edits, rows, verify) {
     let lead = 0;
     for (const [i, log] of [...logs].reverse().entries()) {
         const last = i === logs.length - 1; // the newest entry carries the comparison for all of them
-        lead = await logApply(char, { ...log, mode: 'merge', group, epochBefore, beforeHash, ...(last ? { verify: { state: verify && !failed ? 'pending' : 'unverified', label, targets: crits(put) } } : {}) });
+        lead = await logApply(char, { ...log, mode: 'merge', group, epochBefore, beforeHash, ...(last ? { verify: { state: verify && !failed ? 'pending' : 'unverified', label, targets: crit ? crits(put) : [] } } : {}) });
     }
     try {
         const now = cardFieldsNow(char);
@@ -322,9 +325,9 @@ async function commitEdits(char, edits, rows, verify) {
     } catch (e) { console.warn(LOG, 'version record failed', e); }
     if (missed) toastr.warning(`${missed}군데는 카드에서 자리를 못 찾아서 넣지 못했어요`, '봇 테스터', { timeOut: 8000 });
     if (failed) throw new Error(`${put.length}군데만 넣고 멈췄어요. ${failed.message}`);
-    toastr.success(`${put.length}군데를 카드에 넣었어요 (원본 백업됨)`);
+    toastr.success(`${put.length}군데를 ${put.some(e => e.kind === 'field') ? '카드에' : '로어북에'} 넣었어요 (원본 백업됨)`);
     if (verify) await verifyApply(lead);
-    else setStatus('✅ 카드에 넣었어요. 적용 기록에서 수정 전·후를 비교할 수 있어요');
+    else setStatus('✅ 넣었어요. 적용 기록에서 수정 전·후를 비교할 수 있어요');
 }
 
 // --- "넣었어요" on the result ---

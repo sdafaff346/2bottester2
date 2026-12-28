@@ -10,7 +10,7 @@ const BUILD_TEMPLATES = {
         tok: 1800,
         hint: '### 제목 구역마다 짧은 줄. 말투·호칭·모드 단계·예시 대사가 촘촘하고, 규칙은 꼭 필요한 것만 써요.',
         skeleton: [
-            '### IDENTITY — name (Korean + original at the first mention), age, affiliation, role. 2-4 physical facts the narration should keep showing in scenes (size, signature look, posture). If a look appears only in one mode (hair tied back, glasses off, a weapon drawn), say it is a STATE CHANGE and when it happens.',
+            '### IDENTITY — name (in the form the LANGUAGE rule gives), age, affiliation, role. 2-4 physical facts the narration should keep showing in scenes (size, signature look, posture). If a look appears only in one mode (hair tied back, glasses off, a weapon drawn), say it is a STATE CHANGE and when it happens.',
             '### SPEECH: REGISTER — the fixed register and with whom; the exceptions, or say there are none; what {{char}} does when a scene socially demands otherwise.',
             '### SPEECH: KEEP THE VOICE — the 3 places where this voice slips most easily, worst first. For each: what {{char}} says or does there, and what would break it if that is not obvious.',
             '### SIGNATURE LINE — the defining phrase or verb, its variants, when it appears and when it must not (only if the material has one).',
@@ -249,16 +249,11 @@ const BUILD_WRITE_RULES = [
 
 // v4.26.0: 봇 만들기 text is always English; only names and the character's own lines keep their language
 function englishTextRule(cd, what, { strict = false } = {}) {
-    if (strict) return `LANGUAGE, no exceptions: ${what} is written in ENGLISH to save tokens, whatever language the material, the notes or the Description are in. The ONLY words in another language are names and proper nouns (people, places, organizations, works, techniques) and the exact word {{char}} calls someone by: write those in Korean, once, without the original or a translation in parentheses. Headings, labels, rules, explanations and spoken lines are English too; translate Korean source lines instead of copying them. ${macroNameRule()}`;
-    const nouns = {
-        ja: 'Names and proper nouns (people, places, schools, teams, techniques) are written in Korean; at the FIRST mention add the Japanese original in parentheses, e.g. 한가람(韓佳藍).',
-        en: 'Names and proper nouns are written in Korean; at the FIRST mention add the English original in parentheses, e.g. 존 스미스(John Smith).',
-        ko: 'Names and proper nouns are written in Korean.',
-    }[sourceOrigin(cd)] || 'Names and proper nouns are written in Korean; for a Japanese or English-language work add the original in parentheses at the first mention.';
+    if (strict) return `LANGUAGE, no exceptions: ${what} is written in ENGLISH to save tokens, whatever language the material, the notes or the Description are in. The ONLY words in another language are names and proper nouns (people, places, organizations, works, techniques) and the exact word {{char}} calls someone by: those follow the next rule. ${properNounRule(cd)} A form of address stays exactly as {{char}} says it in the chat. Headings, labels, rules, explanations and spoken lines are English too; translate Korean source lines instead of copying them. ${macroNameRule()}`;
     const lines = getSettings().pasteKeepLines !== false
         ? 'Spoken lines, catchphrases and exact forms of address inside quotes stay in the language the character speaks in the chat, so the voice survives.'
         : 'Spoken lines are written in English too.';
-    return `LANGUAGE, no exceptions: ${what} is written in ENGLISH, whatever language the material, the format sample, the notes or the old text are in. That covers headings, labels, descriptions, rules and explanations; translate Korean source lines instead of copying them. Only two things keep another language. ${nouns} ${lines} ${macroNameRule()}`;
+    return `LANGUAGE, no exceptions: ${what} is written in ENGLISH, whatever language the material, the format sample, the notes or the old text are in. That covers headings, labels, descriptions, rules and explanations; translate Korean source lines instead of copying them. Only two things may keep another language. 1) ${properNounRule(cd)} 2) ${lines} ${macroNameRule()}`;
 }
 
 /** Lines that are still Korean prose. Names, terms, quotes and parentheses do not count. */
@@ -293,8 +288,8 @@ const REVIEW_BASIS_RULE = 'BASIS: besides the fact sheet, the creator\'s charact
 
 const BUILD_REVIEW_KINDS = ['근거 없음', '팬덤 밈', '과장', '한 면으로 몰기', '누구나 맞는 말', '긴장 없음', '아는 정보 장황', '{{user}} 결정', '모순', '겹침', '대안 없는 금지'];
 
-function buildReviewSystem() {
-    return withCustom([
+function buildReviewSystem(userOff = false) {
+    return withCustom(userRules(userOff, [
         'You review a SillyTavern character Description that was written from a FACT SHEET, and fix it. You protect the data from contamination and the character from becoming bland.',
         `Find problems of these kinds (use the Korean label): ${BUILD_REVIEW_KINDS.map(x => `[${x}]`).join(' ')}.`,
         '[근거 없음] a claim that is in no ticked fact-sheet line. [팬덤 밈] a fan meme or fanon presented as canon (fan lines the creator ticked are fine only when presented as fan interpretation). [과장] a trait pushed beyond canon proportion, caricature, running gag. [한 면으로 몰기] one trait covering every scene with no tempering or contradicting side. [누구나 맞는 말] a line that would fit ten other characters (adjective lists, "cares in their own way"): replace it with the specific reaction, habit or line the sheet gives. [긴장 없음] nothing the character wants, hides or resists toward {{user}}, or everything is already warm and settled: add the friction the sheet supports. [아는 정보 장황] [KNOWN] basics spelled out at length instead of one line. [{{user}} 결정] text that decides {{user}}\'s feelings, words or actions. [모순] two rules or facts that cannot both be followed in the same situation: give each its condition, or keep the one the fact sheet or the creator supports. Mixed feelings, a hidden side and tier changes are character, NOT [모순]: keep them. [겹침] the same rule stated in two or more places: keep the clearest one and remove the rest; never drop a voice detail, a sample line or a "when X → does Y" cue as overlap. [대안 없는 금지] a ban with nothing to do instead: rewrite it as what {{char}} does, using only what the sheet supports. A line that protects {{user}}\'s own words and actions, or a fixed form (speech level, address) stated nearby, is fine as a ban.',
@@ -305,7 +300,7 @@ function buildReviewSystem() {
         'Output format (no markdown fences, Korean in the notes):',
         '<issues>', '- [label] "exact quote" → what you changed (Korean)', '</issues>',
         '<fixed>', 'the full corrected Description, or empty', '</fixed>',
-    ].join('\n'), 'diet');
+    ].join('\n')), 'diet');
 }
 
 // v4.24.0: the limits fit cards creators are happy with; a few fixed forms ("never -요") need no replacement
@@ -334,7 +329,7 @@ function countRules(text) {
 }
 
 /** Checks that need no AI. Returns [{ok, label, note}]. */
-function buildChecks(text, { must = [], nsfw = false, userName = '', targetTok = 0, tok = 0, lostNsfw = false, english = false } = {}) {
+function buildChecks(text, { must = [], nsfw = false, userName = '', targetTok = 0, tok = 0, lostNsfw = false, english = false, userOff = false } = {}) {
     const t = String(text || '');
     const out = [];
     const quotes = (t.match(/"[^"\n]{2,}"|“[^”\n]{2,}”|「[^」\n]{2,}」|『[^』\n]{2,}』/g) || []).length;
@@ -348,6 +343,7 @@ function buildChecks(text, { must = [], nsfw = false, userName = '', targetTok =
     if (lostNsfw) out.push({ ok: false, label: 'NSFW 프로필 문장', note: '지금 Description에 넣어 둔 NSFW 프로필 문장이 새 Description에는 없어요. 넣으면 사라져요.' });
     const decide = /\{\{user\}\}(?:는|은|이|가)?[^.\n。!?]{0,30}?(?:느낀다|느꼈다|생각한다|결심한다|원한다|\bfeels\b|\bdecides\b)/i.test(t);
     out.push({ ok: !decide, label: '{{user}} 결정 없음', note: decide ? '{{user}}의 감정·생각·결정을 정해 버린 문장이 있어요' : '' });
+    if (userOff) out.push({ ok: !/\{\{user\}\}/i.test(t), label: '{{user}} 이야기 없음', note: '직접 적은 지시가 없어서 빼고 썼어요' });
     const nm = String(userName || '').trim();
     const realName = nm && nm !== '{{user}}' && nm.length >= 2 && t.includes(nm);
     out.push({ ok: !realName, label: '페르소나 이름 없음', note: realName ? `"${nm}" 대신 {{user}}를 써야 해요` : '' });

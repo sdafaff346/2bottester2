@@ -258,7 +258,7 @@ function updateRunState() {
     renderBuildProgress(); // v4.26.0: every 봇 만들기 button (lorebook, directions, replies, review, trial) follows the same lock
     document.querySelectorAll('#bt_panel .bt-vset-btn').forEach(b => b.classList.toggle('disabled', running));
     $id('restyle_run')?.classList.toggle('disabled', running || !restyleSource());
-    for (const id of ['whole_run', 'whole_fix', 'whole_applyall']) $id(id)?.classList.toggle('disabled', running);
+    for (const id of ['whole_run', 'whole_fix', 'whole_applyall', 'cmp_run', 'cmp_lore_run']) $id(id)?.classList.toggle('disabled', running);
     $id('panel')?.classList.toggle('bt-busy', running);
     renderActiveStrip();
     if (running) { $id('ab_runb')?.classList.add('disabled'); $id('ab_pin')?.classList.add('disabled'); }
@@ -780,16 +780,16 @@ function registerCommands() {
         callback: async (args) => {
             togglePanel(true);
             switchTab('voice');
-            const key = { jako: 'ja_ko', ja_ko: 'ja_ko', koen: 'ko_en', ko_en: 'ko_en', en: 'en_us_gb', en_us_gb: 'en_us_gb' }[String(args?.set || 'ja_ko').toLowerCase()] || 'ja_ko';
+            const key = { jako: 'ja_ko', ja_ko: 'ja_ko', zhko: 'zh_ko', zh_ko: 'zh_ko', zh: 'zh_ko', koen: 'ko_en', ko_en: 'ko_en', en: 'en_us_gb', en_us_gb: 'en_us_gb' }[String(args?.set || 'ja_ko').toLowerCase()] || 'ja_ko';
             await runVoiceCheck(key);
             return '';
         },
         namedArgumentList: [
             SlashCommandNamedArgument.fromProps({
                 name: 'set',
-                description: 'ja_ko = 일본어·한국어, ko_en = 한국어·영어, en = 미국식·영국식 영어',
+                description: 'ja_ko = 일본어·한국어, zh_ko = 중국어·한국어, ko_en = 한국어·영어, en = 미국식·영국식 영어',
                 typeList: [ARGUMENT_TYPE.STRING],
-                enumList: ['ja_ko', 'ko_en', 'en'],
+                enumList: ['ja_ko', 'zh_ko', 'ko_en', 'en'],
                 isRequired: false,
             }),
         ],

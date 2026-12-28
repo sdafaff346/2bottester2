@@ -176,7 +176,7 @@ async function runDirections() {
     setBuildStep(0);
     try {
         const cd = await loadCharData(char);
-        const system = withCustom([
+        const system = withCustom(userRules(!userAsked(cd, $id('build_req')?.value), [
             'You help the creator of a fan-made roleplay bot find an interesting and TRUE reading of an existing character.',
             'Propose exactly 3 readings of the SAME facts. They must disagree about what matters most in this person: different want, different friction with {{user}}, different everyday scenes. Three wordings of one idea is a failure, and so is the first reading everybody would write.',
             'Every reading must rest on lines of the fact sheet: name them in <basis>, in Korean. Do not add events, relationships, trauma or habits the sheet lacks. No fan memes unless the sheet has them.',
@@ -187,7 +187,7 @@ async function runDirections() {
             englishTextRule(cd, 'every <en_...> block'),
             'Output format (no markdown fences), three times:',
             '<dir>', '<title>short name of the reading</title>', '<core>1-2 sentences</core>', '<tension>1-2 sentences</tension>', '<scenes>', '- one line each', '</scenes>', '<balance>1 sentence</balance>', '<basis>', '- the fact lines it rests on, 2-4 (in Korean)', '</basis>', ...DIR_KEYS.map(k => `<en_${k}>${k === 'scenes' ? '\n- one line each\n' : ''}</en_${k}>`), '</dir>',
-        ].filter(Boolean).join('\n'), 'diet');
+        ].filter(Boolean).join('\n')), 'diet');
         const prompt = [`[Character: ${char.name}]`, timePointBlock(cd), `[Fact sheet — checked by the creator]\n${facts}`,
             old.length ? `[Readings already shown — propose different ones]\n${old.map(x => `- ${x.title}: ${x.core}`).join('\n')}` : '', 'Now write the 3 readings.'].filter(Boolean).join('\n\n');
         const raw = await requestTagged({ system, prompt, maxTokens: 7000, isCut: (x) => parseDirections(stripReasoning(String(x || ''))).length < 3, label: '🎭 봇 만들기 · 캐해 방향 찾는 중…' });

@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.34.1';
+const BT_VERSION = '4.35.0';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
@@ -205,7 +205,7 @@ async function loadCharData(char) {
             data = await localforage.getItem(charKey(char));
         }
         const out = Object.assign(emptyCharData(), data || {});
-        charNames.set(char.avatar || char.name, { list: [out.names?.ko, out.names?.en, out.names?.ja].filter(Boolean), multi: (out.botKind || 'single') !== 'single' });
+        charNames.set(char.avatar || char.name, { list: [out.names?.ko, out.names?.en, out.names?.ja, out.names?.zh].filter(Boolean), multi: (out.botKind || 'single') !== 'single' });
         Object.defineProperty(out, '_loadedAt', { value: loadedAt, enumerable: false }); // not stored
         return out;
     } catch (e) {
@@ -1258,7 +1258,8 @@ function toInput(text) {
 /** Headings keep the Korean word: the writing rules point to it. */
 const inputHead = (l) => (INPUT_HEADS[l] ? `${INPUT_HEADS[l]} (${l})` : '');
 
-const inputKey = (l) => `${hashText(l)}${l.length}`;
+/** origin: a line translated with Korean names is not reused once the character's language says otherwise (v4.35.0). */
+const inputKey = (l, origin = '') => `${hashText(l)}${l.length}${!origin || origin === 'ko' || origin === 'other' ? '' : `@${origin}`}`;
 
 /** "3| text" lines → { 3: text }. */
 function parseInputLines(raw) {
@@ -1279,8 +1280,9 @@ async function englishInputNow(texts) {
     const lines = [...new Set(texts.flatMap(t => [...t.matchAll(INPUT_MARK)].map(m => m[1])))].filter(l => l && !inputHead(l));
     const char = getCurrentCharacter();
     const cd = char ? await loadCharData(char) : {};
+    const keyOf = (l) => inputKey(l, sourceOrigin(cd));
     const have = { ...(cd.inputEn || {}) };
-    const need = lines.filter(l => !have[inputKey(l)]);
+    const need = lines.filter(l => !have[keyOf(l)]);
     for (let at = 0; at < need.length; at += INPUT_LINES) {
         const part = need.slice(at, at + INPUT_LINES);
         const raw = stripReasoning(await withTimer('🌐 사실표를 AI에 넣을 영어로 바꾸는 중…', callLLM({
@@ -1293,7 +1295,7 @@ async function englishInputNow(texts) {
         if (stopRequested) throw new Error('중단됨');
         const got = parseInputLines(raw);
         const fresh = {};
-        part.forEach((l, i) => { if (got[i + 1] && !koreanLines(got[i + 1]).length) fresh[inputKey(l)] = got[i + 1]; });
+        part.forEach((l, i) => { if (got[i + 1] && !koreanLines(got[i + 1]).length) fresh[keyOf(l)] = got[i + 1]; });
         Object.assign(have, fresh);
         if (char && Object.keys(fresh).length) {
             const saved = await loadCharData(char);
@@ -1301,7 +1303,7 @@ async function englishInputNow(texts) {
             await saveCharData(char, saved, { hand: ['inputEn'] });
         }
     }
-    return texts.map(t => t.replace(INPUT_MARK, (_, l) => inputHead(l) || have[inputKey(l)] || l));
+    return texts.map(t => t.replace(INPUT_MARK, (_, l) => inputHead(l) || have[keyOf(l)] || l));
 }
 // ---------------------------------------------------------------------------
 // Test prompt (테스트 전용 프롬): switch preset / connection profile while the bot answers tests
@@ -1556,7 +1558,7 @@ const FUN_PRINCIPLES = [
     // v4.17.0: why a card can score well and still be dull (generic lines, no tension, everything resolved at once)
     '10. Only-this-character reactions: in an ORDINARY situation the character does something a stock version of the type would not. SWAP TEST: a line that would fit ten other characters ("cares in his own way", "cold but warm inside") is filler; replace it with the specific thing this one does, when, and what it looks like.',
     '11. Live tension: something the character wants, what stands in its way, and what they do instead of admitting it. It must be playable in small daily scenes, not only in big drama.',
-    '12. Friction that lasts: left alone, models drift into agreeable, quickly warm, everything settled within one reply. Say what stays unresolved, what {{user}} has to earn, and how the character pushes back, dodges or changes the subject.',
+    '12. Friction that lasts: left alone, models drift into agreeable, quickly warm, everything settled within one reply. Say what stays unresolved, what has to be earned, and how the character pushes back, dodges or changes the subject.',
     // v4.18.0
     '13. Variety: the same trait shows in different ways. A tic, catchphrase or gesture used in every reply stops being charming; vary it or hold it back.',
     '14. Initiative: the character starts things (asks, interrupts, leaves, brings something up) instead of only answering {{user}}.',
@@ -1608,24 +1610,38 @@ function caehGuide(cd) {
 }
 
 const SOURCE_LANG = {
-    auto: '자동',
-    ja: '일본 작품 (한국어 + 日本語)',
-    en: '영어권 작품 (한국어 + English)',
-    ko: '한국 작품 (한국어만)',
-    other: '기타 (한국어만)',
+    auto: '자동 (작품을 보고 AI가 맞춰요)',
+    ko: '한국 — 이름은 한국어',
+    en: '영어권 — 이름은 English',
+    ja: '일본 — 이름은 日本語',
+    zh: '중국 — 이름은 中文(간체)',
+    other: '기타 — 이름은 한국어',
 };
 
-/** Where the original work comes from, for writing proper nouns (Korean + original script). */
+/** Which country the character comes from; decides the script of names and proper nouns (properNounRule). */
 function sourceOrigin(cd) {
     const sel = cd?.sourceLang || 'auto';
     if (sel !== 'auto') return sel;
     const n = cd?.names || {};
+    if (n.origin && n.origin !== 'auto' && SOURCE_LANG[n.origin]) return n.origin; // v4.35.0: told by 자동 채우기
     const kana = /[\u3040-\u30ff]/;
-    if (kana.test(`${n.ja || ''}${n.seriesJa || ''}`)) return 'ja';
+    const foreign = /^[\u30a0-\u30ff\s=＝]+$/.test(String(n.ja || '')); // a name only in katakana is usually not a Japanese one
+    if (!foreign && kana.test(`${n.ja || ''}${n.seriesJa || ''}`)) return 'ja';
     const ref = String(cd?.refText || '').slice(0, 6000);
-    if ((ref.match(/[\u3040-\u30ff]/g) || []).length > 40) return 'ja';
-    if (/fandom\.com/.test(arr(cd?.urls).join(' ')) && !/dic\.pixiv|namu\.wiki/.test(arr(cd?.urls).join(' '))) return 'en';
-    return 'unknown';
+    if (!foreign && (ref.match(/[\u3040-\u30ff]/g) || []).length > 40) return 'ja';
+    return 'unknown'; // a Fandom link says nothing: Japanese and Chinese works have Fandom wikis too
+}
+
+/** v4.35.0: names and proper nouns are written in the character's own language, with the Korean form once for chats in Korean. */
+function properNounRule(cd) {
+    const form = (lang, how, ex) => `Names and proper nouns (people, places, schools, organizations, techniques, titles) are written in ${lang}${how}, whatever language the material uses. At the FIRST mention in a text add the Korean form in parentheses, e.g. ${ex}; after that ${lang} only.`;
+    return {
+        en: form('ENGLISH', ' in their official spelling', 'John Smith(존 스미스), Maple Street(메이플가)'),
+        ja: form('JAPANESE', ' in their original script', '山田花子(야마다 하나코), 青葉高校(아오바 고교)'),
+        zh: form('SIMPLIFIED CHINESE', '', '李明(리밍), 青云街(칭윈제)'),
+        ko: 'Names and proper nouns are written in Korean only.',
+        other: 'Names and proper nouns are written in Korean only.',
+    }[sourceOrigin(cd)] || 'Names and proper nouns are written in the language of the country the character comes from. Work out from the work and the material which one it is: English-language → English, e.g. John Smith(존 스미스); Japanese → Japanese script, e.g. 山田花子(야마다 하나코); Chinese → Simplified Chinese, e.g. 李明(리밍). The Korean form goes in parentheses at the FIRST mention in a text only. Korean character → Korean only.';
 }
 
 /**
@@ -1664,7 +1680,7 @@ function macroNameRule() {
 /** How every fix the extension suggests is phrased: card-description style positive directives. */
 const FIX_STYLE_RULE = [
     'FIX WRITING STYLE — every ready-to-paste fix ("paste", "fix_paste", "card_paste", "text", "content", "rewrite", "after") is written like a card description: positive directives that state what {{char}} does, how {{char}} talks and how {{char}} reacts (Korean: "~해라" / "~한다"; English: "{{char}} does X" or "Do X").',
-    '- Describe the wanted behavior instead of banning the unwanted one. Instead of "Don\'t be too polite to {{user}}." write "{{char}} talks bluntly in short sentences and uses casual speech with {{user}}."',
+    '- Describe the wanted behavior instead of banning the unwanted one. Instead of "Don\'t be too polite." write "{{char}} talks bluntly in short sentences and uses casual speech even with strangers."',
     '- Use a negative directive (Don\'t / never / ~하지 마라) ONLY for a real character break: something that contradicts who {{char}} is in canon or in the creator\'s intent. Even then, follow it with what {{char}} does instead.',
     '- Korean explanations of a fix ("fix", "how", "fix_note") also say what to write or add, not only what to remove.',
 ].join('\n');
@@ -1672,14 +1688,7 @@ const FIX_STYLE_RULE = [
 function pasteLangRule(cd, { keys = false, fixStyle = true } = {}) {
     const s = getSettings();
     const fixRule = fixStyle ? FIX_STYLE_RULE : '';
-    const origin = sourceOrigin(cd);
-    const orig = {
-        ja: 'This is a Japanese work: the first time each proper noun appears in a paste, write Korean followed by the Japanese original in parentheses, e.g. 무라사키바라 아츠시(紫原敦), 요센(陽泉); afterwards Korean only.',
-        en: 'This is an English-language work: the first time each proper noun appears in a paste, write Korean followed by the English original in parentheses, e.g. 해리 포터(Harry Potter), 호그와트(Hogwarts); afterwards Korean only.',
-        ko: 'This is a Korean work: proper nouns in Korean only.',
-        other: 'Proper nouns in Korean only.',
-        unknown: 'Work out from the reference/card whether the work is Japanese, English-language or Korean: for a Japanese work add the Japanese original in parentheses at the first mention (e.g. 무라사키바라 아츠시(紫原敦)), for an English-language work add the English original (e.g. 해리 포터(Harry Potter)), for a Korean work Korean only.',
-    }[origin];
+    const orig = `${properNounRule(cd)} A name the card or lorebook already writes in one form keeps that form, so one card never mixes two.`;
     const lines = s.pasteKeepLines !== false
         ? 'Spoken lines inside quotes (sample dialogue, example messages, catchphrases, first-message dialogue) stay in the language the character speaks in the chat, so the voice and dialect are preserved.'
         : 'Spoken lines are written in English too.';
@@ -1689,18 +1698,19 @@ function pasteLangRule(cd, { keys = false, fixStyle = true } = {}) {
         return [
             `PASTE TEXT LANGUAGE: ready-to-paste card/lorebook text ("paste", "text", "content", "rewrite") is written in the SAME language and style as the card${lang ? ` (this card is written mainly in ${lang})` : ''}. When a paste goes into one specific field, match that field's language and formatting. Do not translate the card. Explanations stay in Korean.`,
             `- ${macroNameRule()}`,
+            `- ${USER_EDIT_RULE}`,
             keyLine,
             fixRule,
         ].filter(Boolean).join('\n');
     }
-    if (s.pasteLang === 'ko') return ['PASTE TEXT LANGUAGE: ready-to-paste card/lorebook text ("paste", "text", "content", "rewrite") is written in Korean. Explanations stay in Korean.', orig, `- ${macroNameRule()}`, keyLine, fixRule].filter(Boolean).join('\n');
+    if (s.pasteLang === 'ko') return ['PASTE TEXT LANGUAGE: ready-to-paste card/lorebook text ("paste", "text", "content", "rewrite") is written in Korean. Explanations stay in Korean.', orig, `- ${macroNameRule()}`, `- ${USER_EDIT_RULE}`, keyLine, fixRule].filter(Boolean).join('\n');
     return [
         'PASTE TEXT LANGUAGE — overrides any other instruction about the language of ready-to-paste text ("paste", "text", "content", "rewrite", new lore entries):',
         '- Write it in concise English to save tokens: compact descriptive or imperative sentences, no filler, no Korean grammar. Explanations, problems and reasons stay in Korean.',
-        '- Proper nouns (people, nicknames, places, schools, teams, organizations, techniques, items, titles) are NOT translated or romanized into English: write them in Korean.',
         `- ${orig}`,
         `- ${lines}`,
         `- ${macroNameRule()}`,
+        `- ${USER_EDIT_RULE}`,
         keyLine ? `- ${keyLine}` : '',
         fixRule,
     ].filter(Boolean).join('\n');
@@ -2389,7 +2399,7 @@ const TEST_LANGS = {
     ja: { label: '일본어', name: 'Japanese (日本語)', voice: 'ja', detect: 'ja' },
     en_us: { label: '미국식 영어', name: 'American English (US spelling and vocabulary)', voice: 'en_us', detect: '' },
     en_gb: { label: '영국식 영어', name: 'British English (UK spelling and vocabulary)', voice: 'en_gb', detect: '' },
-    zh: { label: '중국어(간체)', name: 'Simplified Chinese (简体中文)', voice: null, detect: '' },
+    zh: { label: '중국어(간체)', name: 'Simplified Chinese (简体中文)', voice: 'zh', detect: '' },
 };
 const LANG_PROMPT_KEY = 'bot_tester_test_lang';
 
@@ -2431,10 +2441,11 @@ function langEvalBlock(lang, charData) {
     const L = TEST_LANGS[lang];
     if (!L) return '';
     const sp = L.voice ? charData?.voiceProfile?.profile?.speech?.[L.voice] : null;
+    const sheet = !!sp || L.voice !== 'zh'; // only Chinese characters have a Chinese sheet
     return [
         `[Test language — this test chat was held in ${L.name}]`,
-        `Judge the bot's voice as it should sound in ${L.name}: first person, how it addresses {{user}}, endings, register and tics as rendered in that language${L.voice ? ' (the official/expected version below when given)' : ''}.`,
-        L.voice ? '' : 'There is no language-version voice sheet for this language: judge that the personality, attitude and relationship distance stay the same as in canon, and that the language reads natural and in character.',
+        `Judge the bot's voice as it should sound in ${L.name}: first person, how it addresses {{user}}, endings, register and tics as rendered in that language${sheet ? ' (the official/expected version below when given)' : ''}.`,
+        sheet ? '' : 'There is no language-version voice sheet for this language: judge that the personality, attitude and relationship distance stay the same as in canon, and that the language reads natural and in character.',
         'Replies written in another language than the test language are a problem to report (category: voice), unless a line is a canon catchphrase kept in its original language.',
         'The chat language never changes the output format: explanations stay in Korean, verdict words and keys stay in English, and JSON punctuation stays ASCII (" , :). Inside a string, wrap quoted lines in 「」, never in ".',
         sp ? `[${L.label} voice sheet]\n${truncate(JSON.stringify(sp), 1500)}` : '',
@@ -2636,6 +2647,73 @@ function bindTestLangs() {
     });
     updateLangRunLabel();
 }
+// ---------------------------------------------------------------------------
+// {{user}} 이야기는 시킨 것만 (v4.35.0): card and lorebook text says nothing about {{user}} unless the creator wrote about
+// {{user}} themself. The writer is told so, and what it writes anyway is turned into "the other person" or taken out here.
+// ---------------------------------------------------------------------------
+
+const USER_WORD = /\{\{user\}\}|유저|사용자|페르소나|드림주|\b(?:user|persona)\b/i;
+
+/** What the creator typed by hand about {{user}} counts; what an AI wrote (readings, fact sheet, profiles) does not. */
+function userAsked(cd, req = '') {
+    const mine = arr(cd?.buildFacts?.rows).filter(r => r.src === 'mine' && r.on).map(r => r.text);
+    return USER_WORD.test([req, cd?.caehBase, cd?.caehCaution, cd?.authorNote, ...mine].map(x => String(x || '')).join('\n'));
+}
+
+const USER_OFF_RULE = '{{user}} STAYS OUT, final word over every other rule: the creator gave no instruction about {{user}}. The card text you write has no line about {{user}} and never uses that macro: no relationship, shared past, first meeting, feelings, nickname, attitude or scene with them, and no stand-in for them. How {{char}} treats people is written about people in general ("strangers", "someone who cries in front of them") or about named characters of the work.';
+const USER_ON_RULE = '{{user}}: the creator wrote something about {{user}}. Use exactly that and add nothing of your own about {{user}}: no further relationship, past, feelings, nickname or attitude.';
+/** For edits in a card that is already there. */
+const USER_EDIT_RULE = '{{user}} IN CARD TEXT: lines about {{user}} that are already in the card stay as they are. Do not add a new sentence, condition or example about {{user}} unless the creator\'s own direction or the task itself asks for text about {{user}}; write how {{char}} treats people in general or named characters instead.';
+
+/** Our own writing rules without {{user}} in them, so they do not ask for what USER_OFF_RULE forbids. */
+const withoutUser = (text) => String(text || '').replace(/\{\{user\}\}/g, 'the other person');
+
+/** The rules of a writing job: as they are when the creator asked for {{user}}, otherwise without {{user}}. */
+function userRules(off, text, { asked = true } = {}) {
+    if (off) return `${withoutUser(text)}\n${USER_OFF_RULE}`;
+    return `${text}\n${asked ? USER_ON_RULE : `OUTSIDE THE NSFW SECTION: ${USER_OFF_RULE}`}`;
+}
+
+/**
+ * Finished text without {{user}}. A sentence that decides who {{user}} is goes; in any other, {{user}} becomes "the other person",
+ * so the behavior stays. → { text, n } (n = sentences changed)
+ */
+function userOutOfText(text) {
+    let n = 0;
+    const U = '\\{\\{user\\}\\}';
+    const defines = new RegExp(`^[\\s\\-*•>]*(?:\\*\\*[^*\\n]+\\*\\*:?\\s*)?${U}(?:'s)?\\s+(?:is|was|are|were|has|have|had|and)\\b|\\{\\{char\\}\\}(?:'s)?\\s+and\\s+${U}|${U}\\s+and\\s+\\{\\{char\\}\\}|\\b(?:relationship|history|past|met|married|dating|engaged)\\b[^.!?\\n]{0,40}${U}|${U}(?:'s)?\\s+(?:childhood|old|best|former|ex-?|boyfriend|girlfriend|lover|husband|wife|spouse|fianc|friend|sibling|brother|sister|classmate|coworker|colleague|teammate|partner|boss)|${U}(?:은|는|이|가|의|과|와)\\s[^.!?\\n]*(?:사이|관계|친구|연인|동료|가족)|(?:사이|관계|친구|연인|동료)[^.!?\\n]{0,20}${U}`, 'i');
+    const lines = String(text || '').split('\n');
+    const kept = lines.map(line => {
+        if (!/\{\{user\}\}/i.test(line)) return line;
+        const lead = /^[\s\-*•>#]*/.exec(line)[0];
+        const parts = line.slice(lead.length).split(/(?<=[.!?。！？]["”」』)]?)\s+/);
+        const out = parts.map(p => {
+            if (!/\{\{user\}\}/i.test(p)) return p;
+            n++;
+            if (!/#/.test(lead) && defines.test(p)) return '';
+            return p.replace(/"[^"\n]*"|“[^”\n]*”|「[^」\n]*」|『[^』\n]*』/g, q => q.replace(/\s*[,，、]\s*\{\{user\}\}(?=\s*[.!?…,"”」』])/gi, '').replace(/(["“「『])\{\{user\}\}\s*[,，、!！.…~]*\s*(?=[^"”」』])/gi, '$1').replace(/\{\{user\}\}/gi, '…'))
+                .replace(/^\{\{user\}\}(?=[^가-힣]|$)/i, 'The other person')
+                .replace(/\{\{user\}\}(?=[가-힣])/gi, '상대').replace(/\{\{user\}\}/gi, 'the other person');
+        }).filter(Boolean);
+        return out.length ? lead + out.join(' ') : null;
+    });
+    if (!n) return { text: String(text || ''), n };
+    // a heading whose lines all went has nothing left to say
+    const done = [];
+    kept.forEach((line, i) => {
+        if (line === null) return;
+        if (/^\s*#{1,6}\s/.test(line)) {
+            const next = lines.findIndex((l, j) => j > i && /^\s*#{1,6}\s/.test(l));
+            const body = kept.slice(i + 1, next < 0 ? kept.length : next);
+            if (body.some(l => l === null) && !body.some(l => l && l.trim())) return;
+        }
+        done.push(line);
+    });
+    return { text: done.join('\n').replace(/\n{3,}/g, '\n\n').trim(), n };
+}
+
+/** An edit may keep {{user}} where the old sentence had it; a new mention goes. */
+const editUserOut = (after, before, asked) => (asked || !/\{\{user\}\}/i.test(after) || /\{\{user\}\}/i.test(String(before || '')) ? after : userOutOfText(after).text);
 // ---------------------------------------------------------------------------
 // Evaluator
 // ---------------------------------------------------------------------------
@@ -3288,7 +3366,7 @@ ${guideCardHtml()}
         ${cardHead('Direction', '캐해 방향', '원작보다 우선이에요. 자동으로 저장돼요.')}
         ${field('원하는 캐해 (바탕)', '<textarea id="bt_caehbase" class="bt-input" rows="4" placeholder="예) 귀찮아하면서도 결국 챙겨주는 쪽&#10;{{user}}한테는 반말 + 장난, 진지해질 땐 말이 짧고 낮아짐&#10;원작보다 능글맞은 쪽으로 가져가고 싶음"></textarea>', '점수·제안의 기준')}
         ${field('주의사항', '<textarea id="bt_caehcaution" class="bt-input" rows="3" placeholder="예) 너무 다정하게 만들지 말 것&#10;원작 최종장 이후 설정은 쓰지 말 것&#10;말끝마다 ~ 붙이지 말 것"></textarea>', '절대 어기지 않을 것')}
-        ${field('원작 언어', `<select id="bt_sourcelang" class="bt-input">${Object.entries(SOURCE_LANG).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>`, '고유명사 표기')}
+        ${field('캐릭터 언어', `<select id="bt_sourcelang" class="bt-input">${Object.entries(SOURCE_LANG).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>`, '이름·고유명사를 쓸 언어')}
         <details class="bt-disclosure"><summary><span>하던 채팅 이어가기</span><small>선택</small>${ico('chevron-down')}</summary>
         ${field('이어가는 채팅 기준', '<textarea id="bt_anchor" class="bt-input" rows="5" placeholder="하던 채팅을 연 상태에서 아래 버튼을 누르면, 그 채팅에서 캐릭터가 실제로 어떤 말투·태도·거리감으로 굴러가는지 정리해 넣어요. 직접 적어도 돼요."></textarea>', '<span id="bt_anchor_meta"></span>')}
         <div class="bt-actions bt-actions-split">
@@ -4312,7 +4390,7 @@ function updateRunState() {
     renderBuildProgress(); // v4.26.0: every 봇 만들기 button (lorebook, directions, replies, review, trial) follows the same lock
     document.querySelectorAll('#bt_panel .bt-vset-btn').forEach(b => b.classList.toggle('disabled', running));
     $id('restyle_run')?.classList.toggle('disabled', running || !restyleSource());
-    for (const id of ['whole_run', 'whole_fix', 'whole_applyall']) $id(id)?.classList.toggle('disabled', running);
+    for (const id of ['whole_run', 'whole_fix', 'whole_applyall', 'cmp_run', 'cmp_lore_run']) $id(id)?.classList.toggle('disabled', running);
     $id('panel')?.classList.toggle('bt-busy', running);
     renderActiveStrip();
     if (running) { $id('ab_runb')?.classList.add('disabled'); $id('ab_pin')?.classList.add('disabled'); }
@@ -4834,16 +4912,16 @@ function registerCommands() {
         callback: async (args) => {
             togglePanel(true);
             switchTab('voice');
-            const key = { jako: 'ja_ko', ja_ko: 'ja_ko', koen: 'ko_en', ko_en: 'ko_en', en: 'en_us_gb', en_us_gb: 'en_us_gb' }[String(args?.set || 'ja_ko').toLowerCase()] || 'ja_ko';
+            const key = { jako: 'ja_ko', ja_ko: 'ja_ko', zhko: 'zh_ko', zh_ko: 'zh_ko', zh: 'zh_ko', koen: 'ko_en', ko_en: 'ko_en', en: 'en_us_gb', en_us_gb: 'en_us_gb' }[String(args?.set || 'ja_ko').toLowerCase()] || 'ja_ko';
             await runVoiceCheck(key);
             return '';
         },
         namedArgumentList: [
             SlashCommandNamedArgument.fromProps({
                 name: 'set',
-                description: 'ja_ko = 일본어·한국어, ko_en = 한국어·영어, en = 미국식·영국식 영어',
+                description: 'ja_ko = 일본어·한국어, zh_ko = 중국어·한국어, ko_en = 한국어·영어, en = 미국식·영국식 영어',
                 typeList: [ARGUMENT_TYPE.STRING],
-                enumList: ['ja_ko', 'ko_en', 'en'],
+                enumList: ['ja_ko', 'zh_ko', 'ko_en', 'en'],
                 isRequired: false,
             }),
         ],
@@ -4879,14 +4957,19 @@ function registerCommands() {
 
 const VOICE_VERSIONS = {
     ja: { label: '일본어 원작', code: 'JA', lang: '日本語', desc: 'Japanese original (source text)' },
+    zh: { label: '중국어 원작', code: 'ZH', lang: '简体中文', desc: 'Chinese original (source text, Simplified Chinese)' },
     en_us: { label: '미국식 영어', code: 'US', lang: 'American English', desc: 'American English (official English localization if it exists)' },
     en_gb: { label: '영국식 영어', code: 'UK', lang: 'British English', desc: 'British English (UK release if it differs; otherwise how the character would naturally sound in British English)' },
     ko_official: { label: '한국어 정발', code: 'KO', lang: '한국어', desc: 'Korean official licensed translation (정발본)' },
 };
 
-const FANON_LANGS = { ja: '일본 팬덤', en: '영어권 팬덤', ko: '한국 팬덤' };
+const FANON_LANGS = { ja: '일본 팬덤', zh: '중국 팬덤', en: '영어권 팬덤', ko: '한국 팬덤' };
 
-const emptyNames = () => ({ ja: '', en: '', ko: '', seriesJa: '', seriesEn: '', seriesKo: '' });
+const emptyNames = () => ({ ja: '', en: '', ko: '', zh: '', seriesJa: '', seriesEn: '', seriesKo: '', seriesZh: '' });
+
+/** v4.35.0: a Chinese character gets the Chinese original in place of the Japanese one, so the job stays the same size. */
+const isZhWork = (cd) => sourceOrigin(cd) === 'zh';
+const voiceVersionsFor = (cd) => Object.keys(VOICE_VERSIONS).filter(v => v !== (isZhWork(cd) ? 'ja' : 'zh'));
 
 // ---------- Web search (no links needed from the user) ----------
 
@@ -4966,21 +5049,32 @@ async function redditResearch(query) {
     return out;
 }
 
-function buildResearchQueries(n) {
+function buildResearchQueries(n, zhWork = false) {
     const q = [];
     const add = (group, query) => { if (query.replace(/["\s]/g, '').length > 2) q.push({ group, query }); };
     const ja = n.ja || n.ko || n.en;
-    const en = n.en || n.ja;
-    const ko = n.ko || n.ja;
+    const zh = n.zh || n.en || n.ko;
+    const en = n.en || (zhWork ? n.zh : n.ja);
+    const ko = n.ko || (zhWork ? n.zh : n.ja);
     // speech
-    add('speech-ja', `${ja} ${n.seriesJa} 口調 一人称 台詞`);
-    add('speech-ja', `${ja} ${n.seriesJa} 方言 喋り方`);
+    if (zhWork) {
+        add('speech-zh', `${zh} ${n.seriesZh || ''} 台词 语录 口头禅`);
+        add('speech-zh', `${zh} ${n.seriesZh || ''} 说话方式 自称 语气`);
+    } else {
+        add('speech-ja', `${ja} ${n.seriesJa} 口調 一人称 台詞`);
+        add('speech-ja', `${ja} ${n.seriesJa} 方言 喋り方`);
+    }
     add('speech-en', `${en} ${n.seriesEn} quotes`);
     add('speech-en', `${en} ${n.seriesEn} dub voice accent English`);
     add('speech-ko', `${ko} ${n.seriesKo} 말투 정발 대사`);
     // fanon
-    add('fanon-ja', `${ja} 解釈 性格 site:x.com -カプ -CP -夢 -受け -攻め`);
-    add('fanon-ja', `${ja} ${n.seriesJa} 性格 解釈 考察 -カプ -CP -夢`);
+    if (zhWork) {
+        add('fanon-zh', `${zh} ${n.seriesZh || ''} 性格 分析 解读 -CP -同人文`);
+        add('fanon-zh', `${zh} 人物 性格 理解 -CP -攻受`);
+    } else {
+        add('fanon-ja', `${ja} 解釈 性格 site:x.com -カプ -CP -夢 -受け -攻め`);
+        add('fanon-ja', `${ja} ${n.seriesJa} 性格 解釈 考察 -カプ -CP -夢`);
+    }
     add('fanon-en', `${en} ${n.seriesEn} fanon characterization personality -ship -shipping -x`);
     add('fanon-en', `${en} personality site:x.com -ship -shipping`);
     add('fanon-ko', `${ko} 캐해 성격 site:x.com -커플링 -컾 -공수 -드림`);
@@ -4988,8 +5082,8 @@ function buildResearchQueries(n) {
     return q;
 }
 
-async function runResearch(names) {
-    const queries = buildResearchQueries(names);
+async function runResearch(names, zhWork = false) {
+    const queries = buildResearchQueries(names, zhWork);
     const jobs = queries.map(({ group, query }) => () => webSearch(query).then(r => ({ group, query, results: r })));
     if (names.en) {
         jobs.push(() => redditResearch(`${names.en} ${names.seriesEn}`.trim()).then(r => ({ group: 'fanon-reddit', query: 'reddit', results: r })));
@@ -5060,7 +5154,7 @@ async function autofillNames(char, charData) {
         `[Card description excerpt]\n${truncate(char.description || '', 1500)}`,
         charData.refText ? `[Reference excerpt]\n${gradingRef(charData, getCurrentCharacter()?.name, 4000)}` : '',
         'Identify the ORIGINAL character this fan-made bot is based on. Return:',
-        '{"ja":"<Japanese name in original script, e.g. 白布賢二郎>","en":"<official English name>","ko":"<official Korean name>","seriesJa":"<series title in Japanese>","seriesEn":"<series title in English>","seriesKo":"<series title in Korean>"}',
+        '{"ja":"<Japanese name in original script, e.g. 白布賢二郎>","en":"<official English name>","ko":"<official Korean name>","zh":"<Simplified Chinese name>","origin":"<country the work comes from: ja | en | ko | zh | other>","seriesJa":"<series title in Japanese>","seriesEn":"<series title in English>","seriesKo":"<series title in Korean>","seriesZh":"<series title in Simplified Chinese>"}',
         'If the work is not Japanese, still fill each language with the official/common name. Use "" if unknown.',
     ].filter(Boolean).join('\n\n');
     const data = await requestJson({ system, prompt, profileId: s.evalProfile, maxTokens: 4000, label: '✨ 캐릭터 이름 확인 중…' });
@@ -5098,23 +5192,24 @@ async function buildVoiceProfile() {
     running = true;
     updateRunState();
     try {
-        if (!charData.names.ja && !charData.names.en && !charData.names.ko) {
+        if (!charData.names.ja && !charData.names.en && !charData.names.ko && !charData.names.zh) {
             charData.names = await withTimer('✨ 캐릭터 이름 자동 확인 중…', autofillNames(char, charData));
             if (isOpenChar(char)) writeNamesToUI(charData.names);
         }
 
         let research = { text: '', sources: [], okCount: 0, total: 0 };
         if (s.fanonSearch) {
-            research = await runResearch(charData.names); // shows its own progress and skip button
+            research = await runResearch(charData.names, isZhWork(charData)); // shows its own progress and skip button
         }
 
-        const versions = Object.keys(VOICE_VERSIONS);
+        const versions = voiceVersionsFor(charData);
+        const home = isZhWork(charData) ? 'zh' : 'ja';
         const locks = charData.voiceProfile?.locks || {};
         const system = [
             'You are a localization expert and fandom analyst for anime/manga/game characters.',
             'Build a reference sheet of HOW a character talks in each language version and WHAT their personality is, both canon and fanon (fan interpretation).',
             'Priority of evidence: (1) the provided reference material, (2) the provided web search snippets, (3) your own knowledge. Never invent official lines; if unsure, lower "confidence" and say so.',
-            'Pay special attention to dialects (e.g. 関西弁, 博多弁, 東北弁), unusual first-person pronouns, keigo, verbal tics and catchphrases, and how translators rendered them (e.g. 関西弁 → 경상도/전라도 사투리 in Korean, Southern/regional accent in English).',
+            'Pay special attention to dialects (e.g. 関西弁, 博多弁, 東北弁; Chinese regional speech), classical or martial-arts-novel Chinese (在下, 本座), unusual first-person pronouns, keigo, verbal tics and catchphrases, and how translators rendered them (e.g. 関西弁 → 경상도/전라도 사투리 in Korean, Southern/regional accent in English).',
             'For en_gb: if there is no separate UK localization, say so in "dialect"/"register" and describe how the character should sound in natural British English (vocabulary, spelling), keeping the same personality.',
             'Fanon = how fans on X/Twitter, Reddit, pixiv etc. commonly interpret the character\'s PERSONALITY (popular headcanons about temperament, habits, attitude, memes, exaggerations). Separate it clearly from canon and list where fanon diverges from canon.',
             NO_SHIP_RULE + ' Ignore any search snippet about couplings. For canon relationships describe only the in-story bond (teammate, senior, rival, family), never romance between fans\' pairings.',
@@ -5127,7 +5222,7 @@ async function buildVoiceProfile() {
             '  "dialect_mapping": "<overview of how the original dialect and speech quirks were rendered in each version>",',
             '  "personality": {',
             '    "canon": {"core_traits": [], "values": "", "likes": [], "dislikes": [], "emotional_expression": "", "relationships": [{"name": "", "dynamic": ""}], "behaviors": [], "confidence": "high|medium|low"},',
-            '    "fanon": {"ja": {"popular_interpretations": [], "tags_memes": []}, "en": {"popular_interpretations": [], "tags_memes": []}, "ko": {"popular_interpretations": [], "tags_memes": []}, "divergence_from_canon": [], "confidence": "high|medium|low"}',
+            `    "fanon": {"${home}": {"popular_interpretations": [], "tags_memes": []}, "en": {"popular_interpretations": [], "tags_memes": []}, "ko": {"popular_interpretations": [], "tags_memes": []}, "divergence_from_canon": [], "confidence": "high|medium|low"}`,
             '  },',
             '  "notes": "<caveats, e.g. no separate UK localization / few search results>"',
             '}',
@@ -5135,11 +5230,11 @@ async function buildVoiceProfile() {
 
         const n = charData.names;
         const prompt = [
-            `[Character] ${voiceName(char, charData)} / 日: ${n.ja} / EN: ${n.en} / KO: ${n.ko}`,
+            `[Character] ${voiceName(char, charData)} / 日: ${n.ja} / EN: ${n.en} / KO: ${n.ko}${n.zh ? ` / 中: ${n.zh}` : ''}`,
             charData.__member ? `[Note] This card plays several characters; profile only ${charData.__member}.` : '',
-            `[Series] 日: ${n.seriesJa} / EN: ${n.seriesEn} / KO: ${n.seriesKo}`,
+            `[Series] 日: ${n.seriesJa} / EN: ${n.seriesEn} / KO: ${n.seriesKo}${n.seriesZh ? ` / 中: ${n.seriesZh}` : ''}`,
             charData.refText ? `[Reference material (wiki)]\n${gradingRef(charData, getCurrentCharacter()?.name)}` : '[No reference material]',
-            research.text ? `[Web search snippets (JA / EN / KO)]\n${research.text}` : '[No web results — use your own knowledge and lower the confidence]',
+            research.text ? `[Web search snippets (${isZhWork(charData) ? 'ZH' : 'JA'} / EN / KO)]\n${research.text}` : '[No web results — use your own knowledge and lower the confidence]',
             Object.keys(locks).length ? `[Creator-fixed fields — the creator set these by hand; keep these exact values and build the rest around them]\n${JSON.stringify(locks, null, 1)}` : '',
             'Now output the JSON reference sheet.',
         ].join('\n\n');
@@ -5218,6 +5313,14 @@ const VOICE_SETS = {
         fanon: ['ja', 'ko'],
         focus: 'Compare the Japanese original and the Korean official translation (정발). Check how dialect, keigo/반말, first-person pronouns and nuance survive in Korean.',
     },
+    zh_ko: {
+        label: '중국어 · 한국어',
+        short: '중 · 한',
+        hint: '중국 원작 말투가 한국어에서도 살아 있는지',
+        versions: ['zh', 'ko_official'],
+        fanon: ['zh', 'ko'],
+        focus: 'Compare the Chinese original and the Korean version (official translation if there is one). Check how self-reference (我, 本座, 在下, 老子), forms of address (师兄, 前辈, 公子, 阿-), classical or modern register and nuance survive in Korean 존댓말/반말 and 호칭.',
+    },
     ko_en: {
         label: '한국어 · 영어',
         short: '한 · 영',
@@ -5241,7 +5344,7 @@ const VOICE_SETS = {
 /** Words that signal shipping / coupling talk (JP / KO / EN). Fanon must be about personality only. */
 const SHIP_RE = new RegExp([
     'カップリング', 'カプ(?![セチリ])', '[一-龯ァ-ヶ]{1,6}(?:受け|攻め)(?=[がのはでも、。！!\\s#]|$)', '[左右]固定', '総受け', '受け攻め', '攻め受け', 'リバ(?!ース|ウ|ティ|プール)', '夢(?:小説|主|女子|絵|漫画)', '腐向け', '腐女子',
-    '(?<![A-Za-z])(?:BL|GL|NL|CP)(?![A-Za-z])', '컾', '커플링', '커플', '공수\\s*(?:관계|구도|역전)', '총수', '드림(?:주|러|캐|물)',
+    '(?<![A-Za-z])(?:BL|GL|NL|CP)(?![A-Za-z])', '컾', '커플링', '커플', '攻受', '拉郎', '磕(?:到|了|cp)', '嗑(?:到|了|cp)', '同人女', '腐女', '공수\\s*(?:관계|구도|역전)', '총수', '드림(?:주|러|캐|물)',
     '\\bships?\\b', '\\bshipping\\b', '\\bshipped\\b', '\\bOTP\\b', '\\bpairings?\\b', 'x\\s*reader', '\\byaoi\\b', '\\byuri\\b', '\\bslash\\s*fic',
     '[A-Za-z가-힣ぁ-んァ-ヶ一-龯]{1,12}\\s*×\\s*[A-Za-z가-힣ぁ-んァ-ヶ一-龯]{1,12}',
     '[A-Za-z가-힣ぁ-んァ-ヶ一-龯]{2,12}\\s[xX]\\s[A-Za-z가-힣ぁ-んァ-ヶ一-龯]{2,12}',
@@ -5264,7 +5367,7 @@ function sanitizeProfile(p) {
     if (!p || typeof p !== 'object') return p;
     const f = p.personality?.fanon;
     if (f) {
-        for (const k of ['ja', 'en', 'ko']) {
+        for (const k of ['ja', 'zh', 'en', 'ko']) {
             if (!f[k]) continue;
             f[k].popular_interpretations = noShipList(f[k].popular_interpretations);
             f[k].tags_memes = noShipList(f[k].tags_memes);
@@ -5351,6 +5454,7 @@ const OTHER_FIRST_PERSON = {
     ko: [['나', '내가', '난'], ['저', '제가', '전']],
     ja: [['俺', 'オレ'], ['僕', 'ボク'], ['私', 'わたし'], ['あたし'], ['わし'], ['自分'], ['うち'], ['おいら'], ['拙者']],
     en: [['I', 'me', 'my']],
+    zh: [['我'], ['本座'], ['在下'], ['老子'], ['本王'], ['朕'], ['咱', '咱们'], ['俺'], ['人家']],
 };
 
 function chatLangOf(text) {
@@ -5359,6 +5463,8 @@ function chatLangOf(text) {
     const l = (text.match(/[A-Za-z]/g) || []).length;
     if (h > 0 && h >= k && h * 3 >= l) return 'ko';
     if (k > 0 && k >= h) return 'ja';
+    const han = (text.match(/[一-鿿]/g) || []).length;
+    if (han > 0 && han * 3 >= l) return 'zh';
     return l > 0 ? 'en' : '';
 }
 
@@ -5397,7 +5503,7 @@ function countVoiceInChat(vp) {
     if (bots.length < 2) return { error: '봇 답이 2개 이상 있어야 셀 수 있어요.' };
     const texts = bots.map(m => dialogueOf(m.mes));
     const lang = chatLangOf(texts.join('\n'));
-    const ver = { ko: 'ko_official', ja: 'ja', en: vp.profile?.speech?.en_us ? 'en_us' : 'en_gb' }[lang];
+    const ver = { ko: 'ko_official', ja: 'ja', zh: 'zh', en: vp.profile?.speech?.en_us ? 'en_us' : 'en_gb' }[lang];
     const sp = vp.profile?.speech?.[ver];
     if (!sp) return { error: '채팅 언어에 맞는 언어판 말투가 프로필에 없어요.' };
     const half = Math.ceil(texts.length / 2);
@@ -5574,6 +5680,13 @@ async function runVoiceCheck(setKey = 'ja_ko') {
         if (!charData.voiceProfile?.profile) return;
     }
     const versions = set.versions;
+    const none = versions.find(v => ['ja', 'zh'].includes(v) && !charData.voiceProfile.profile.speech?.[v]);
+    if (none) {
+        toastr.warning(none === 'zh'
+            ? '이 프로필에는 중국어 원작 말투가 없어요. 캐릭터 언어를 중국으로 고르고 프로필을 다시 만들어 주세요.'
+            : '이 프로필에는 일본어 원작 말투가 없어요. 일본 캐릭터면 캐릭터 언어를 일본으로 고르고 프로필을 다시 만들어 주세요.');
+        return;
+    }
 
     if (running) return; // pressed twice while the lines above were waiting
     running = true;
@@ -5734,18 +5847,21 @@ async function runVoiceCheck(setKey = 'ja_ko') {
 
 function readNamesFromUI(charData) {
     const g = (id) => ($id(id)?.value || '').trim();
-    charData.names = {
-        ja: g('n_ja'), en: g('n_en'), ko: g('n_ko'),
-        seriesJa: g('n_sja'), seriesEn: g('n_sen'), seriesKo: g('n_sko'),
+    const names = {
+        ja: g('n_ja'), en: g('n_en'), ko: g('n_ko'), zh: g('n_zh'),
+        seriesJa: g('n_sja'), seriesEn: g('n_sen'), seriesKo: g('n_sko'), seriesZh: g('n_szh'),
     };
+    // where the work comes from was told together with the names; without names it is asked again
+    const origin = charData.names?.origin;
+    charData.names = origin && Object.values(names).some(Boolean) ? { ...names, origin } : names;
 }
 
 function writeNamesToUI(n) {
     n = Object.assign(emptyNames(), n || {});
-    const map = { n_ja: n.ja, n_en: n.en, n_ko: n.ko, n_sja: n.seriesJa, n_sen: n.seriesEn, n_sko: n.seriesKo };
+    const map = { n_ja: n.ja, n_en: n.en, n_ko: n.ko, n_zh: n.zh, n_szh: n.seriesZh, n_sja: n.seriesJa, n_sen: n.seriesEn, n_sko: n.seriesKo };
     for (const [id, v] of Object.entries(map)) if ($id(id)) $id(id).value = v || '';
     const sum = $id('names_summary');
-    if (sum) sum.textContent = [n.ja || n.ko || n.en, n.seriesKo || n.seriesJa || n.seriesEn].filter(Boolean).join(' · ') || '비어 있음';
+    if (sum) sum.textContent = [n.ja || n.ko || n.en || n.zh, n.seriesKo || n.seriesJa || n.seriesEn || n.seriesZh].filter(Boolean).join(' · ') || '비어 있음';
 }
 
 async function saveNamesFromUI() {
@@ -5764,7 +5880,7 @@ function bindVoicePage() {
         el.checked = !!s[key];
         el.addEventListener('change', () => { s[key] = el.checked; saveSettings(); });
     }
-    ['n_ja', 'n_en', 'n_ko', 'n_sja', 'n_sen', 'n_sko'].forEach(id => $id(id).addEventListener('change', saveNamesFromUI));
+    ['n_ja', 'n_en', 'n_ko', 'n_sja', 'n_sen', 'n_sko', 'n_zh', 'n_szh'].forEach(id => $id(id).addEventListener('change', saveNamesFromUI));
 
     $id('autonames').addEventListener('click', async () => {
         if (running) return;
@@ -5816,6 +5932,8 @@ function voicePageHtml() {
             ${field('작품 (영)', '<input id="bt_n_sen" class="bt-input" placeholder="Haikyu!!">')}
             ${field('한국어 이름', '<input id="bt_n_ko" class="bt-input" placeholder="시라부 켄지로">')}
             ${field('작품 (한)', '<input id="bt_n_sko" class="bt-input" placeholder="하이큐!!">')}
+            ${field('중국어 이름', '<input id="bt_n_zh" class="bt-input" placeholder="李明">')}
+            ${field('작품 (중)', '<input id="bt_n_szh" class="bt-input" placeholder="간체로 적어요">')}
           </div>
           <div class="bt-actions">
             <button type="button" id="bt_autonames" class="bt-btn">${ico('wand-magic-sparkles')}<span>자동 채우기</span></button>
@@ -7075,7 +7193,7 @@ function renderSwipeResult(entry) {
 function doctorPageHtml() {
     return `
     <div class="bt-page" data-page="doctor" style="display:none">
-      <nav class="bt-jump" aria-label="진단 메뉴">${[['doc_main', '진단하기'], ['whole_card', '전체 검사'], ['restyle_card', '기준 스타일'], ['longchat_card', '긴 채팅'], ['dedup_card', '중복 정리'], ['diet_card', '토큰 다이어트'], ['applylog_card', '적용 기록']].map(([id, l]) => `<button type="button" class="bt-jump-btn" data-to="bt_${id}">${l}</button>`).join('')}</nav>
+      <nav class="bt-jump" aria-label="진단 메뉴">${[['doc_main', '진단하기'], ['whole_card', '전체 검사'], ['cmp_card', '원작 비교'], ['restyle_card', '기준 스타일'], ['longchat_card', '긴 채팅'], ['dedup_card', '중복 정리'], ['diet_card', '토큰 다이어트'], ['applylog_card', '적용 기록']].map(([id, l]) => `<button type="button" class="bt-jump-btn" data-to="bt_${id}">${l}</button>`).join('')}</nav>
 ${rescueCardHtml()}
       <section class="bt-card" id="bt_doc_main">
         ${cardHead('Card doctor', '카드 진단', '토큰이 과하지 않은지, GPT·Claude·Gemini가 캐릭터를 잘 연기할 수 있는 카드인지, 실제 롤플에서 아쉬운 점이 뭔지 찾아줘요.')}
@@ -7108,6 +7226,7 @@ ${rescueCardHtml()}
         <p class="bt-note">토큰 수는 지금 연결된 모델의 토크나이저 기준이에요. GPT·Claude·Gemini끼리는 ±10~20% 정도 차이 나요.</p>
       </section>
 ${wholeCardHtml()}
+${compareCardHtml()}
 ${kindDoctorHtml()}
       <nav id="bt_docviews" class="bt-docviews" aria-label="볼 결과 고르기" style="display:none"></nav>
       <div id="bt_doc_fun" class="bt-result"></div>
@@ -7284,6 +7403,7 @@ function renderDoctorForChar(data) {
     renderRescue();
     renderFunAnalysis(data);
     renderWholeForChar(data);
+    renderCompareForChar(data);
     renderDoctorCard(data?.doctor?.card);
     renderDoctorChat(data?.doctor?.chat);
     renderGreetDoctor(data?.doctor?.greet);
@@ -7304,6 +7424,7 @@ function bindDoctorPage() {
     $id('swiperun').addEventListener('click', runSwipeCheck);
     bindDedup();
     bindWholeCard();
+    bindCompare();
 }
 
 // ---------------------------------------------------------------------------
@@ -8962,10 +9083,10 @@ async function recheckPasses(items, raw, { char, charData, chatLog, replies, pro
 /** The voice sheet from 말투·성격 검증, as the yardstick for voice and personality criteria. */
 function voiceEvalBlock(charData, chatLog, testLang = '') {
     const lang = chatLangOf(String(chatLog || ''));
-    const v = { ko: 'ko_official', ja: 'ja', en: 'en_us' }[lang] || 'ja';
+    const v = { ko: 'ko_official', ja: 'ja', zh: 'zh', en: 'en_us' }[lang] || 'ja';
     const parts = buildVoiceProfiles(charData).slice(0, 4).map(({ who, p }) => {
         const prof = p?.profile || {};
-        const speech = testLang ? null : prof.speech?.[v] || prof.speech?.ja; // a language test already brings its own sheet
+        const speech = testLang ? null : prof.speech?.[v] || prof.speech?.ja || prof.speech?.zh; // a language test already brings its own sheet
         const c = prof.personality?.canon || {};
         const traits = { core_traits: c.core_traits, emotional_expression: c.emotional_expression, behaviors: c.behaviors };
         const hasTraits = Object.values(traits).some(x => (Array.isArray(x) ? x.length : x));
@@ -9070,6 +9191,8 @@ function buildCardHtml() {
       <section class="bt-card" id="bt_build_card">
         ${cardHead('Build', 'Description 만들기')}
         ${field('작품·판본', '<input id="bt_build_work" class="bt-input" type="text" maxlength="120" placeholder="예) 작품 이름 (원작 만화 / 애니 / 영화판)">')}
+        ${field('캐릭터 언어', `<select id="bt_build_origin" class="bt-input">${Object.entries(SOURCE_LANG).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>`, '이름·고유명사를 쓸 언어')}
+        <p class="bt-note">설명은 항상 영어로 써요. 한국어가 아닌 이름은 처음 나올 때만 한국어를 괄호로 붙여요. 예) John Smith(존 스미스)</p>
         ${field('틀', `<input id="bt_build_filter" class="bt-input bt-build-filter" type="search" placeholder="내 봇 이름으로 찾기">
             <select id="bt_build_ref" class="bt-input"></select>`, '형식만 따라 해요')}
         <div id="bt_build_refinfo" class="bt-build-refinfo"></div>
@@ -9082,6 +9205,7 @@ function buildCardHtml() {
           </div>
           ${field('길이', `<select id="bt_build_len" class="bt-input">${Object.entries(BUILD_LENS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>`, '기본 틀이면 보통')}
           ${field('추가 요청', '<textarea id="bt_build_req" class="bt-input" rows="2" placeholder="예) 말투 부분을 자세히 / 현대 AU 기준으로 / 외모는 짧게"></textarea>', '선택')}
+          <p class="bt-note">{{user}} 이야기는 여기나 캐해 방향·제작자 메모에 직접 적었을 때만 써요.</p>
           <details class="bt-disclosure bt-disclosure-sm" id="bt_build_mywrap"><summary><span>내 틀 저장하기</span>${ico('chevron-down')}</summary>
             <div class="bt-stack">
               <input id="bt_build_myname" class="bt-input" type="text" maxlength="40" placeholder="틀 이름 (예: 내 규칙형)">
@@ -9095,7 +9219,7 @@ function buildCardHtml() {
           <ol class="bt-howto">
             <li><b>사실표</b>가 나와요. 틀린 줄을 고치고 넣을 줄만 체크해요.</li>
             <li><b>캐해</b>나 <b>어울리는 답장</b>을 골라요. 안 골라도 되지만, 고르면 더 원하는 대로 나와요.</li>
-            <li><b>Description</b>을 써요. 내용은 체크한 사실에서만 가져오고, 글은 영어예요. 이름·고유명사와 따옴표 속 대사만 원래 말로 남아요.</li>
+            <li><b>Description</b>을 써요. 내용은 체크한 사실에서만 가져오고, 글은 영어예요. 이름·고유명사는 <b>캐릭터 언어</b>에서 고른 말로 쓰고, 따옴표 속 대사는 채팅에서 쓰는 말로 남아요.</li>
             <li>원하면 장면 시험이나 검수를 하고, <b>로어북</b>까지 이어서 만들어요.</li>
           </ol>
           <p class="bt-note">캐해부터는 단계마다 AI를 1번쯤 불러요(장면 시험은 4번 이상). 첫 메시지·예시 대화·고급 정의는 만들지 않아요. 카드에 넣기 전 Description은 백업돼서 <b>도구 → 적용 기록</b>에서 되돌릴 수 있어요.</p>
@@ -9227,6 +9351,7 @@ async function fillBuildUI() {
     $id('build_len').value = BUILD_LENS[s.buildLen] ? s.buildLen : 'ref';
     await refreshBuildSources({ reset: true });
     if ($id('build_work')) $id('build_work').value = char ? (await loadCharData(char)).workTitle || '' : '';
+    if ($id('build_origin')) $id('build_origin').value = $id('sourcelang').value;
     renderBuildRef();
     if ($id('build_lore')) $id('build_lore').checked = s.buildLore !== false;
     renderBuildMore();
@@ -9673,7 +9798,9 @@ async function runWrite() {
             : Math.round(tplTok * ({ ref: 1, short: 0.6, long: 1.5 }[len] || 1)) + (must.length + (nsfw ? 1 : 0)) * 120;
         const lostNsfw = !nsfw && m.useCur && hasNsfwPaste(m.cur, cd);
         const nsfwProfiles = nsfw ? buildNsfwProfiles(cd) : [];
-        const system = withCustom([
+        const asked = userAsked(cd, req);
+        const userOff = !nsfw && !asked;
+        const system = withCustom(userRules(userOff, [
             'You write ONLY the Description field of a SillyTavern character card for a fan-made roleplay bot (2차 창작) about an existing character. Never write a first message, greetings, example dialogue, personality or scenario fields, or system prompts.',
             fmtText
                 ? 'FORMAT: copy the FORMAT of the reference description exactly — section order and headings, markup style (brackets, W++, markdown, tags, bullets vs prose), how traits, speech, relationships and behavior are written, sentence length and density, and how {{char}}/{{user}} are used. Its LANGUAGE is not part of the format: headings and text come out in English. NEVER copy its content: no names, traits, lines, settings or relationships from the reference character. If a section does not apply to this character, drop it; if the material has something important the format has no place for, put it in the closest section in the same style.'
@@ -9699,7 +9826,7 @@ async function runWrite() {
             '<guessed>', '- one line per (inferred) or fan-interpretation line you used (in Korean); leave empty if none', '</guessed>',
             '<missing>', '- one line per section you could not fill because the sheet lacked it (in Korean); leave empty if none', '</missing>',
             '<description>', 'the full Description text', '</description>',
-        ].filter(Boolean).join('\n'), 'diet');
+        ].filter(Boolean).join('\n'), { asked }), 'diet');
         const prompt = [
             fmtText ? `[Reference description — FORMAT ONLY, do not use its content]\n${truncate(fmtText, 9000)}` : '',
             `[Character to write: ${char.name}]`,
@@ -9712,11 +9839,12 @@ async function runWrite() {
         ].filter(Boolean).join('\n\n');
         const maxTokens = Math.max(6000, Math.round(targetTok * 2.5) + 3000);
         const raw = await requestTagged({ system, prompt, maxTokens, lastTag: 'description', label: '✍️ 봇 만들기 · Description 쓰는 중…' });
-        const text = charNameToMacro(await toEnglishText(pickTag(raw, 'description'), cd), char, { whole: true });
+        let text = charNameToMacro(await toEnglishText(pickTag(raw, 'description'), cd), char, { whole: true });
+        if (userOff) text = userOutOfText(text).text;
         if (!text) throw new Error('Description 결과가 비어 있어요');
         if (getCurrentCharacter()?.avatar !== char.avatar) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
         const after = await countTokens(text).catch(() => 0);
-        const checkOpts = { must, nsfw, targetTok, lostNsfw, english: true };
+        const checkOpts = { must, nsfw, targetTok, lostNsfw, english: true, userOff };
         const grounds = [
             m.caeh, chosenDirectionBlock(cd), pickedRepliesBlock(cd), botTypeGuide(cd), timePointBlock(cd),
             req ? `[Creator's extra request]\n${req}` : '',
@@ -9751,6 +9879,7 @@ async function runWrite() {
 
 /** Puts a fixed version into the result. A run that finds nothing keeps the version fixed earlier (v4.18.0). */
 async function takeFixed(r, { issues, fixed, from }) {
+    if (fixed && r.checkOpts?.userOff) fixed = userOutOfText(fixed).text;
     const old = r.review?.fixed ? r.review : null;
     const same = !fixed || fixed.trim() === (r.view === 'fixed' && old ? old.fixed : r.text).trim();
     if (same) { r.review = { ...(old || { fixed: '', tok: 0, checks: [] }), issues: [], from }; return; }
@@ -9778,7 +9907,7 @@ async function runReview() {
             `[Description to review]\n${r.view === 'fixed' && r.review?.fixed ? r.review.fixed : r.text}`,
             'Now review and fix.',
         ].filter(Boolean).join('\n\n');
-        const raw = await requestTagged({ system: buildReviewSystem(), prompt, maxTokens: Math.max(6000, Math.round((r.after || 1000) * 2.5) + 2500), lastTag: 'fixed', label: '🔎 봇 만들기 · 검수하는 중…' });
+        const raw = await requestTagged({ system: buildReviewSystem(!!r.checkOpts?.userOff), prompt, maxTokens: Math.max(6000, Math.round((r.after || 1000) * 2.5) + 2500), lastTag: 'fixed', label: '🔎 봇 만들기 · 검수하는 중…' });
         if (getCurrentCharacter()?.avatar !== char.avatar || buildResult !== r) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
         const fixed = charNameToMacro(pickTag(raw, 'fixed'), char, { whole: true });
         const issues = tagLines(raw, 'issues');
@@ -9892,6 +10021,17 @@ function bindBuildUI() {
     $id('build_nsfw')?.addEventListener('change', () => { const s = getSettings(); if (s.nsfwOn) { s.buildNsfw = $id('build_nsfw').checked; saveSettings(); } });
     $id('build_lore')?.addEventListener('change', () => { getSettings().buildLore = $id('build_lore').checked; saveSettings(); });
     document.querySelector('#bt_build_sources input[value="know"]')?.addEventListener('change', (ev) => { getSettings().buildKnow = ev.target.checked; saveSettings(); });
+    // the same setting as in 캐해 방향: both boxes always show one value
+    $id('build_origin')?.addEventListener('change', async () => {
+        const char = getCurrentCharacter();
+        if (!char) return;
+        const v = $id('build_origin').value;
+        $id('sourcelang').value = v;
+        const cd = await loadCharData(char);
+        cd.sourceLang = v;
+        await saveCharData(char, cd, { hand: ['sourceLang'] });
+    });
+    $id('sourcelang').addEventListener('change', () => { if ($id('build_origin')) $id('build_origin').value = $id('sourcelang').value; });
     $id('build_work')?.addEventListener('change', async () => {
         const char = getCurrentCharacter();
         if (!char) return;
@@ -10019,7 +10159,7 @@ const BUILD_TEMPLATES = {
         tok: 1800,
         hint: '### 제목 구역마다 짧은 줄. 말투·호칭·모드 단계·예시 대사가 촘촘하고, 규칙은 꼭 필요한 것만 써요.',
         skeleton: [
-            '### IDENTITY — name (Korean + original at the first mention), age, affiliation, role. 2-4 physical facts the narration should keep showing in scenes (size, signature look, posture). If a look appears only in one mode (hair tied back, glasses off, a weapon drawn), say it is a STATE CHANGE and when it happens.',
+            '### IDENTITY — name (in the form the LANGUAGE rule gives), age, affiliation, role. 2-4 physical facts the narration should keep showing in scenes (size, signature look, posture). If a look appears only in one mode (hair tied back, glasses off, a weapon drawn), say it is a STATE CHANGE and when it happens.',
             '### SPEECH: REGISTER — the fixed register and with whom; the exceptions, or say there are none; what {{char}} does when a scene socially demands otherwise.',
             '### SPEECH: KEEP THE VOICE — the 3 places where this voice slips most easily, worst first. For each: what {{char}} says or does there, and what would break it if that is not obvious.',
             '### SIGNATURE LINE — the defining phrase or verb, its variants, when it appears and when it must not (only if the material has one).',
@@ -10258,16 +10398,11 @@ const BUILD_WRITE_RULES = [
 
 // v4.26.0: 봇 만들기 text is always English; only names and the character's own lines keep their language
 function englishTextRule(cd, what, { strict = false } = {}) {
-    if (strict) return `LANGUAGE, no exceptions: ${what} is written in ENGLISH to save tokens, whatever language the material, the notes or the Description are in. The ONLY words in another language are names and proper nouns (people, places, organizations, works, techniques) and the exact word {{char}} calls someone by: write those in Korean, once, without the original or a translation in parentheses. Headings, labels, rules, explanations and spoken lines are English too; translate Korean source lines instead of copying them. ${macroNameRule()}`;
-    const nouns = {
-        ja: 'Names and proper nouns (people, places, schools, teams, techniques) are written in Korean; at the FIRST mention add the Japanese original in parentheses, e.g. 한가람(韓佳藍).',
-        en: 'Names and proper nouns are written in Korean; at the FIRST mention add the English original in parentheses, e.g. 존 스미스(John Smith).',
-        ko: 'Names and proper nouns are written in Korean.',
-    }[sourceOrigin(cd)] || 'Names and proper nouns are written in Korean; for a Japanese or English-language work add the original in parentheses at the first mention.';
+    if (strict) return `LANGUAGE, no exceptions: ${what} is written in ENGLISH to save tokens, whatever language the material, the notes or the Description are in. The ONLY words in another language are names and proper nouns (people, places, organizations, works, techniques) and the exact word {{char}} calls someone by: those follow the next rule. ${properNounRule(cd)} A form of address stays exactly as {{char}} says it in the chat. Headings, labels, rules, explanations and spoken lines are English too; translate Korean source lines instead of copying them. ${macroNameRule()}`;
     const lines = getSettings().pasteKeepLines !== false
         ? 'Spoken lines, catchphrases and exact forms of address inside quotes stay in the language the character speaks in the chat, so the voice survives.'
         : 'Spoken lines are written in English too.';
-    return `LANGUAGE, no exceptions: ${what} is written in ENGLISH, whatever language the material, the format sample, the notes or the old text are in. That covers headings, labels, descriptions, rules and explanations; translate Korean source lines instead of copying them. Only two things keep another language. ${nouns} ${lines} ${macroNameRule()}`;
+    return `LANGUAGE, no exceptions: ${what} is written in ENGLISH, whatever language the material, the format sample, the notes or the old text are in. That covers headings, labels, descriptions, rules and explanations; translate Korean source lines instead of copying them. Only two things may keep another language. 1) ${properNounRule(cd)} 2) ${lines} ${macroNameRule()}`;
 }
 
 /** Lines that are still Korean prose. Names, terms, quotes and parentheses do not count. */
@@ -10302,8 +10437,8 @@ const REVIEW_BASIS_RULE = 'BASIS: besides the fact sheet, the creator\'s charact
 
 const BUILD_REVIEW_KINDS = ['근거 없음', '팬덤 밈', '과장', '한 면으로 몰기', '누구나 맞는 말', '긴장 없음', '아는 정보 장황', '{{user}} 결정', '모순', '겹침', '대안 없는 금지'];
 
-function buildReviewSystem() {
-    return withCustom([
+function buildReviewSystem(userOff = false) {
+    return withCustom(userRules(userOff, [
         'You review a SillyTavern character Description that was written from a FACT SHEET, and fix it. You protect the data from contamination and the character from becoming bland.',
         `Find problems of these kinds (use the Korean label): ${BUILD_REVIEW_KINDS.map(x => `[${x}]`).join(' ')}.`,
         '[근거 없음] a claim that is in no ticked fact-sheet line. [팬덤 밈] a fan meme or fanon presented as canon (fan lines the creator ticked are fine only when presented as fan interpretation). [과장] a trait pushed beyond canon proportion, caricature, running gag. [한 면으로 몰기] one trait covering every scene with no tempering or contradicting side. [누구나 맞는 말] a line that would fit ten other characters (adjective lists, "cares in their own way"): replace it with the specific reaction, habit or line the sheet gives. [긴장 없음] nothing the character wants, hides or resists toward {{user}}, or everything is already warm and settled: add the friction the sheet supports. [아는 정보 장황] [KNOWN] basics spelled out at length instead of one line. [{{user}} 결정] text that decides {{user}}\'s feelings, words or actions. [모순] two rules or facts that cannot both be followed in the same situation: give each its condition, or keep the one the fact sheet or the creator supports. Mixed feelings, a hidden side and tier changes are character, NOT [모순]: keep them. [겹침] the same rule stated in two or more places: keep the clearest one and remove the rest; never drop a voice detail, a sample line or a "when X → does Y" cue as overlap. [대안 없는 금지] a ban with nothing to do instead: rewrite it as what {{char}} does, using only what the sheet supports. A line that protects {{user}}\'s own words and actions, or a fixed form (speech level, address) stated nearby, is fine as a ban.',
@@ -10314,7 +10449,7 @@ function buildReviewSystem() {
         'Output format (no markdown fences, Korean in the notes):',
         '<issues>', '- [label] "exact quote" → what you changed (Korean)', '</issues>',
         '<fixed>', 'the full corrected Description, or empty', '</fixed>',
-    ].join('\n'), 'diet');
+    ].join('\n')), 'diet');
 }
 
 // v4.24.0: the limits fit cards creators are happy with; a few fixed forms ("never -요") need no replacement
@@ -10343,7 +10478,7 @@ function countRules(text) {
 }
 
 /** Checks that need no AI. Returns [{ok, label, note}]. */
-function buildChecks(text, { must = [], nsfw = false, userName = '', targetTok = 0, tok = 0, lostNsfw = false, english = false } = {}) {
+function buildChecks(text, { must = [], nsfw = false, userName = '', targetTok = 0, tok = 0, lostNsfw = false, english = false, userOff = false } = {}) {
     const t = String(text || '');
     const out = [];
     const quotes = (t.match(/"[^"\n]{2,}"|“[^”\n]{2,}”|「[^」\n]{2,}」|『[^』\n]{2,}』/g) || []).length;
@@ -10357,6 +10492,7 @@ function buildChecks(text, { must = [], nsfw = false, userName = '', targetTok =
     if (lostNsfw) out.push({ ok: false, label: 'NSFW 프로필 문장', note: '지금 Description에 넣어 둔 NSFW 프로필 문장이 새 Description에는 없어요. 넣으면 사라져요.' });
     const decide = /\{\{user\}\}(?:는|은|이|가)?[^.\n。!?]{0,30}?(?:느낀다|느꼈다|생각한다|결심한다|원한다|\bfeels\b|\bdecides\b)/i.test(t);
     out.push({ ok: !decide, label: '{{user}} 결정 없음', note: decide ? '{{user}}의 감정·생각·결정을 정해 버린 문장이 있어요' : '' });
+    if (userOff) out.push({ ok: !/\{\{user\}\}/i.test(t), label: '{{user}} 이야기 없음', note: '직접 적은 지시가 없어서 빼고 썼어요' });
     const nm = String(userName || '').trim();
     const realName = nm && nm !== '{{user}}' && nm.length >= 2 && t.includes(nm);
     out.push({ ok: !realName, label: '페르소나 이름 없음', note: realName ? `"${nm}" 대신 {{user}}를 써야 해요` : '' });
@@ -10550,7 +10686,7 @@ async function runDirections() {
     setBuildStep(0);
     try {
         const cd = await loadCharData(char);
-        const system = withCustom([
+        const system = withCustom(userRules(!userAsked(cd, $id('build_req')?.value), [
             'You help the creator of a fan-made roleplay bot find an interesting and TRUE reading of an existing character.',
             'Propose exactly 3 readings of the SAME facts. They must disagree about what matters most in this person: different want, different friction with {{user}}, different everyday scenes. Three wordings of one idea is a failure, and so is the first reading everybody would write.',
             'Every reading must rest on lines of the fact sheet: name them in <basis>, in Korean. Do not add events, relationships, trauma or habits the sheet lacks. No fan memes unless the sheet has them.',
@@ -10561,7 +10697,7 @@ async function runDirections() {
             englishTextRule(cd, 'every <en_...> block'),
             'Output format (no markdown fences), three times:',
             '<dir>', '<title>short name of the reading</title>', '<core>1-2 sentences</core>', '<tension>1-2 sentences</tension>', '<scenes>', '- one line each', '</scenes>', '<balance>1 sentence</balance>', '<basis>', '- the fact lines it rests on, 2-4 (in Korean)', '</basis>', ...DIR_KEYS.map(k => `<en_${k}>${k === 'scenes' ? '\n- one line each\n' : ''}</en_${k}>`), '</dir>',
-        ].filter(Boolean).join('\n'), 'diet');
+        ].filter(Boolean).join('\n')), 'diet');
         const prompt = [`[Character: ${char.name}]`, timePointBlock(cd), `[Fact sheet — checked by the creator]\n${facts}`,
             old.length ? `[Readings already shown — propose different ones]\n${old.map(x => `- ${x.title}: ${x.core}`).join('\n')}` : '', 'Now write the 3 readings.'].filter(Boolean).join('\n\n');
         const raw = await requestTagged({ system, prompt, maxTokens: 7000, isCut: (x) => parseDirections(stripReasoning(String(x || ''))).length < 3, label: '🎭 봇 만들기 · 캐해 방향 찾는 중…' });
@@ -11113,8 +11249,8 @@ function loreKeywordRules(langs, name) {
     ].join('\n');
 }
 
-function loreSystem({ langs, useAi, char, cd, nameLang = 'ko' }) {
-    return withCustom([
+function loreSystem({ langs, useAi, char, cd, nameLang = 'ko', userOff = false }) {
+    return withCustom(userRules(userOff, [
         `You write a SillyTavern lorebook for a fan-made roleplay bot of ${char.name}. The Description already carries the core character; the lorebook adds what is only needed when it comes up.`,
         'HOW IT WORKS: an entry\'s <content> is put into the prompt when one of its keywords appears in the recent chat (keyword entry), or always (constant entry). The AI never sees the entry name or its keywords, so each content must name its subject in the first words and make sense alone.',
         `WHAT TO WRITE: people and how {{char}} treats and addresses them, places, organizations, terms, abilities, past events, objects, situations with special behavior. As many as the material supports, at most ${LORE_MAX}. Never pad, never split one topic into several, never repeat what the Description or the existing lorebook already says.`,
@@ -11132,7 +11268,7 @@ function loreSystem({ langs, useAi, char, cd, nameLang = 'ko' }) {
         'Output format (no markdown fences, no JSON):',
         useAi ? '<familiar>high | medium | low — how well you really know this character</familiar>\n<version>the work and version you followed (Korean, one line)</version>' : '',
         `<lore>\n<entry>\n<name></name>\n<type>keyword | constant</type>\n<kind></kind>\n<why></why>\n<src></src>\n${langs.map(l => `<keys_${l}>\none per line\n</keys_${l}>`).join('\n')}\n<fire>\none per line\n</fire>\n<nofire>\none per line\n</nofire>\n${useAi ? '<ask>\none per line\n</ask>\n' : ''}<content>\n</content>\n</entry>\n</lore>`,
-    ].filter(Boolean).join('\n'), 'diet');
+    ].filter(Boolean).join('\n')), 'diet');
 }
 
 /** The Description a lorebook has to match: the new draft when there is one, else what the card says now. */
@@ -11188,12 +11324,13 @@ async function runLoreMaker() {
             have.length ? `[Topics already in the linked lorebook — skip them]\n${truncate(have.map(x => `- ${x}`).join('\n'), 3000)}` : '',
             'Now write the lorebook.',
         ].filter(Boolean).join('\n\n');
-        const raw = await requestTagged({ system: loreSystem({ langs, useAi, char, cd, nameLang: loreNameLang() }), prompt, maxTokens: 12000, lastTag: 'lore', label: '📚 봇 만들기 · 로어북 만드는 중…' });
+        const userOff = !userAsked(cd, $id('build_req')?.value);
+        const raw = await requestTagged({ system: loreSystem({ langs, useAi, char, cd, nameLang: loreNameLang(), userOff }), prompt, maxTokens: 12000, lastTag: 'lore', label: '📚 봇 만들기 · 로어북 만드는 중…' });
         if (stopRequested) throw new Error('중단됨');
         setBuildStep(1);
-        const entries = dropCrossKeys(parseLoreDraft(raw, langs, loreNames()));
+        const entries = dropCrossKeys(parseLoreDraft(raw, langs, loreNames())).map(e => (userOff ? { ...e, content: userOutOfText(e.content).text } : e)).filter(e => e.content);
         if (!entries.length) throw new Error('로어북 결과가 비어 있어요');
-        await fillLoreKeys(entries, langs, char);
+        await fillLoreKeys(entries, langs, char, cd);
         if (getCurrentCharacter()?.avatar !== char.avatar) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
         loreView = { avatar: char.avatar, set: { entries, langs, familiar: useAi ? familiarity(raw) : '', version: useAi ? truncate(pickTag(raw, 'version'), 120) : '', time: Date.now() }, conflicts: [] };
         loreView.set.nameLang = loreNameLang();
@@ -11755,7 +11892,7 @@ function loreFitSystem({ langs, char, cd }) {
         loreKeywordRules(langs, char.name),
         'Every entry gets keywords, also with "keep"; entries you leave constant and "off" may leave them empty. The existing keywords stay by themselves: do not repeat them, except that a language is never left empty, so repeat one there when nothing is missing. <drop_keys>: existing keywords that fire at the wrong time or belong to a setting that is gone; usually empty.',
         NO_SHIP_RULE,
-        englishTextRule(cd, '<content>'),
+        englishTextRule(cd, '<content>'), USER_EDIT_RULE,
         '<why> is one short Korean sentence naming the exact point that clashed, or why it can stay.',
         'Output one block per entry, all entries, in order (no markdown fences):',
         `<fit>\n<item>\n<id>number</id>\n<verdict>keep | fix | off</verdict>\n<kind></kind>\n<type>keyword | constant</type>\n<why></why>\n<dup></dup>\n${langs.map(l => `<keys_${l}>\none per line\n</keys_${l}>`).join('\n')}\n<drop_keys></drop_keys>\n<fire>\none per line\n</fire>\n<nofire></nofire>\n<content></content>\n</item>\n</fit>`,
@@ -11763,7 +11900,7 @@ function loreFitSystem({ langs, char, cd }) {
 }
 
 /** Asks once for what is still open, all entries together: languages without a keyword, test sentences nothing answers to, Korean prose in a new entry. A failure only leaves the warning. */
-async function fillLoreKeys(list, langs, char) {
+async function fillLoreKeys(list, langs, char, cd = null) {
     const todo = arr(list).filter(e => e.verdict !== 'off').map(e => {
         const always = e.was ? e.place.constant : e.constant;
         const silent = always ? [] : silentLines(e, langs);
@@ -11775,7 +11912,7 @@ async function fillLoreKeys(list, langs, char) {
         const raw = await requestTagged({
             system: ['You write missing trigger keywords for SillyTavern lorebook entries.', loreKeywordRules(langs, char.name),
                 'For each entry write ONLY the languages listed under "write". "must fire on" = chat lines that no keyword answers to yet: add a word that is in them and points at this topic.',
-                need.some(x => x.prose) ? `Where "translate" is listed, also give the full entry text again as <content>, same facts and line breaks. ${englishTextRule(null, '<content>', { strict: true })}` : '',
+                need.some(x => x.prose) ? `Where "translate" is listed, also give the full entry text again as <content>, same facts and line breaks. ${englishTextRule(cd, '<content>', { strict: true })}` : '',
                 'Output: <more>, then per entry <item><id>number</id><keys_xx>one per line</keys_xx><content>only when asked</content></item>, then </more>'].filter(Boolean).join('\n'),
             prompt: need.map(({ e, silent, langs: l, prose }, i) => `#${i + 1} ${e.name}\nwrite: ${[...l.map(x => `keys_${x}`), prose ? 'translate' : ''].filter(Boolean).join(', ')}${silent.length ? `\nmust fire on: ${silent.slice(0, 4).join(' / ')}` : ''}\nkeywords now: ${e.keys.slice(0, 12).join(', ')}\n${prose ? e.content : truncate(e.text || e.content, 400)}`).join('\n\n'),
             maxTokens: 5000, lastTag: 'more', label: '🔑 로어북 · 빠진 키워드 채우는 중…',
@@ -11876,7 +12013,7 @@ async function runLoreFit({ more = false } = {}) {
             } catch (e) { failed = e; break; }
         }
         if (!got.length) throw failed || new Error('비교 결과가 비어 있어요');
-        if (!failed) { setBuildStep(1); await fillLoreKeys(got, langs, char).catch(e => { failed = e; }); }
+        if (!failed) { setBuildStep(1); await fillLoreKeys(got, langs, char, cd).catch(e => { failed = e; }); }
         if (getCurrentCharacter()?.avatar !== char.avatar) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
         loreFit = { avatar: char.avatar, items: capConstants([...old, ...got]), langs, draft: desc.draft, rest: todo.length - got.length, time: Date.now() };
         await saveLoreFit();
@@ -12287,7 +12424,7 @@ async function playScenes(text, name, lines, onStep, long = false) {
     return out;
 }
 
-function trialJudgeSystem(cd, long = false, canon = false) {
+function trialJudgeSystem(cd, long = false, canon = false, userOff = false) {
     return withCustom([
         'You read real replies that a roleplay bot gave when played with the Description below, find why they are flat or off, and fix the DESCRIPTION so the next replies are more alive. You do not rewrite the replies.',
         `Name problems with these Korean labels: ${[...TRIAL_KINDS, ...(long ? TALK_KINDS : [])].map(x => `[${x}]`).join(' ')}.`,
@@ -12298,7 +12435,7 @@ function trialJudgeSystem(cd, long = false, canon = false) {
         'FIX: for each problem find the line of the Description that caused it (vague, missing, buried, too mild) and change or add only that: write what brings the reaction out, how strong it is, what it looks or sounds like, and when it does not show. Do not write rules for these three scenes only; the fix must help in other scenes too. Do not add events, relationships or habits without grounds. Directives say what to do; "Never…" only for a real character break, with what to do instead. Length may grow by at most 20%. Keep the format, the language and everything that already works.',
         STOCK_RULE,
         REVIEW_BASIS_RULE,
-        BUILD_DEPTH_RULE, funStyleBlock(), caehGuide(cd), chosenDirectionBlock(cd), pickedRepliesBlock(cd), botTypeGuide(cd), NO_SHIP_RULE, macroNameRule(),
+        BUILD_DEPTH_RULE, funStyleBlock(), caehGuide(cd), chosenDirectionBlock(cd), pickedRepliesBlock(cd), botTypeGuide(cd), NO_SHIP_RULE, macroNameRule(), userOff ? USER_OFF_RULE : USER_EDIT_RULE,
         'Output format (no markdown fences, Korean in the notes):',
         ...(canon ? ['<verdicts>', '#1 [verdict] "the sentence that decided it" → why, one short sentence', '</verdicts>'] : []),
         '<issues>', '- [label] "short quote from the reply" → what you changed in the Description', '</issues>',
@@ -12421,7 +12558,7 @@ async function runTrial(where, { replay = false } = {}) {
         else {
             setBuildStep(at + 1);
             const raw = await requestTagged({
-                system: trialJudgeSystem(cd, long, canon),
+                system: trialJudgeSystem(cd, long, canon, build && !!r.checkOpts?.userOff),
                 prompt: [
                     `[Character: ${char.name}]`, timePointBlock(cd), characterMaterial(cd),
                     build && r.grounds ? `[What else it was written from — valid grounds]\n${r.grounds}` : '',
@@ -12610,9 +12747,9 @@ function sceneRows(scenes, picked, firstId) {
 // ---------------------------------------------------------------------------
 
 /** Card id → the menu entry it belongs to; everything else on the page belongs to 진단하기. */
-const DOCTOR_PARTS = ['bt_whole_card', 'bt_restyle_card', 'bt_longchat_card', 'bt_dedup_card', 'bt_diet_card', 'bt_applylog_card'];
+const DOCTOR_PARTS = ['bt_whole_card', 'bt_cmp_card', 'bt_restyle_card', 'bt_longchat_card', 'bt_dedup_card', 'bt_diet_card', 'bt_applylog_card'];
 /** Results drawn outside their card stay with the tool that made them (v4.31.0; they used to show up under 진단하기). */
-const DOCTOR_PART_OF = { bt_whole_result: 'bt_whole_card', bt_whole_fixes: 'bt_whole_card', bt_restyle_results: 'bt_restyle_card', bt_doc_mem: 'bt_longchat_card', bt_doc_swipe: 'bt_longchat_card', bt_dedup_result: 'bt_dedup_card', bt_diet_results: 'bt_diet_card' };
+const DOCTOR_PART_OF = { bt_cmp_result: 'bt_cmp_card', bt_cmp_lore_result: 'bt_cmp_card', bt_whole_result: 'bt_whole_card', bt_whole_fixes: 'bt_whole_card', bt_restyle_results: 'bt_restyle_card', bt_doc_mem: 'bt_longchat_card', bt_doc_swipe: 'bt_longchat_card', bt_dedup_result: 'bt_dedup_card', bt_diet_results: 'bt_diet_card' };
 const doctorPartOf = (id) => DOCTOR_PART_OF[id] || (DOCTOR_PARTS.includes(id) ? id : 'bt_doc_main');
 const DOCTOR_RESULTS = [['bt_doc_fun', '재미'], ['bt_doc_greet', '첫 메시지'], ['bt_doc_local_view', '토큰·구조'], ['bt_doc_lore', '로어북'], ['bt_doc_card', 'AI 심층 진단'], ['bt_doc_chat', '롤플 채팅']];
 let doctorPart = 'bt_doc_main';
@@ -12631,6 +12768,7 @@ function showDoctorPart(id) {
     }
     renderDoctorViews();
     if (doctorPart === 'bt_whole_card') renderWholeStale();
+    if (doctorPart === 'bt_cmp_card') renderCompare(); // the material may have changed meanwhile
 }
 
 /** Results that exist become small buttons; only the picked one is open. */
@@ -13494,7 +13632,10 @@ async function planFixes(char, cd, rows) {
         'Now output the JSON.',
     ].filter(Boolean).join('\n\n');
     const data = await requestJson({ system: fixPlanSystem(cd, { hasLore: lore.length > 0, canAdd }), prompt, profileId: getSettings().evalProfile, maxTokens: Math.min(16000, 6000 + rows.length * 500), label: `🧩 고칠 문장 ${rows.length}개를 카드에 맞추는 중…`, expect: ['edits', 'skipped'] });
-    return { ...readFixPlan(data, { rows, texts, lore, names: quoteNames(), canAdd }), loreLeft: found.items.length - lore.length };
+    const plan = readFixPlan(data, { rows, texts, lore, names: quoteNames(), canAdd });
+    const asked = userAsked(cd);
+    plan.edits = plan.edits.map(e => ({ ...e, after: editUserOut(e.after, e.how === 'replace' ? e.before : '', asked) })).filter(e => e.after || (e.how === 'replace' && e.before));
+    return { ...plan, loreLeft: found.items.length - lore.length };
 }
 
 /** True once nothing waits for a decision; asks when an earlier change does. */
@@ -13616,7 +13757,7 @@ function readPlanForm(wrap, edits, char) {
 }
 
 /** Writes the edits: one log entry per field / lorebook entry, tied together by `group`, compared as one change. */
-async function commitEdits(char, edits, rows, verify) {
+async function commitEdits(char, edits, rows, verify, { crit = true, tag = '' } = {}) {
     const names = quoteNames();
     const cd = await loadCharData(char);
     const epochBefore = cd.cardEpoch || 0;
@@ -13634,7 +13775,7 @@ async function commitEdits(char, edits, rows, verify) {
             const r = applyEdits(before, list, names);
             if (sameText(r.text, before)) { missed += list.length; continue; }
             writeField(field, r.text);
-            took(list, r.missed, { kind: 'field', field, label: APPLY_FIELDS[field].label, before, after: r.text, quietVersion: true });
+            took(list, r.missed, { kind: 'field', field, label: `${APPLY_FIELDS[field].label}${tag ? ` (${tag})` : ''}`, before, after: r.text, quietVersion: true });
         }
         const saved = await flushCardSaves();
         if (!saved) verify = false;
@@ -13650,7 +13791,7 @@ async function commitEdits(char, edits, rows, verify) {
             entry.content = r.text;
             await saveWorld(world, data);
             try { ctx().reloadWorldInfoEditor?.(world, true); } catch { /* optional */ }
-            took(list, r.missed, { kind: 'lore-edit', world, uid, label: `로어북: ${name}`, before, after: r.text });
+            took(list, r.missed, { kind: 'lore-edit', world, uid, label: `로어북: ${name}${tag ? ` (${tag})` : ''}`, before, after: r.text });
         }
         for (const e of edits.filter(x => x.kind === 'lore')) {
             const world = charWorldName(char);
@@ -13664,7 +13805,7 @@ async function commitEdits(char, edits, rows, verify) {
     let lead = 0;
     for (const [i, log] of [...logs].reverse().entries()) {
         const last = i === logs.length - 1; // the newest entry carries the comparison for all of them
-        lead = await logApply(char, { ...log, mode: 'merge', group, epochBefore, beforeHash, ...(last ? { verify: { state: verify && !failed ? 'pending' : 'unverified', label, targets: crits(put) } } : {}) });
+        lead = await logApply(char, { ...log, mode: 'merge', group, epochBefore, beforeHash, ...(last ? { verify: { state: verify && !failed ? 'pending' : 'unverified', label, targets: crit ? crits(put) : [] } } : {}) });
     }
     try {
         const now = cardFieldsNow(char);
@@ -13676,9 +13817,9 @@ async function commitEdits(char, edits, rows, verify) {
     } catch (e) { console.warn(LOG, 'version record failed', e); }
     if (missed) toastr.warning(`${missed}군데는 카드에서 자리를 못 찾아서 넣지 못했어요`, '봇 테스터', { timeOut: 8000 });
     if (failed) throw new Error(`${put.length}군데만 넣고 멈췄어요. ${failed.message}`);
-    toastr.success(`${put.length}군데를 카드에 넣었어요 (원본 백업됨)`);
+    toastr.success(`${put.length}군데를 ${put.some(e => e.kind === 'field') ? '카드에' : '로어북에'} 넣었어요 (원본 백업됨)`);
     if (verify) await verifyApply(lead);
-    else setStatus('✅ 카드에 넣었어요. 적용 기록에서 수정 전·후를 비교할 수 있어요');
+    else setStatus('✅ 넣었어요. 적용 기록에서 수정 전·후를 비교할 수 있어요');
 }
 
 // --- "넣었어요" on the result ---
@@ -13894,6 +14035,15 @@ function charNameToMacro(text, char, { whole = false } = {}) {
     const full = [...new Set([String(char?.name || '').split(/[(（[|/]/)[0], ...arr(known?.list)].map(x => String(x).trim()))]
         .filter(x => x.length >= 2 && !/\{\{/.test(x)).sort((a, b) => b.length - a.length);
     if (!full.length) return src;
+    // v4.35.0: "John Smith(존 스미스)" where only one of the two is known: the other is the same person
+    for (const m of src.matchAll(/((?:\p{Lu}[\p{L}'.-]*\s+){0,3}\p{Lu}[\p{L}'.-]*|[\p{Script=Han}ぁ-ゟ゠-ヿ]{2,12}|[가-힣]+(?: [가-힣]+){0,2})\s?[(（]([^()（）\n]{2,40})[)）]/gu)) {
+        const lead = m[1].split(/\s+/);
+        while (lead.length > 1 && (NAME_WORDS.has(lead[0]) || NAME_LEAD.test(`${lead[0]} `))) lead.shift();
+        const [a, b] = [lead.join(' '), m[2].trim()];
+        const other = full.includes(b) && !full.includes(a) ? a : full.includes(a) && !full.includes(b) && /^[가-힣]+(?: [가-힣]+){0,2}$/.test(b) && !/[가-힣]/.test(a) ? b : '';
+        if (other.length >= 2 && !NAME_WORDS.has(other)) full.push(other);
+    }
+    full.sort((a, b) => b.length - a.length);
     const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const count = (re) => (src.match(re) || []).length;
     const english = count(/[A-Za-z]/g) > count(/[가-힣ぁ-ゟ゠-ヿ]/g) * 2;
@@ -15355,7 +15505,7 @@ function dietCardHtml() {
           ${toggle('diet_protect', '재미 요소 보호 (추천)', '연출 지시·모드 전환·트리거·개그·별명 규칙·샘플 대사는 줄이지 않아요')}
           ${toggle('diet_keepex', '대사는 그대로 두기', '예시 대사·인용 대사는 문장을 바꾸지 않고 개수만 줄여요')}
           ${toggle('diet_positive', '막연한 금지문만 긍정문으로', '대체 행동이 붙은 구체적인 금지문은 그대로 둬요')}
-          ${toggle('diet_en', '영어로 바꿔서 더 줄이기', '설명은 영어로, 고유명사는 한국어(+원어)로, 대사는 원래 언어로 남겨요')}
+          ${toggle('diet_en', '영어로 바꿔서 더 줄이기', '설명은 영어로, 이름·고유명사는 캐릭터 언어로, 대사는 원래 언어로 남겨요')}
         </div>
         ${dietTipsHtml()}
         <div class="bt-actions">
@@ -15902,7 +16052,8 @@ async function restyleText({ key, label, text, level, src, charData, context, ma
         src.samples && !fs?.skeleton ? `[What those rules look like in the reference bot — FORMAT examples only, never copy their content]\n${truncate(src.samples, 1500)}` : '',
         `How much to change: ${L.rule}`,
         fieldRule,
-        key === 'description' ? BUILD_ALIVE_RULE : '',
+        key === 'description' ? (userAsked(charData) ? BUILD_ALIVE_RULE : withoutUser(BUILD_ALIVE_RULE)) : '',
+        USER_EDIT_RULE,
         'HARD RULES:',
         '- This character stays THIS character: keep every canon fact, name, relationship, first-person pronoun, dialect, catchphrase, speech level and way of addressing others exactly as in the original. Borrow only FORMAT and TECHNIQUE from the style — never the reference character\'s personality, lines, habits or setting.',
         '- Do not invent new canon facts. You may add HOW-TO-SHOW cues, beats, triggers and hooks built from facts in the card or in [Facts about this character].',
@@ -19420,7 +19571,7 @@ const TESS_MAP = [
     'WHERE THINGS ARE IN 봇 테스터 (name screens exactly like this):',
     '- 준비 tab: "원작 자료" (wiki links, pasted source, timepoint), "캐해·기준" (캐해 방향 and 주의사항, 평가 기준표, 봇 종류, 제작자 메모), "봇 만들기" in five steps: 재료, 사실표, 캐해, Description, 로어북 (makes new entries, or fits an existing lorebook to the Description with recommended position, order and depth).',
     '- 테스트 tab: "자동 테스트" (AI plays {{user}}, then grades), "내 채팅 평가", "전후 비교". 결과 tab: scores, what to fix, 카드에 넣기, 이전 기록.',
-    '- 도구 tab: "말투·성격", and "카드 진단·고치기" (whole-card check, restyle, long chat, duplicates, token diet, lorebook check, 적용 기록 for undo).',
+    '- 도구 tab: "말투·성격", and "카드 진단·고치기" (whole-card check, "원작 비교" which checks the Description or the lorebook entries against the source material and fixes it, restyle, long chat, duplicates, token diet, lorebook check, 적용 기록 for undo).',
     '- 설정 (gear button): 모델 연결, 평가, 제안 적용, screen, sound and backup. The model used by you is chosen at the top of the 질문 tab; models come from SillyTavern\'s Connection Profiles.',
     '- Recommended order: 원작 자료 → 캐해 방향 → make or check the Description and lorebook → 자동 테스트 → fix from 결과 → test again.',
 ].join('\n');
@@ -19530,13 +19681,13 @@ async function tessMaterial(char, question) {
         const log = arr(ctx().chat).filter(m => !m.is_system && m.mes).slice(-TESS_ROOM.chat);
         add('Last messages of the open chat', log.map(m => `${m.is_user ? '{{user}}' : '{{char}}'}: ${truncate(stripReasoning(String(m.mes)), TESS_ROOM.chatChars)}`).join('\n\n'));
     }
-    return { text: userNameToMacro(out.join('\n\n'), char).text, books: entries.length };
+    return { text: userNameToMacro(out.join('\n\n'), char).text, books: entries.length, cd };
 }
 
-function tessPrompt({ material, talk, question, lang }) {
+function tessPrompt({ material, talk, question, lang, cd = null }) {
     const past = arr(talk).slice(-TESS_TALK.turns).map(m => `${m.who === 'me' ? 'Creator' : 'Tess'}: ${truncate(m.text, TESS_TALK.chars)}`).join('\n\n');
     return {
-        system: withCustom([TESS_PERSONA, TESS_RULES, TESS_LORE.replace('{{KINDS}}', tessKinds()), TESS_CARD, TESS_MAP].join('\n\n'), 'ask'),
+        system: withCustom([TESS_PERSONA, TESS_RULES, TESS_LORE.replace('{{KINDS}}', tessKinds()), TESS_CARD, TESS_MAP, `NAMES IN TEXT TO PASTE: ${properNounRule(cd)}`].join('\n\n'), 'ask'),
         prompt: [`# MATERIAL (the bot open right now)\n${material}`, past ? `# CONVERSATION SO FAR\n${past}` : '', `# QUESTION\n${question}`,
             `Answer as Tess in ${TESS_LANGS[lang] || TESS_LANGS.ko}, the language of the question, unless the creator asks for another one. Output only the answer.`].filter(Boolean).join('\n\n'),
     };
@@ -19628,7 +19779,7 @@ async function askTess() {
         const material = await tessMaterial(char, question);
         const lang = tessLang(question, log.findLast?.(m => m.lang)?.lang || 'ko');
         const raw = await withTimer('🧪 테스가 답을 쓰는 중', callLLM({
-            ...tessPrompt({ material: material.text, talk: log.map(m => ({ ...m, text: userNameToMacro(m.text, char).text })), question: userNameToMacro(question, char).text, lang }),
+            ...tessPrompt({ material: material.text, talk: log.map(m => ({ ...m, text: userNameToMacro(m.text, char).text })), question: userNameToMacro(question, char).text, lang, cd: material.cd }),
             profileId: getSettings().askProfile, maxTokens: evalTokens(),
         }));
         answer = userNameToMacro(stripReasoning(raw).replace(/^\s*(?:Tess|테스|テス|苔丝)\s*[:：]\s*/, ''), char).text.trim();
@@ -19739,6 +19890,421 @@ function bindAskPage() {
         else if (act === 'chip') { t.value = TESS_CHIPS[Number(b.dataset.i)][1]; tessGrow(); askTess(); }
         else if (act === 'back') { await tessSave(tessView.key, tessView.wiped); renderTess(); }
     });
+}
+// ---------------------------------------------------------------------------
+// 원작 자료와 비교해서 고치기 (v4.35.0)
+//  - the whole source material is read next to the Description, in up to 4 parts at the same time
+//  - every finding names the sentence of the Description and the sentence of the material; the extension looks both up itself,
+//    so a finding whose proof is not in the material is shown unticked instead of being believed
+//  - the lorebook entries are compared the same way, every finding inside its own entry
+//  - only the ticked sentences change (same edits, backup and undo as "카드에 넣기")
+// ---------------------------------------------------------------------------
+
+const CMP_KINDS = {
+    틀림: 'the Description says something the material contradicts (fact, name, age, relationship, way of speaking, who did what, order of events)',
+    과장: 'a trait or habit is much stronger, milder, or shown more often or to more people than the material shows',
+    팬덤: 'a fan meme, joke or fan reading is written as if it were canon, while the material marks it as fan talk or shows otherwise',
+    빠짐: 'something the material shows clearly that changes how the character is played, and the Description does not say at all',
+};
+const CMP_NONE = '자료에 없음';
+const CMP_MISSING_MAX = 8;
+const CMP_NONE_MAX = 12;
+
+/** What is compared: the Description, or the lorebook entries. */
+const CMP_AT = {
+    desc: { save: 'canonCompare', run: 'cmp_run', apply: 'cmp_apply', result: 'cmp_result', label: 'Description' },
+    lore: { save: 'canonCompareLore', run: 'cmp_lore_run', apply: 'cmp_lore_apply', result: 'cmp_lore_result', label: '로어북' },
+};
+const CMP_LORE_CHARS = 24000; // entries in one request
+const CMP_LORE_CALLS = 8;     // AI calls per press; a bigger lorebook goes on with "이어서"
+
+/** Per place: { avatar, items, time, parts, read, lost } of the character on screen; lore also { seen, rest }. */
+const cmpView = { desc: null, lore: null };
+
+function compareSystem(cd, name, count, lore = false) {
+    const it = lore ? 'the entry' : 'the Description';
+    const kinds = Object.entries(CMP_KINDS).map(([k, v]) => `- ${k}: ${v.replace(/the Description/g, it)}`).join('\n');
+    return withCustom([
+        `You compare ${lore ? 'the lorebook entries' : 'the Description'} of a roleplay bot of ${name} with the source material of the original work, and write exact edits that make ${lore ? 'them' : 'it'} true to the material. You are a careful copy editor, not a rewriter: a sentence that agrees with the material is not touched.`,
+        `Go through ${lore ? 'every entry' : it} sentence by sentence and look each one up in the material. Then go through the material and look for what ${it} lacks. Kinds (use the Korean word):\n${kinds}`,
+        lore ? 'ENTRIES: each one starts with "#number name". It is about its own subject (a person, place, group, event, term), and only that subject belongs in it. An entry about an invented person, place or AU rule is the creator\'s own setting: leave it alone. Two entries with the same mistake need one <item> each. Do not write new entries.' : '',
+        count > 1 ? 'You see only ONE part of the material. Report 틀림, 과장 or 팬덤 only when this part itself shows it. What this part does not mention is not wrong.' : '',
+        `MATERIAL IS NOT ALL CANON: a wiki mixes story facts with jokes, memes and fan nicknames. Fan talk is never a reason to change ${it} or to add something.`,
+        'NOT A FINDING: a different wording of the same thing; an example line, gesture or everyday situation that fits the character; a translation or spelling choice; anything the creator decided (note, direction, cautions, own settings below); something that happens after the story timepoint, when one is given.',
+        lore ? `빠짐: at most ${CMP_MISSING_MAX} in all, and only a fact about the subject of that very entry that changes a scene when the entry comes up. No trivia, no plot summary.` : `빠짐: at most ${CMP_MISSING_MAX}, the most important first: how they speak and address people, what sets them off, a side that surprises people, a relationship that steers behavior. No trivia, no plot summary.`,
+        `${lore ? '<id>: the number of the entry.\n' : ''}<now>: the ONE sentence or line of ${it}, copied character by character, macros included, long enough to occur only once. For 빠짐: the line of ${it} the new sentence should come right after.`,
+        '<canon>: the ONE sentence of the material that proves it, copied character by character in its own language. Not a summary, not joined from two places. No such sentence means no finding.',
+        '<after>: for 틀림, 과장, 팬덤 the corrected <now>, changing only what is wrong and keeping its format and length; empty when the sentence should simply go. For 빠짐 one or two new sentences in the style of the lines around it: what sets it off, what {{char}} does or says, how strong it is. Never a retold scene, never a label such as "shy". Keep faults at the strength the material shows; do not make the character nicer.',
+        '<why>: one short plain Korean sentence: what differs.',
+        `<none>: statements of ${it} about concrete facts, events, people, habits or tastes that this material does not mention anywhere, copied character by character, one per line${lore ? ' as "#number | statement"' : ''}, at most ${CMP_NONE_MAX}. Not general behavior, not example lines, not the creator's own settings. Empty if there are none.`,
+        pasteLangRule(cd), caehGuide(cd), botTypeGuide(cd), NO_SHIP_RULE, userAsked(cd) ? USER_EDIT_RULE : USER_OFF_RULE,
+        'Nothing to report: leave the blocks empty. Output format (no markdown fences, no JSON):',
+        '<found>', '<item>', lore ? '<id></id>' : '', '<kind></kind>', '<now></now>', '<canon></canon>', '<why></why>', '<after></after>', '</item>', '</found>', '<none>', lore ? '#number | statement' : '- one statement per line', '</none>',
+    ].filter(Boolean).join('\n'), 'global');
+}
+
+/** One answer → { items, none, lost }. Every quote is looked up: the Description's in the Description, the proof in the material. */
+function readCompare(raw, { desc, source, names = {}, asked = false }) {
+    const pool = quoteKey(source);
+    const items = []; let lost = 0;
+    const block = pickTag(raw, 'found') || String(raw || '');
+    for (const [, t] of block.matchAll(/<item>([\s\S]*?)<\/item>/gi)) {
+        const kind = Object.keys(CMP_KINDS).find(k => pickTag(t, 'kind').includes(k));
+        if (!kind) continue;
+        const canon = pickTag(t, 'canon').replace(/^["“「『]+|["”」』]+$/g, '').trim();
+        const hit = cardSpot(desc, pickTag(t, 'now'), names);
+        const before = hit ? desc.slice(hit.at, hit.at + hit.len) : '';
+        const missing = kind === '빠짐';
+        const after = editUserOut(pickTag(t, 'after'), missing ? '' : before, asked).trim();
+        if ((!missing && !hit) || (missing && !after) || (!missing && sameText(after, before))) { lost++; continue; }
+        const key = quoteKey(canon);
+        const proven = key.length >= 6 && pool.includes(key);
+        items.push({ kind, before, at: hit ? hit.at : -1, how: missing ? (hit ? 'insert' : 'append') : 'replace', canon: truncate(canon, 400), proven, why: truncate(pickTag(t, 'why'), 300), after, on: proven });
+    }
+    const none = tagLines(raw, 'none').map(x => cardSpot(desc, x.replace(/^["“]+|["”]+$/g, ''), names)).filter(h => h && h.len >= 8).map(h => desc.slice(h.at, h.at + h.len));
+    return { items, none, lost };
+}
+
+/** One answer about several entries → Map(entry id → the same as readCompare). A wrong number is put right when only one entry has the sentence. */
+function readLoreCompare(raw, { batch, source, names = {}, asked = false }) {
+    const own = new Map(batch.map(x => [x.id, { found: [], none: [] }]));
+    const place = (id, quote, guess) => {
+        const x = batch.find(b => b.id === id);
+        if (x && (!guess || cardSpot(x.before, quote, names))) return x;
+        const has = guess ? batch.filter(b => cardSpot(b.before, quote, names)) : [];
+        return has.length === 1 ? has[0] : x;
+    };
+    let lost = 0;
+    const block = pickTag(raw, 'found') || String(raw || '');
+    for (const [whole, t] of block.matchAll(/<item>([\s\S]*?)<\/item>/gi)) {
+        const x = place(Number((pickTag(t, 'id').match(/\d+/) || [])[0]), pickTag(t, 'now'), !!pickTag(t, 'now'));
+        if (x) own.get(x.id).found.push(whole); else lost++;
+    }
+    for (const l of tagLines(raw, 'none')) {
+        const m = /^#?\s*(\d+)\s*[|:：]\s*(.+)$/.exec(l);
+        const x = m && place(Number(m[1]), m[2], true);
+        if (x) own.get(x.id).none.push(m[2]);
+    }
+    const out = new Map();
+    for (const x of batch) {
+        const o = own.get(x.id);
+        const r = readCompare(`<found>${o.found.join('\n')}</found>\n<none>\n${o.none.join('\n')}\n</none>`, { desc: x.before, source, names, asked });
+        lost += r.lost;
+        out.set(x.id, r);
+    }
+    return { entries: out, lost };
+}
+
+/** Entries in groups that fit one request. */
+function loreCmpBatches(items) {
+    const out = [];
+    let size = 0;
+    for (const x of items) {
+        if (!out.length || size + x.before.length > CMP_LORE_CHARS) { out.push([]); size = 0; }
+        out.at(-1).push(x);
+        size += x.before.length + 40;
+    }
+    return out;
+}
+
+/** Is this edit in the text now? Also false again after an undo. */
+function cmpIsIn(x, text, after = x.after.trim()) {
+    if (!after) return !text.includes(x.before);
+    return text.includes(after) && !(x.how === 'replace' && x.before.includes(after) && text.includes(x.before));
+}
+
+/** All parts together. One place in the Description gets one edit; "not in the material" counts only when every part says so. */
+function mergeCompare(list, desc) {
+    const taken = [];
+    const clash = (a, b) => taken.some(([x, y]) => a < y && x < b);
+    const found = list.flatMap(r => r.items);
+    const rank = (x) => (x.proven ? 0 : 1);
+    const fixes = found.filter(x => x.how === 'replace').sort((a, b) => rank(a) - rank(b)).filter(x => {
+        if (clash(x.at, x.at + x.before.length)) return false;
+        taken.push([x.at, x.at + x.before.length]);
+        return true;
+    });
+    const seen = new Set();
+    // a new sentence is anchored on a line; when that line itself changes, it goes to the end instead of missing its place
+    const adds = found.filter(x => x.how !== 'replace').sort((a, b) => rank(a) - rank(b)).filter(x => {
+        const k = quoteKey(x.canon) || quoteKey(x.after);
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+    }).slice(0, CMP_MISSING_MAX).map(x => (x.how === 'insert' && clash(x.at, x.at + x.before.length) ? { ...x, how: 'append', before: '' } : x));
+    const none = (list[0]?.none || []).filter(q => list.every(r => r.none.some(y => y.includes(q) || q.includes(y)))).filter((q, i, a) => a.indexOf(q) === i)
+        .map(q => ({ kind: CMP_NONE, before: q, at: desc.indexOf(q), how: 'replace', canon: '', proven: false, why: '원작 자료 어디에도 안 나와요. 내가 정한 설정이면 그대로 두세요.', after: '', on: false }))
+        .filter(x => x.at >= 0 && !clash(x.at, x.at + x.before.length));
+    return [...fixes.sort((a, b) => a.at - b.at), ...adds, ...none].map((x, i) => ({ ...x, id: `cmp${i + 1}` }));
+}
+
+/** The material and the creator's own decisions, the same for both places. */
+function cmpPrompt(cd, char, part, i, count, target) {
+    const mine = arr(cd.buildFacts?.rows).filter(r => r.src === 'mine' && r.on).map(r => `- ${r.text}`).join('\n');
+    return [
+        `[Character: ${char.name}]`,
+        cd.workTitle ? `[Work and version, named by the creator]\n${cd.workTitle}` : '',
+        timePointBlock(cd),
+        String(cd.authorNote || '').trim() ? `[Creator's note — deliberate settings, they win over the material]\n${truncate(cd.authorNote, 3000)}` : '',
+        mine ? `[The creator's own settings — they win over the material]\n${truncate(mine, 3000)}` : '',
+        `[Source material${count > 1 ? ` — part ${i + 1} of ${count}` : ''}]\n${part}`,
+        target,
+        'Now compare and write the output.',
+    ].filter(Boolean).join('\n\n');
+}
+
+async function askCompare(system, prompt) {
+    const raw = await requestTagged({ system, prompt, maxTokens: 9000, lastTag: 'none', label: '🔎 원작 자료와 비교하는 중…' });
+    if (stopRequested) throw new Error('중단됨');
+    if (!/<(?:found|item|none)>/i.test(raw)) throw new Error('비교 결과가 비어 있어요');
+    return raw;
+}
+
+async function compareDesc(char, cd, parts) {
+    const desc = rawCardValue(char, 'description');
+    const asked = userAsked(cd);
+    const system = compareSystem(cd, char.name, parts.length);
+    const answers = await together('🔎 Description을 원작 자료와 비교하는 중…', parts.map((part, i) => async () => readCompare(
+        await askCompare(system, cmpPrompt(cd, char, part, i, parts.length, `[Description of the bot]\n${desc}`)),
+        { desc, source: part, names: quoteNames(), asked })));
+    const got = answers.filter(x => x.v).map(x => x.v);
+    if (!got.length) throw answers.find(x => x.e)?.e || new Error('비교 결과가 비어 있어요');
+    if (got.length < parts.length) for (const r of got) r.none = []; // an unread part may hold it
+    return { items: mergeCompare(got, desc).map(x => ({ ...x, after: charNameToMacro(x.after, char) })), parts: parts.length, read: got.length, lost: got.reduce((n, r) => n + r.lost, 0) };
+}
+
+/** → the result, or null when there is nothing to compare or the creator said no. old = the result this one goes on from. */
+async function compareLore(char, cd, parts, old) {
+    const found = await loreFitEntries(char);
+    if (!found.items.length) {
+        toastr.warning(found.embedded ? '로어북이 카드 안에만 들어 있어서 고칠 수 없어요. 실리태번 캐릭터 편집 화면의 🌐 버튼으로 가져와 연결한 뒤 다시 눌러 주세요.' : '이 캐릭터에 연결된 로어북 항목이 없어요.');
+        return null;
+    }
+    const seen = new Set(arr(old?.seen));
+    const todo = found.items.filter(x => !seen.has(fitId(x)));
+    if (!todo.length) { toastr.info('남은 항목이 없어요. 모두 비교했어요.'); return { ...old, rest: 0 }; }
+    const batches = loreCmpBatches(todo);
+    const now = batches.slice(0, Math.max(1, Math.floor(CMP_LORE_CALLS / parts.length)));
+    const c = ctx();
+    if (!old && c.callGenericPopup) {
+        const ok = saidYes(await c.callGenericPopup(`<h3>로어북을 원작과 비교할까요?</h3><p>항목 ${todo.length}개를 원작 자료와 비교해요. AI를 <b>${now.length * parts.length}번</b> 불러요${batches.length > now.length ? `(먼저 ${now.flat().length}개, 나머지는 이어서 할 수 있어요)` : ''}.</p><p>결과를 보여 주기만 하고, 로어북은 <b>넣기</b>를 눌러야 바뀌어요.</p>`, c.POPUP_TYPE.CONFIRM, '', { okButton: '비교하기', cancelButton: '그만두기' }));
+        if (!ok) return null;
+    }
+    const asked = userAsked(cd);
+    const system = compareSystem(cd, char.name, parts.length, true);
+    const jobs = now.flatMap(batch => parts.map((part, i) => ({ batch, part, i })));
+    const answers = await together('🔎 로어북을 원작 자료와 비교하는 중…', jobs.map(({ batch, part, i }) => async () => readLoreCompare(
+        await askCompare(system, cmpPrompt(cd, char, part, i, parts.length, `[Lorebook entries]\n${batch.map(x => `#${x.id} ${x.name}\n${x.before}`).join('\n\n')}`)),
+        { batch, source: part, names: quoteNames(), asked })));
+    if (!answers.some(x => x.v)) throw answers.find(x => x.e)?.e || new Error('비교 결과가 비어 있어요');
+    const items = [...arr(old?.items)];
+    let lost = old?.lost || 0; let read = old?.read || 0; let calls = old?.parts || 0;
+    let n = Math.max(0, ...items.map(x => Number(String(x.id).slice(4)) || 0));
+    for (const batch of now) {
+        const got = answers.filter((x, k) => jobs[k].batch === batch && x.v).map(x => x.v);
+        if (!got.length) continue; // these entries stay for "이어서"
+        calls += parts.length; read += got.length;
+        lost += got.reduce((s, r) => s + r.lost, 0);
+        for (const x of batch) {
+            seen.add(fitId(x));
+            const list = got.map(r => r.entries.get(x.id));
+            if (got.length < parts.length) for (const r of list) r.none = [];
+            for (const it of mergeCompare(list, x.before)) items.push({ ...it, id: `lore${++n}`, after: charNameToMacro(it.after, char), world: x.book, uid: x.uid, name: x.name });
+        }
+    }
+    return { items, parts: calls, read, lost, seen: [...seen], rest: found.items.filter(x => !seen.has(fitId(x))).length };
+}
+
+async function runCompare(at = 'desc', { more = false } = {}) {
+    if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
+    const char = getCurrentCharacter();
+    if (!char) { btError('1:1 캐릭터 채팅을 열어주세요'); return; }
+    const A = CMP_AT[at];
+    const old = more && cmpView[at]?.avatar === char.avatar ? cmpView[at] : null;
+    running = true; // before the first wait: no second press meanwhile
+    stopRequested = false;
+    updateRunState();
+    try {
+        const cd = await loadCharData(char);
+        const ref = String(cd.refText || '').trim();
+        if (at === 'desc' && !rawCardValue(char, 'description').trim()) { toastr.warning('Description이 비어 있어요'); return; }
+        if (ref.length < 100) {
+            toastr.warning(arr(cd.urls).length ? '링크만 있고 본문이 없어요. 준비 탭의 원작 자료에서 본문을 먼저 가져와 주세요.' : '준비 탭의 원작 자료에 위키 링크나 글을 먼저 넣어 주세요.');
+            return;
+        }
+        const parts = splitSource(ref);
+        const got = at === 'lore' ? await compareLore(char, cd, parts, old) : await compareDesc(char, cd, parts);
+        if (!got) return;
+        const result = { ...got, time: Date.now() };
+        delete result.avatar;
+        const saved = await loadCharData(char);
+        saved[A.save] = result;
+        await saveCharData(char, saved);
+        if (getCurrentCharacter()?.avatar !== char.avatar) { setStatus('✅ 원작 비교를 끝내고 저장했어요. 그 캐릭터를 열면 보여요'); return; }
+        cmpView[at] = { avatar: char.avatar, ...result };
+        await renderCompare();
+        setStatus(result.items.length ? `✅ ${A.label} 원작 비교 끝 — 볼 곳 ${result.items.length}군데` : `✅ ${A.label} 원작 비교 끝 — 다른 곳을 못 찾았어요`);
+        setMinimized(false);
+        scrollPanelTo($id(A.result));
+    } catch (e) {
+        console.error(LOG, e);
+        setStatus(e.message === '중단됨' ? '⏹ 원작 비교를 멈췄어요' : `❌ 원작 비교 실패: ${e.message}`);
+        if (e.message !== '중단됨') btError(`원작 비교 실패: ${e.message}`);
+    } finally {
+        running = false;
+        updateRunState();
+        renderCompare();
+    }
+}
+
+async function saveCompare(at) {
+    const char = getCurrentCharacter();
+    const v = cmpView[at];
+    if (!v || v.avatar !== char?.avatar) return;
+    const data = { ...v };
+    delete data.avatar;
+    const cd = await loadCharData(char);
+    cd[CMP_AT[at].save] = data;
+    await saveCharData(char, cd);
+}
+
+/** The text each of these edits belongs to, as it is now: item → text (null = the entry is gone). */
+async function cmpTexts(char, at, items) {
+    if (at === 'desc') { const d = rawCardValue(char, 'description'); return () => d; }
+    const books = new Map();
+    for (const w of new Set(items.map(x => x.world))) books.set(w, await loadWorld(w).catch(() => null));
+    return (x) => { const e = books.get(x.world)?.entries?.[x.uid]; return e ? String(e.content || '') : null; };
+}
+
+const cmpAfter = (x, char) => userNameToMacro(x.after.trim(), char).text;
+
+/** Puts the ticked edits into the Description or the lorebook as one change. */
+async function applyCompare(at) {
+    const char = getCurrentCharacter();
+    const v = cmpView[at];
+    if (!char || !v || v.avatar !== char.avatar) return;
+    if (running || verifying || planBusy) { toastr.warning('지금 하는 작업이 끝난 뒤에 눌러 주세요'); return; }
+    if (ctx().menuType === 'create') { toastr.warning('새 캐릭터 만들기 화면에서는 적용할 수 없어요'); return; }
+    if (at === 'desc' && !editorBelongsTo(char)) { toastr.warning(editorProblem()); return; }
+    const picked = v.items.filter(x => x.on && !x.done && (x.how === 'replace' || x.after.trim()));
+    if (!picked.length) { toastr.warning('넣을 것을 하나 이상 체크해 주세요'); return; }
+    planBusy = true;
+    try {
+        if (!await settleOpenChange(char)) return;
+        if (getCurrentCharacter()?.avatar !== char.avatar) { toastr.warning('그사이 캐릭터가 바뀌어서 넣지 않았어요'); return; }
+        try {
+            // new sentences first: their anchor line may be next to one that changes
+            const order = [...picked].sort((a, b) => (a.how === 'replace') - (b.how === 'replace'));
+            const edits = order.map(x => ({ ids: [x.id], ...(at === 'lore' ? { kind: 'lore-edit', world: x.world, uid: x.uid, name: x.name } : { kind: 'field', field: 'description' }), how: x.how, before: x.before, after: cmpAfter(x, char) }));
+            await commitEdits(char, edits, picked.map(x => ({ id: x.id, text: `원작 비교 · ${x.kind}: ${truncate(x.why || x.before, 80)}` })), false, { crit: false, tag: '원작 비교' });
+        } finally { // also when it stopped halfway: what is in stays marked
+            const textOf = await cmpTexts(char, at, picked);
+            for (const x of picked) { const t = textOf(x); x.done = t !== null && cmpIsIn(x, t, cmpAfter(x, char)); }
+        }
+        runDoctorLocal(true);
+    } catch (e) {
+        console.error(LOG, e);
+        btError(`적용 실패: ${e.message}`);
+    } finally {
+        planBusy = false;
+        await saveCompare(at);
+        renderCompare();
+    }
+}
+
+// --- UI ---
+
+function compareCardHtml() {
+    return `
+      <section class="bt-card" id="bt_cmp_card">
+        ${cardHead('Canon', '원작과 비교해서 고치기', 'Description이나 로어북을 원작 자료와 한 문장씩 맞춰 봐요. 틀린 곳, 과장된 곳, 팬덤 밈, 빠진 것을 찾아서 고칠 문장까지 보여 줘요.')}
+        <div class="bt-actions">
+          <button type="button" id="bt_cmp_run" class="bt-btn bt-btn-primary">${ico('book-open')}<span>Description 비교</span></button>
+          <button type="button" id="bt_cmp_lore_run" class="bt-btn bt-btn-primary">${ico('book')}<span>로어북 비교</span></button>
+        </div>
+        <p class="bt-note" id="bt_cmp_note"></p>
+      </section>
+      <div id="bt_cmp_result" class="bt-result"></div>
+      <div id="bt_cmp_lore_result" class="bt-result"></div>`;
+}
+
+function compareItemHtml(x, i) {
+    const lab = x.how === 'replace' ? '바꾼 뒤' : '넣을 문장';
+    return `
+      <article class="bt-cmp-item${x.done ? ' done' : ''}" data-i="${i}">
+        <div class="bt-cmp-head">
+          <label class="bt-fixcheck"><input type="checkbox" class="bt-cmp-on" ${x.on && !x.done ? 'checked' : ''} ${x.done ? 'disabled' : ''}><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span><b>${escapeHtml(x.kind)}</b></label>
+          ${x.done ? '<small>넣었어요</small>' : x.how === 'append' ? '<small>맨 끝에 넣기</small>' : ''}
+        </div>
+        ${x.name ? `<p class="bt-cmp-entry">${ico('book')} ${escapeHtml(x.name)}</p>` : ''}
+        ${x.why ? `<p>${escapeHtml(x.why)}</p>` : ''}
+        ${x.canon ? `<div class="bt-cmp-row"><span>원작 자료</span><p>${escapeHtml(x.canon)}</p></div>` : ''}
+        ${x.canon && !x.proven ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} 이 근거 문장이 원작 자료에 그대로 있지 않아요. 맞는지 보고 체크해 주세요.</p>` : ''}
+        ${x.before ? `<div class="bt-cmp-row"><span>${x.how === 'replace' ? '지금' : '이 문장 뒤에'}</span><p>${escapeHtml(x.before)}</p></div>` : ''}
+        <label class="bt-cmp-row"><span>${lab}</span><textarea class="bt-input bt-cmp-after" rows="${Math.min(7, Math.max(2, Math.ceil(x.after.length / 50)))}" ${x.how === 'replace' ? 'placeholder="비워 두면 위 문장을 빼요"' : ''} ${x.done ? 'disabled' : ''}>${escapeHtml(x.after)}</textarea></label>
+      </article>`;
+}
+
+async function renderCompare() {
+    const note = $id('cmp_note');
+    if (!note) return;
+    const char = getCurrentCharacter();
+    const cd = char ? await loadCharData(char) : null;
+    if (getCurrentCharacter()?.avatar !== char?.avatar) return;
+    const len = String(cd?.refText || '').trim().length;
+    note.innerHTML = len >= 100 ? `원작 자료 ${len.toLocaleString()}자를 끝까지 봐요 · Description은 AI ${splitSource(cd.refText).length}번, 로어북은 누르면 횟수를 먼저 알려 줘요. 로어북은 이 캐릭터에 연결된 것만 봐요.`
+        : '원작 자료가 비어 있어요. <button type="button" class="bt-linkbtn" data-bt-go="focus:bt_urls">원작 자료 넣으러 가기</button>';
+    for (const at of Object.keys(CMP_AT)) await renderCompareAt(at, char);
+}
+
+async function renderCompareAt(at, char) {
+    const A = CMP_AT[at];
+    const el = $id(A.result);
+    const v = cmpView[at];
+    if (!el) return;
+    if (!v || v.avatar !== char?.avatar) { el.innerHTML = ''; return; }
+    // undone from the log (or rewritten by hand): it can be put in again
+    const done = v.items.filter(x => x.done);
+    if (done.length) {
+        const textOf = await cmpTexts(char, at, done);
+        for (const x of done) { const t = textOf(x); if (t !== null && !cmpIsIn(x, t, cmpAfter(x, char))) x.done = false; }
+        if (getCurrentCharacter()?.avatar !== char.avatar || cmpView[at] !== v) return;
+    }
+    const left = v.items.filter(x => !x.done).length;
+    const count = () => v.items.filter(x => x.on && !x.done).length;
+    el.innerHTML = `
+      <section class="bt-card">
+        ${cardHead('Result', `${A.label}: ${v.items.length ? `볼 곳 ${v.items.length}군데` : '다른 곳을 못 찾았어요'}`, at === 'lore' ? `항목 ${arr(v.seen).length}개 비교 · ${new Date(v.time).toLocaleString()}` : new Date(v.time).toLocaleString())}
+        ${v.read < v.parts ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} ${at === 'lore' ? `비교 ${v.parts}번 중 ${v.read}번만 끝나서` : `자료 ${v.parts}부분 중 ${v.read}부분만 비교해서`} 놓친 곳이 있을 수 있어요. 비교 버튼을 다시 누르면 처음부터 다시 봐요.</p>` : ''}
+        ${v.items.length ? '<p class="bt-lead">근거를 자료에서 찾은 것만 미리 체크해 뒀어요. 문장은 바로 고쳐도 돼요. 체크 안 한 문장은 안 바뀌어요.</p>' : ''}
+        <div class="bt-cmp-list">${v.items.map(compareItemHtml).join('')}</div>
+        ${v.lost ? `<p class="bt-note">${A.label}에서 자리를 못 찾은 지적 ${v.lost}개는 뺐어요.</p>` : ''}
+        ${left ? `<div class="bt-actions"><button type="button" id="bt_${A.apply}" class="bt-btn bt-btn-primary bt-btn-wide">${ico('file-import')}<span></span></button></div>
+        <p class="bt-note">원래 글은 백업돼요. <b>적용 기록</b>에서 되돌리거나 고치기 전·후를 비교할 수 있어요.</p>` : ''}
+        ${v.rest ? `<div class="bt-actions"><button type="button" class="bt-btn bt-btn-wide bt-cmp-more">${ico('forward')}<span>남은 항목 ${v.rest}개 이어서 비교</span></button></div>` : ''}
+      </section>`;
+    const btn = $id(A.apply);
+    const label = () => { if (btn) { btn.querySelector('span').textContent = `체크한 ${count()}개 ${A.label}에 넣기`; btn.classList.toggle('disabled', running || !count()); } };
+    label();
+    el.querySelectorAll('.bt-cmp-item').forEach(row => {
+        const x = v.items[Number(row.dataset.i)];
+        row.querySelector('.bt-cmp-on').addEventListener('change', (e) => { x.on = e.target.checked; label(); saveCompare(at); });
+        const ta = row.querySelector('.bt-cmp-after');
+        ta.addEventListener('input', () => { x.after = ta.value; });
+        ta.addEventListener('change', () => saveCompare(at));
+    });
+    btn?.addEventListener('click', () => applyCompare(at));
+    el.querySelector('.bt-cmp-more')?.addEventListener('click', () => runCompare(at, { more: true }));
+}
+
+function renderCompareForChar(cd) {
+    const char = getCurrentCharacter();
+    for (const [at, A] of Object.entries(CMP_AT)) cmpView[at] = char && cd?.[A.save] ? { avatar: char.avatar, ...cd[A.save] } : null;
+    renderCompare();
+}
+
+function bindCompare() {
+    for (const [at, A] of Object.entries(CMP_AT)) $id(A.run)?.addEventListener('click', () => runCompare(at));
 }
 // ---------------------------------------------------------------------------
 // NSFW profile (NSFW 프로필)

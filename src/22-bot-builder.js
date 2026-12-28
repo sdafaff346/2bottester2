@@ -61,6 +61,8 @@ function buildCardHtml() {
       <section class="bt-card" id="bt_build_card">
         ${cardHead('Build', 'Description 만들기')}
         ${field('작품·판본', '<input id="bt_build_work" class="bt-input" type="text" maxlength="120" placeholder="예) 작품 이름 (원작 만화 / 애니 / 영화판)">')}
+        ${field('캐릭터 언어', `<select id="bt_build_origin" class="bt-input">${Object.entries(SOURCE_LANG).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>`, '이름·고유명사를 쓸 언어')}
+        <p class="bt-note">설명은 항상 영어로 써요. 한국어가 아닌 이름은 처음 나올 때만 한국어를 괄호로 붙여요. 예) John Smith(존 스미스)</p>
         ${field('틀', `<input id="bt_build_filter" class="bt-input bt-build-filter" type="search" placeholder="내 봇 이름으로 찾기">
             <select id="bt_build_ref" class="bt-input"></select>`, '형식만 따라 해요')}
         <div id="bt_build_refinfo" class="bt-build-refinfo"></div>
@@ -73,6 +75,7 @@ function buildCardHtml() {
           </div>
           ${field('길이', `<select id="bt_build_len" class="bt-input">${Object.entries(BUILD_LENS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>`, '기본 틀이면 보통')}
           ${field('추가 요청', '<textarea id="bt_build_req" class="bt-input" rows="2" placeholder="예) 말투 부분을 자세히 / 현대 AU 기준으로 / 외모는 짧게"></textarea>', '선택')}
+          <p class="bt-note">{{user}} 이야기는 여기나 캐해 방향·제작자 메모에 직접 적었을 때만 써요.</p>
           <details class="bt-disclosure bt-disclosure-sm" id="bt_build_mywrap"><summary><span>내 틀 저장하기</span>${ico('chevron-down')}</summary>
             <div class="bt-stack">
               <input id="bt_build_myname" class="bt-input" type="text" maxlength="40" placeholder="틀 이름 (예: 내 규칙형)">
@@ -86,7 +89,7 @@ function buildCardHtml() {
           <ol class="bt-howto">
             <li><b>사실표</b>가 나와요. 틀린 줄을 고치고 넣을 줄만 체크해요.</li>
             <li><b>캐해</b>나 <b>어울리는 답장</b>을 골라요. 안 골라도 되지만, 고르면 더 원하는 대로 나와요.</li>
-            <li><b>Description</b>을 써요. 내용은 체크한 사실에서만 가져오고, 글은 영어예요. 이름·고유명사와 따옴표 속 대사만 원래 말로 남아요.</li>
+            <li><b>Description</b>을 써요. 내용은 체크한 사실에서만 가져오고, 글은 영어예요. 이름·고유명사는 <b>캐릭터 언어</b>에서 고른 말로 쓰고, 따옴표 속 대사는 채팅에서 쓰는 말로 남아요.</li>
             <li>원하면 장면 시험이나 검수를 하고, <b>로어북</b>까지 이어서 만들어요.</li>
           </ol>
           <p class="bt-note">캐해부터는 단계마다 AI를 1번쯤 불러요(장면 시험은 4번 이상). 첫 메시지·예시 대화·고급 정의는 만들지 않아요. 카드에 넣기 전 Description은 백업돼서 <b>도구 → 적용 기록</b>에서 되돌릴 수 있어요.</p>
@@ -218,6 +221,7 @@ async function fillBuildUI() {
     $id('build_len').value = BUILD_LENS[s.buildLen] ? s.buildLen : 'ref';
     await refreshBuildSources({ reset: true });
     if ($id('build_work')) $id('build_work').value = char ? (await loadCharData(char)).workTitle || '' : '';
+    if ($id('build_origin')) $id('build_origin').value = $id('sourcelang').value;
     renderBuildRef();
     if ($id('build_lore')) $id('build_lore').checked = s.buildLore !== false;
     renderBuildMore();
@@ -664,7 +668,9 @@ async function runWrite() {
             : Math.round(tplTok * ({ ref: 1, short: 0.6, long: 1.5 }[len] || 1)) + (must.length + (nsfw ? 1 : 0)) * 120;
         const lostNsfw = !nsfw && m.useCur && hasNsfwPaste(m.cur, cd);
         const nsfwProfiles = nsfw ? buildNsfwProfiles(cd) : [];
-        const system = withCustom([
+        const asked = userAsked(cd, req);
+        const userOff = !nsfw && !asked;
+        const system = withCustom(userRules(userOff, [
             'You write ONLY the Description field of a SillyTavern character card for a fan-made roleplay bot (2차 창작) about an existing character. Never write a first message, greetings, example dialogue, personality or scenario fields, or system prompts.',
             fmtText
                 ? 'FORMAT: copy the FORMAT of the reference description exactly — section order and headings, markup style (brackets, W++, markdown, tags, bullets vs prose), how traits, speech, relationships and behavior are written, sentence length and density, and how {{char}}/{{user}} are used. Its LANGUAGE is not part of the format: headings and text come out in English. NEVER copy its content: no names, traits, lines, settings or relationships from the reference character. If a section does not apply to this character, drop it; if the material has something important the format has no place for, put it in the closest section in the same style.'
@@ -690,7 +696,7 @@ async function runWrite() {
             '<guessed>', '- one line per (inferred) or fan-interpretation line you used (in Korean); leave empty if none', '</guessed>',
             '<missing>', '- one line per section you could not fill because the sheet lacked it (in Korean); leave empty if none', '</missing>',
             '<description>', 'the full Description text', '</description>',
-        ].filter(Boolean).join('\n'), 'diet');
+        ].filter(Boolean).join('\n'), { asked }), 'diet');
         const prompt = [
             fmtText ? `[Reference description — FORMAT ONLY, do not use its content]\n${truncate(fmtText, 9000)}` : '',
             `[Character to write: ${char.name}]`,
@@ -703,11 +709,12 @@ async function runWrite() {
         ].filter(Boolean).join('\n\n');
         const maxTokens = Math.max(6000, Math.round(targetTok * 2.5) + 3000);
         const raw = await requestTagged({ system, prompt, maxTokens, lastTag: 'description', label: '✍️ 봇 만들기 · Description 쓰는 중…' });
-        const text = charNameToMacro(await toEnglishText(pickTag(raw, 'description'), cd), char, { whole: true });
+        let text = charNameToMacro(await toEnglishText(pickTag(raw, 'description'), cd), char, { whole: true });
+        if (userOff) text = userOutOfText(text).text;
         if (!text) throw new Error('Description 결과가 비어 있어요');
         if (getCurrentCharacter()?.avatar !== char.avatar) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
         const after = await countTokens(text).catch(() => 0);
-        const checkOpts = { must, nsfw, targetTok, lostNsfw, english: true };
+        const checkOpts = { must, nsfw, targetTok, lostNsfw, english: true, userOff };
         const grounds = [
             m.caeh, chosenDirectionBlock(cd), pickedRepliesBlock(cd), botTypeGuide(cd), timePointBlock(cd),
             req ? `[Creator's extra request]\n${req}` : '',
@@ -742,6 +749,7 @@ async function runWrite() {
 
 /** Puts a fixed version into the result. A run that finds nothing keeps the version fixed earlier (v4.18.0). */
 async function takeFixed(r, { issues, fixed, from }) {
+    if (fixed && r.checkOpts?.userOff) fixed = userOutOfText(fixed).text;
     const old = r.review?.fixed ? r.review : null;
     const same = !fixed || fixed.trim() === (r.view === 'fixed' && old ? old.fixed : r.text).trim();
     if (same) { r.review = { ...(old || { fixed: '', tok: 0, checks: [] }), issues: [], from }; return; }
@@ -769,7 +777,7 @@ async function runReview() {
             `[Description to review]\n${r.view === 'fixed' && r.review?.fixed ? r.review.fixed : r.text}`,
             'Now review and fix.',
         ].filter(Boolean).join('\n\n');
-        const raw = await requestTagged({ system: buildReviewSystem(), prompt, maxTokens: Math.max(6000, Math.round((r.after || 1000) * 2.5) + 2500), lastTag: 'fixed', label: '🔎 봇 만들기 · 검수하는 중…' });
+        const raw = await requestTagged({ system: buildReviewSystem(!!r.checkOpts?.userOff), prompt, maxTokens: Math.max(6000, Math.round((r.after || 1000) * 2.5) + 2500), lastTag: 'fixed', label: '🔎 봇 만들기 · 검수하는 중…' });
         if (getCurrentCharacter()?.avatar !== char.avatar || buildResult !== r) throw new Error('캐릭터가 바뀌어서 결과를 버렸어요');
         const fixed = charNameToMacro(pickTag(raw, 'fixed'), char, { whole: true });
         const issues = tagLines(raw, 'issues');
@@ -883,6 +891,17 @@ function bindBuildUI() {
     $id('build_nsfw')?.addEventListener('change', () => { const s = getSettings(); if (s.nsfwOn) { s.buildNsfw = $id('build_nsfw').checked; saveSettings(); } });
     $id('build_lore')?.addEventListener('change', () => { getSettings().buildLore = $id('build_lore').checked; saveSettings(); });
     document.querySelector('#bt_build_sources input[value="know"]')?.addEventListener('change', (ev) => { getSettings().buildKnow = ev.target.checked; saveSettings(); });
+    // the same setting as in 캐해 방향: both boxes always show one value
+    $id('build_origin')?.addEventListener('change', async () => {
+        const char = getCurrentCharacter();
+        if (!char) return;
+        const v = $id('build_origin').value;
+        $id('sourcelang').value = v;
+        const cd = await loadCharData(char);
+        cd.sourceLang = v;
+        await saveCharData(char, cd, { hand: ['sourceLang'] });
+    });
+    $id('sourcelang').addEventListener('change', () => { if ($id('build_origin')) $id('build_origin').value = $id('sourcelang').value; });
     $id('build_work')?.addEventListener('change', async () => {
         const char = getCurrentCharacter();
         if (!char) return;

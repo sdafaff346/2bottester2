@@ -4,14 +4,19 @@
 
 const VOICE_VERSIONS = {
     ja: { label: '일본어 원작', code: 'JA', lang: '日本語', desc: 'Japanese original (source text)' },
+    zh: { label: '중국어 원작', code: 'ZH', lang: '简体中文', desc: 'Chinese original (source text, Simplified Chinese)' },
     en_us: { label: '미국식 영어', code: 'US', lang: 'American English', desc: 'American English (official English localization if it exists)' },
     en_gb: { label: '영국식 영어', code: 'UK', lang: 'British English', desc: 'British English (UK release if it differs; otherwise how the character would naturally sound in British English)' },
     ko_official: { label: '한국어 정발', code: 'KO', lang: '한국어', desc: 'Korean official licensed translation (정발본)' },
 };
 
-const FANON_LANGS = { ja: '일본 팬덤', en: '영어권 팬덤', ko: '한국 팬덤' };
+const FANON_LANGS = { ja: '일본 팬덤', zh: '중국 팬덤', en: '영어권 팬덤', ko: '한국 팬덤' };
 
-const emptyNames = () => ({ ja: '', en: '', ko: '', seriesJa: '', seriesEn: '', seriesKo: '' });
+const emptyNames = () => ({ ja: '', en: '', ko: '', zh: '', seriesJa: '', seriesEn: '', seriesKo: '', seriesZh: '' });
+
+/** v4.35.0: a Chinese character gets the Chinese original in place of the Japanese one, so the job stays the same size. */
+const isZhWork = (cd) => sourceOrigin(cd) === 'zh';
+const voiceVersionsFor = (cd) => Object.keys(VOICE_VERSIONS).filter(v => v !== (isZhWork(cd) ? 'ja' : 'zh'));
 
 // ---------- Web search (no links needed from the user) ----------
 
@@ -91,21 +96,32 @@ async function redditResearch(query) {
     return out;
 }
 
-function buildResearchQueries(n) {
+function buildResearchQueries(n, zhWork = false) {
     const q = [];
     const add = (group, query) => { if (query.replace(/["\s]/g, '').length > 2) q.push({ group, query }); };
     const ja = n.ja || n.ko || n.en;
-    const en = n.en || n.ja;
-    const ko = n.ko || n.ja;
+    const zh = n.zh || n.en || n.ko;
+    const en = n.en || (zhWork ? n.zh : n.ja);
+    const ko = n.ko || (zhWork ? n.zh : n.ja);
     // speech
-    add('speech-ja', `${ja} ${n.seriesJa} 口調 一人称 台詞`);
-    add('speech-ja', `${ja} ${n.seriesJa} 方言 喋り方`);
+    if (zhWork) {
+        add('speech-zh', `${zh} ${n.seriesZh || ''} 台词 语录 口头禅`);
+        add('speech-zh', `${zh} ${n.seriesZh || ''} 说话方式 自称 语气`);
+    } else {
+        add('speech-ja', `${ja} ${n.seriesJa} 口調 一人称 台詞`);
+        add('speech-ja', `${ja} ${n.seriesJa} 方言 喋り方`);
+    }
     add('speech-en', `${en} ${n.seriesEn} quotes`);
     add('speech-en', `${en} ${n.seriesEn} dub voice accent English`);
     add('speech-ko', `${ko} ${n.seriesKo} 말투 정발 대사`);
     // fanon
-    add('fanon-ja', `${ja} 解釈 性格 site:x.com -カプ -CP -夢 -受け -攻め`);
-    add('fanon-ja', `${ja} ${n.seriesJa} 性格 解釈 考察 -カプ -CP -夢`);
+    if (zhWork) {
+        add('fanon-zh', `${zh} ${n.seriesZh || ''} 性格 分析 解读 -CP -同人文`);
+        add('fanon-zh', `${zh} 人物 性格 理解 -CP -攻受`);
+    } else {
+        add('fanon-ja', `${ja} 解釈 性格 site:x.com -カプ -CP -夢 -受け -攻め`);
+        add('fanon-ja', `${ja} ${n.seriesJa} 性格 解釈 考察 -カプ -CP -夢`);
+    }
     add('fanon-en', `${en} ${n.seriesEn} fanon characterization personality -ship -shipping -x`);
     add('fanon-en', `${en} personality site:x.com -ship -shipping`);
     add('fanon-ko', `${ko} 캐해 성격 site:x.com -커플링 -컾 -공수 -드림`);
@@ -113,8 +129,8 @@ function buildResearchQueries(n) {
     return q;
 }
 
-async function runResearch(names) {
-    const queries = buildResearchQueries(names);
+async function runResearch(names, zhWork = false) {
+    const queries = buildResearchQueries(names, zhWork);
     const jobs = queries.map(({ group, query }) => () => webSearch(query).then(r => ({ group, query, results: r })));
     if (names.en) {
         jobs.push(() => redditResearch(`${names.en} ${names.seriesEn}`.trim()).then(r => ({ group: 'fanon-reddit', query: 'reddit', results: r })));
@@ -185,7 +201,7 @@ async function autofillNames(char, charData) {
         `[Card description excerpt]\n${truncate(char.description || '', 1500)}`,
         charData.refText ? `[Reference excerpt]\n${gradingRef(charData, getCurrentCharacter()?.name, 4000)}` : '',
         'Identify the ORIGINAL character this fan-made bot is based on. Return:',
-        '{"ja":"<Japanese name in original script, e.g. 白布賢二郎>","en":"<official English name>","ko":"<official Korean name>","seriesJa":"<series title in Japanese>","seriesEn":"<series title in English>","seriesKo":"<series title in Korean>"}',
+        '{"ja":"<Japanese name in original script, e.g. 白布賢二郎>","en":"<official English name>","ko":"<official Korean name>","zh":"<Simplified Chinese name>","origin":"<country the work comes from: ja | en | ko | zh | other>","seriesJa":"<series title in Japanese>","seriesEn":"<series title in English>","seriesKo":"<series title in Korean>","seriesZh":"<series title in Simplified Chinese>"}',
         'If the work is not Japanese, still fill each language with the official/common name. Use "" if unknown.',
     ].filter(Boolean).join('\n\n');
     const data = await requestJson({ system, prompt, profileId: s.evalProfile, maxTokens: 4000, label: '✨ 캐릭터 이름 확인 중…' });
@@ -223,23 +239,24 @@ async function buildVoiceProfile() {
     running = true;
     updateRunState();
     try {
-        if (!charData.names.ja && !charData.names.en && !charData.names.ko) {
+        if (!charData.names.ja && !charData.names.en && !charData.names.ko && !charData.names.zh) {
             charData.names = await withTimer('✨ 캐릭터 이름 자동 확인 중…', autofillNames(char, charData));
             if (isOpenChar(char)) writeNamesToUI(charData.names);
         }
 
         let research = { text: '', sources: [], okCount: 0, total: 0 };
         if (s.fanonSearch) {
-            research = await runResearch(charData.names); // shows its own progress and skip button
+            research = await runResearch(charData.names, isZhWork(charData)); // shows its own progress and skip button
         }
 
-        const versions = Object.keys(VOICE_VERSIONS);
+        const versions = voiceVersionsFor(charData);
+        const home = isZhWork(charData) ? 'zh' : 'ja';
         const locks = charData.voiceProfile?.locks || {};
         const system = [
             'You are a localization expert and fandom analyst for anime/manga/game characters.',
             'Build a reference sheet of HOW a character talks in each language version and WHAT their personality is, both canon and fanon (fan interpretation).',
             'Priority of evidence: (1) the provided reference material, (2) the provided web search snippets, (3) your own knowledge. Never invent official lines; if unsure, lower "confidence" and say so.',
-            'Pay special attention to dialects (e.g. 関西弁, 博多弁, 東北弁), unusual first-person pronouns, keigo, verbal tics and catchphrases, and how translators rendered them (e.g. 関西弁 → 경상도/전라도 사투리 in Korean, Southern/regional accent in English).',
+            'Pay special attention to dialects (e.g. 関西弁, 博多弁, 東北弁; Chinese regional speech), classical or martial-arts-novel Chinese (在下, 本座), unusual first-person pronouns, keigo, verbal tics and catchphrases, and how translators rendered them (e.g. 関西弁 → 경상도/전라도 사투리 in Korean, Southern/regional accent in English).',
             'For en_gb: if there is no separate UK localization, say so in "dialect"/"register" and describe how the character should sound in natural British English (vocabulary, spelling), keeping the same personality.',
             'Fanon = how fans on X/Twitter, Reddit, pixiv etc. commonly interpret the character\'s PERSONALITY (popular headcanons about temperament, habits, attitude, memes, exaggerations). Separate it clearly from canon and list where fanon diverges from canon.',
             NO_SHIP_RULE + ' Ignore any search snippet about couplings. For canon relationships describe only the in-story bond (teammate, senior, rival, family), never romance between fans\' pairings.',
@@ -252,7 +269,7 @@ async function buildVoiceProfile() {
             '  "dialect_mapping": "<overview of how the original dialect and speech quirks were rendered in each version>",',
             '  "personality": {',
             '    "canon": {"core_traits": [], "values": "", "likes": [], "dislikes": [], "emotional_expression": "", "relationships": [{"name": "", "dynamic": ""}], "behaviors": [], "confidence": "high|medium|low"},',
-            '    "fanon": {"ja": {"popular_interpretations": [], "tags_memes": []}, "en": {"popular_interpretations": [], "tags_memes": []}, "ko": {"popular_interpretations": [], "tags_memes": []}, "divergence_from_canon": [], "confidence": "high|medium|low"}',
+            `    "fanon": {"${home}": {"popular_interpretations": [], "tags_memes": []}, "en": {"popular_interpretations": [], "tags_memes": []}, "ko": {"popular_interpretations": [], "tags_memes": []}, "divergence_from_canon": [], "confidence": "high|medium|low"}`,
             '  },',
             '  "notes": "<caveats, e.g. no separate UK localization / few search results>"',
             '}',
@@ -260,11 +277,11 @@ async function buildVoiceProfile() {
 
         const n = charData.names;
         const prompt = [
-            `[Character] ${voiceName(char, charData)} / 日: ${n.ja} / EN: ${n.en} / KO: ${n.ko}`,
+            `[Character] ${voiceName(char, charData)} / 日: ${n.ja} / EN: ${n.en} / KO: ${n.ko}${n.zh ? ` / 中: ${n.zh}` : ''}`,
             charData.__member ? `[Note] This card plays several characters; profile only ${charData.__member}.` : '',
-            `[Series] 日: ${n.seriesJa} / EN: ${n.seriesEn} / KO: ${n.seriesKo}`,
+            `[Series] 日: ${n.seriesJa} / EN: ${n.seriesEn} / KO: ${n.seriesKo}${n.seriesZh ? ` / 中: ${n.seriesZh}` : ''}`,
             charData.refText ? `[Reference material (wiki)]\n${gradingRef(charData, getCurrentCharacter()?.name)}` : '[No reference material]',
-            research.text ? `[Web search snippets (JA / EN / KO)]\n${research.text}` : '[No web results — use your own knowledge and lower the confidence]',
+            research.text ? `[Web search snippets (${isZhWork(charData) ? 'ZH' : 'JA'} / EN / KO)]\n${research.text}` : '[No web results — use your own knowledge and lower the confidence]',
             Object.keys(locks).length ? `[Creator-fixed fields — the creator set these by hand; keep these exact values and build the rest around them]\n${JSON.stringify(locks, null, 1)}` : '',
             'Now output the JSON reference sheet.',
         ].join('\n\n');
@@ -343,6 +360,14 @@ const VOICE_SETS = {
         fanon: ['ja', 'ko'],
         focus: 'Compare the Japanese original and the Korean official translation (정발). Check how dialect, keigo/반말, first-person pronouns and nuance survive in Korean.',
     },
+    zh_ko: {
+        label: '중국어 · 한국어',
+        short: '중 · 한',
+        hint: '중국 원작 말투가 한국어에서도 살아 있는지',
+        versions: ['zh', 'ko_official'],
+        fanon: ['zh', 'ko'],
+        focus: 'Compare the Chinese original and the Korean version (official translation if there is one). Check how self-reference (我, 本座, 在下, 老子), forms of address (师兄, 前辈, 公子, 阿-), classical or modern register and nuance survive in Korean 존댓말/반말 and 호칭.',
+    },
     ko_en: {
         label: '한국어 · 영어',
         short: '한 · 영',
@@ -366,7 +391,7 @@ const VOICE_SETS = {
 /** Words that signal shipping / coupling talk (JP / KO / EN). Fanon must be about personality only. */
 const SHIP_RE = new RegExp([
     'カップリング', 'カプ(?![セチリ])', '[一-龯ァ-ヶ]{1,6}(?:受け|攻め)(?=[がのはでも、。！!\\s#]|$)', '[左右]固定', '総受け', '受け攻め', '攻め受け', 'リバ(?!ース|ウ|ティ|プール)', '夢(?:小説|主|女子|絵|漫画)', '腐向け', '腐女子',
-    '(?<![A-Za-z])(?:BL|GL|NL|CP)(?![A-Za-z])', '컾', '커플링', '커플', '공수\\s*(?:관계|구도|역전)', '총수', '드림(?:주|러|캐|물)',
+    '(?<![A-Za-z])(?:BL|GL|NL|CP)(?![A-Za-z])', '컾', '커플링', '커플', '攻受', '拉郎', '磕(?:到|了|cp)', '嗑(?:到|了|cp)', '同人女', '腐女', '공수\\s*(?:관계|구도|역전)', '총수', '드림(?:주|러|캐|물)',
     '\\bships?\\b', '\\bshipping\\b', '\\bshipped\\b', '\\bOTP\\b', '\\bpairings?\\b', 'x\\s*reader', '\\byaoi\\b', '\\byuri\\b', '\\bslash\\s*fic',
     '[A-Za-z가-힣ぁ-んァ-ヶ一-龯]{1,12}\\s*×\\s*[A-Za-z가-힣ぁ-んァ-ヶ一-龯]{1,12}',
     '[A-Za-z가-힣ぁ-んァ-ヶ一-龯]{2,12}\\s[xX]\\s[A-Za-z가-힣ぁ-んァ-ヶ一-龯]{2,12}',
@@ -389,7 +414,7 @@ function sanitizeProfile(p) {
     if (!p || typeof p !== 'object') return p;
     const f = p.personality?.fanon;
     if (f) {
-        for (const k of ['ja', 'en', 'ko']) {
+        for (const k of ['ja', 'zh', 'en', 'ko']) {
             if (!f[k]) continue;
             f[k].popular_interpretations = noShipList(f[k].popular_interpretations);
             f[k].tags_memes = noShipList(f[k].tags_memes);
@@ -476,6 +501,7 @@ const OTHER_FIRST_PERSON = {
     ko: [['나', '내가', '난'], ['저', '제가', '전']],
     ja: [['俺', 'オレ'], ['僕', 'ボク'], ['私', 'わたし'], ['あたし'], ['わし'], ['自分'], ['うち'], ['おいら'], ['拙者']],
     en: [['I', 'me', 'my']],
+    zh: [['我'], ['本座'], ['在下'], ['老子'], ['本王'], ['朕'], ['咱', '咱们'], ['俺'], ['人家']],
 };
 
 function chatLangOf(text) {
@@ -484,6 +510,8 @@ function chatLangOf(text) {
     const l = (text.match(/[A-Za-z]/g) || []).length;
     if (h > 0 && h >= k && h * 3 >= l) return 'ko';
     if (k > 0 && k >= h) return 'ja';
+    const han = (text.match(/[一-鿿]/g) || []).length;
+    if (han > 0 && han * 3 >= l) return 'zh';
     return l > 0 ? 'en' : '';
 }
 
@@ -522,7 +550,7 @@ function countVoiceInChat(vp) {
     if (bots.length < 2) return { error: '봇 답이 2개 이상 있어야 셀 수 있어요.' };
     const texts = bots.map(m => dialogueOf(m.mes));
     const lang = chatLangOf(texts.join('\n'));
-    const ver = { ko: 'ko_official', ja: 'ja', en: vp.profile?.speech?.en_us ? 'en_us' : 'en_gb' }[lang];
+    const ver = { ko: 'ko_official', ja: 'ja', zh: 'zh', en: vp.profile?.speech?.en_us ? 'en_us' : 'en_gb' }[lang];
     const sp = vp.profile?.speech?.[ver];
     if (!sp) return { error: '채팅 언어에 맞는 언어판 말투가 프로필에 없어요.' };
     const half = Math.ceil(texts.length / 2);
@@ -699,6 +727,13 @@ async function runVoiceCheck(setKey = 'ja_ko') {
         if (!charData.voiceProfile?.profile) return;
     }
     const versions = set.versions;
+    const none = versions.find(v => ['ja', 'zh'].includes(v) && !charData.voiceProfile.profile.speech?.[v]);
+    if (none) {
+        toastr.warning(none === 'zh'
+            ? '이 프로필에는 중국어 원작 말투가 없어요. 캐릭터 언어를 중국으로 고르고 프로필을 다시 만들어 주세요.'
+            : '이 프로필에는 일본어 원작 말투가 없어요. 일본 캐릭터면 캐릭터 언어를 일본으로 고르고 프로필을 다시 만들어 주세요.');
+        return;
+    }
 
     if (running) return; // pressed twice while the lines above were waiting
     running = true;
@@ -859,18 +894,21 @@ async function runVoiceCheck(setKey = 'ja_ko') {
 
 function readNamesFromUI(charData) {
     const g = (id) => ($id(id)?.value || '').trim();
-    charData.names = {
-        ja: g('n_ja'), en: g('n_en'), ko: g('n_ko'),
-        seriesJa: g('n_sja'), seriesEn: g('n_sen'), seriesKo: g('n_sko'),
+    const names = {
+        ja: g('n_ja'), en: g('n_en'), ko: g('n_ko'), zh: g('n_zh'),
+        seriesJa: g('n_sja'), seriesEn: g('n_sen'), seriesKo: g('n_sko'), seriesZh: g('n_szh'),
     };
+    // where the work comes from was told together with the names; without names it is asked again
+    const origin = charData.names?.origin;
+    charData.names = origin && Object.values(names).some(Boolean) ? { ...names, origin } : names;
 }
 
 function writeNamesToUI(n) {
     n = Object.assign(emptyNames(), n || {});
-    const map = { n_ja: n.ja, n_en: n.en, n_ko: n.ko, n_sja: n.seriesJa, n_sen: n.seriesEn, n_sko: n.seriesKo };
+    const map = { n_ja: n.ja, n_en: n.en, n_ko: n.ko, n_zh: n.zh, n_szh: n.seriesZh, n_sja: n.seriesJa, n_sen: n.seriesEn, n_sko: n.seriesKo };
     for (const [id, v] of Object.entries(map)) if ($id(id)) $id(id).value = v || '';
     const sum = $id('names_summary');
-    if (sum) sum.textContent = [n.ja || n.ko || n.en, n.seriesKo || n.seriesJa || n.seriesEn].filter(Boolean).join(' · ') || '비어 있음';
+    if (sum) sum.textContent = [n.ja || n.ko || n.en || n.zh, n.seriesKo || n.seriesJa || n.seriesEn || n.seriesZh].filter(Boolean).join(' · ') || '비어 있음';
 }
 
 async function saveNamesFromUI() {
@@ -889,7 +927,7 @@ function bindVoicePage() {
         el.checked = !!s[key];
         el.addEventListener('change', () => { s[key] = el.checked; saveSettings(); });
     }
-    ['n_ja', 'n_en', 'n_ko', 'n_sja', 'n_sen', 'n_sko'].forEach(id => $id(id).addEventListener('change', saveNamesFromUI));
+    ['n_ja', 'n_en', 'n_ko', 'n_sja', 'n_sen', 'n_sko', 'n_zh', 'n_szh'].forEach(id => $id(id).addEventListener('change', saveNamesFromUI));
 
     $id('autonames').addEventListener('click', async () => {
         if (running) return;
@@ -941,6 +979,8 @@ function voicePageHtml() {
             ${field('작품 (영)', '<input id="bt_n_sen" class="bt-input" placeholder="Haikyu!!">')}
             ${field('한국어 이름', '<input id="bt_n_ko" class="bt-input" placeholder="시라부 켄지로">')}
             ${field('작품 (한)', '<input id="bt_n_sko" class="bt-input" placeholder="하이큐!!">')}
+            ${field('중국어 이름', '<input id="bt_n_zh" class="bt-input" placeholder="李明">')}
+            ${field('작품 (중)', '<input id="bt_n_szh" class="bt-input" placeholder="간체로 적어요">')}
           </div>
           <div class="bt-actions">
             <button type="button" id="bt_autonames" class="bt-btn">${ico('wand-magic-sparkles')}<span>자동 채우기</span></button>

@@ -3,7 +3,7 @@
 const assert = require('assert');
 const { load } = require('./harness');
 
-const NAMES = ['stripReasoning', 'parseJsonLoose', 'parseJsonArrayLoose', 'truncate', 'hashText', 'BUILD_TEMPLATES', 'BUILD_MUST', 'buildRefKind', 'myTemplates', 'pickedMust', 'buildNsfwOn',
+const NAMES = ['USER_WORD', 'USER_OFF_RULE', 'USER_ON_RULE', 'withoutUser', 'userRules', 'stripReasoning', 'parseJsonLoose', 'parseJsonArrayLoose', 'truncate', 'hashText', 'BUILD_TEMPLATES', 'BUILD_MUST', 'buildRefKind', 'myTemplates', 'pickedMust', 'buildNsfwOn',
     'buildNsfwProfiles', 'buildVoiceProfiles', 'hasNsfwPaste', 'buildNsfwRule', 'buildFactsKey', 'buildChecks', 'factSheetSystem',
     'FACT_SRC', 'FACT_SECTIONS', 'parseFactRows', 'factsForWriter', 'BUILD_DEPTH_RULE', 'BUILD_KNOWN_RULE', 'loreKeyConflicts', 'BUILD_REVIEW_KINDS', 'REVIEW_BASIS_RULE?', 'buildReviewSystem', 'countRules?', 'koreanLines', 'BUILD_WRITE_RULES?', 'RULES_MANY?', 'LONE_BANS_FINE?', 'SCENE_SEC?', 'SCENES_PICK?'];
 const STUBS = `const macroNameRule = () => ''; const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []);
