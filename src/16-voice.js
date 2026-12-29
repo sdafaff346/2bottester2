@@ -3,11 +3,11 @@
 // ---------------------------------------------------------------------------
 
 const VOICE_VERSIONS = {
-    ja: { label: '일본어 원작', code: 'JA', lang: '日本語', desc: 'Japanese original (source text)' },
-    zh: { label: '중국어 원작', code: 'ZH', lang: '简体中文', desc: 'Chinese original (source text, Simplified Chinese)' },
-    en_us: { label: '미국식 영어', code: 'US', lang: 'American English', desc: 'American English (official English localization if it exists)' },
-    en_gb: { label: '영국식 영어', code: 'UK', lang: 'British English', desc: 'British English (UK release if it differs; otherwise how the character would naturally sound in British English)' },
-    ko_official: { label: '한국어 정발', code: 'KO', lang: '한국어', desc: 'Korean official licensed translation (정발본)' },
+    ja: { label: '일본어 원작', code: '일본어', lang: '日本語', desc: 'Japanese original (source text)' },
+    zh: { label: '중국어 원작', code: '중국어', lang: '简体中文', desc: 'Chinese original (source text, Simplified Chinese)' },
+    en_us: { label: '미국식 영어', code: '미국 영어', lang: 'American English', desc: 'American English (official English localization if it exists)' },
+    en_gb: { label: '영국식 영어', code: '영국 영어', lang: 'British English', desc: 'British English (UK release if it differs; otherwise how the character would naturally sound in British English)' },
+    ko_official: { label: '한국어 정발', code: '한국어', lang: '한국어', desc: 'Korean official licensed translation (정발본)' },
 };
 
 const FANON_LANGS = { ja: '일본 팬덤', zh: '중국 팬덤', en: '영어권 팬덤', ko: '한국 팬덤' };
@@ -860,7 +860,7 @@ async function runVoiceCheck(setKey = 'ja_ko') {
             result.trait_score = ts.score;
         }
 
-        const hasNum = (v) => pctText(v) !== '—';
+        const hasNum = (v) => scoreText(v) !== '—';
         if (!speechResults.some(r => hasNum(r.score)) && !hasNum(result.personality?.canon_score) && !hasNum(result.personality?.fanon_score)) {
             throw new Error('AI 답에 점수가 하나도 없어요. 다시 검증하거나, 설정(톱니 버튼)에서 평가용 연결을 다른 모델로 바꿔 주세요.');
         }
@@ -872,7 +872,7 @@ async function runVoiceCheck(setKey = 'ja_ko') {
         currentVoiceSet = setKey;
         renderVoiceResults(charData);
         const p = result.personality || {};
-        setStatus(`✅ ${set.label} 검증 완료 — 원작 캐해 ${pctText(p.canon_score)} / 2차 캐해 ${pctText(p.fanon_score)}`);
+        setStatus(`✅ ${set.label} 검증 완료 — 원작 캐해 ${scoreText(p.canon_score)} / 2차 캐해 ${scoreText(p.fanon_score)}`);
         toastr.success(`${set.label} 검증 완료`);
         setMinimized(false);
         scrollPanelTo($id('voice_result'));
@@ -961,7 +961,6 @@ function bindVoicePage() {
 function voicePageHtml() {
     const setButtons = Object.entries(VOICE_SETS).map(([k, v]) => `
         <button type="button" class="bt-vset-btn" data-set="${k}">
-            <span class="bt-vset-codes">${v.versions.map(codeTag).join('')}</span>
             <span class="bt-vset-text"><b>${v.label}</b><small>${v.hint}</small></span>
             ${ico('chevron-right')}
         </button>`).join('');
@@ -1052,7 +1051,7 @@ function renderVoiceProfile(vp) {
         return;
     }
     const p = sanitizeProfile(structuredClone(vp.profile));
-    if (meta) meta.textContent = `${new Date(vp.time).toLocaleString()}${vp.edited ? ' · 직접 고침' : ''}`;
+    if (meta) meta.textContent = `${whenText(vp.time)}${vp.edited ? ' · 직접 고침' : ''}`;
     const lk = (path, f, label) => vp.locks?.[path]?.[f] !== undefined ? `${label} ${ico('lock')}` : label;
     const editBtn = (path) => `<button type="button" class="bt-linkbtn bt-vedit" data-path="${path}">${ico('pen-to-square')} 고치기</button>`;
 
@@ -1119,7 +1118,7 @@ function renderVoiceResults(data) {
     tabs.innerHTML = Object.entries(VOICE_SETS).map(([k, v]) => {
         const last = results[k]?.[0]?.result?.personality;
         return `<button type="button" class="bt-seg-item ${k === currentVoiceSet ? 'active' : ''} ${results[k]?.length ? '' : 'empty'}" data-set="${k}">
-            <span>${v.short}</span>${last ? `<small>${Number.isFinite(Number(last.canon_score)) && last.canon_score !== null && last.canon_score !== '' ? `${Number(last.canon_score)}%` : '—'}</small>` : ''}</button>`;
+            <span>${v.short}</span>${last ? `<small>${Number.isFinite(Number(last.canon_score)) && last.canon_score !== null && last.canon_score !== '' ? scoreText(last.canon_score) : '—'}</small>` : ''}</button>`;
     }).join('');
     tabs.querySelectorAll('.bt-seg-item').forEach(t => t.addEventListener('click', () => {
         if (!results[t.dataset.set]?.length) { toastr.info('이 언어 짝은 아직 검증하지 않았어요'); return; }
@@ -1190,7 +1189,7 @@ function renderVoiceResult(entry, prev) {
             </div>`).join('');
         return `<article class="bt-vcard">
             <div class="bt-vcard-head"><h4>${versionTitle(sp.version)}</h4>
-                ${sc === null ? `<span class="bt-tag bt-tag-ghost">${sp.status === 'no_sample' ? '샘플 없음' : '결과 없음'}</span>` : `<span class="bt-vcard-score" style="color:${scoreColor(sc)}">${sc}<small>%</small></span>`}</div>
+                ${sc === null ? `<span class="bt-tag bt-tag-ghost">${sp.status === 'no_sample' ? '샘플 없음' : '결과 없음'}</span>` : `<span class="bt-vcard-score" style="color:${scoreColor(sc)}">${sc}<small>점</small></span>`}</div>
             ${sc === null ? '' : `<div class="bt-bar"><i style="width:${sc}%;background:${scoreColor(sc)}"></i></div>`}
             ${checks ? `<div class="bt-checks">${checks}</div>` : ''}
             ${sp.style_ko ? `<div class="bt-explain"><span class="bt-explain-label">원래 말투</span><div class="bt-prose">${prose(sp.style_ko)}</div></div>` : ''}
@@ -1228,7 +1227,7 @@ function renderVoiceResult(entry, prev) {
             <div class="bt-hero-meta bt-hero-meta-center">
                 <span class="bt-eyebrow">${set.versions ? set.versions.map(v => VOICE_VERSIONS[v].code).join(' · ') : ''}</span>
                 <h3>${escapeHtml(set.label || '')} 검증</h3>
-                <div class="bt-hero-sub"><span>${escapeHtml(new Date(entry.time).toLocaleString())}</span></div>
+                <div class="bt-hero-sub"><span>${escapeHtml(whenText(entry.time))}</span></div>
             </div>
         </section>
 

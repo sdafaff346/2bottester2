@@ -50,10 +50,10 @@ function bigrams(t) {
     return out;
 }
 
-function dice(a, b) {
+function dice(a, b, A = null, B = null) {
     if (!a || !b) return 0;
     if (a === b) return 1;
-    const A = bigrams(a); const B = bigrams(b);
+    A = A || bigrams(a); B = B || bigrams(b);
     let inter = 0;
     for (const [g, n] of A) inter += Math.min(n, B.get(g) || 0);
     const total = Math.max(1, a.length - 1 + b.length - 1);
@@ -107,21 +107,34 @@ function saysOtherwise(a, b) {
 /** Ticked from the start: the same text, or close enough and not saying something else. */
 const dupTicked = (r) => r.how !== 'similar' || (r.score >= 0.85 && !r.differs);
 
+/** Sentences of one text, ready to compare. Kept, because a lorebook check compares every entry with every other one (v4.35.2). */
+const dupMemo = new Map();
+function dupUnits(text, charName) {
+    const key = `${charName || ''}\n${text}`;
+    let list = dupMemo.get(key);
+    if (!list) {
+        if (dupMemo.size > 1500) dupMemo.clear();
+        list = dedupUnits(text).map(u => { const n = dedupNorm(u.text, charName); return { u, n, g: n.length >= 8 ? bigrams(n) : null }; }).filter(x => x.n);
+        dupMemo.set(key, list);
+    }
+    return list;
+}
+
 function findDuplicates(targetText, otherText, charName) {
-    const other = dedupUnits(otherText).map(u => ({ ...u, n: dedupNorm(u.text, charName) })).filter(u => u.n);
-    const otherAll = dedupNorm(otherText, charName);
+    const other = dupUnits(otherText, charName);
+    let otherAll = null;
     const rows = [];
-    for (const u of dedupUnits(targetText)) {
-        const n = dedupNorm(u.text, charName);
+    for (const { u, n, g } of dupUnits(targetText, charName)) {
         if (n.length < 2) continue;
         let best = null; let score = 0;
         for (const o of other) {
-            const d = n === o.n ? 1 : (n.length >= 8 && o.n.length >= 8 ? dice(n, o.n) : 0);
-            if (d > score) { score = d; best = o; }
+            const near = n.length >= 8 && o.n.length >= 8 && 2 * (Math.min(n.length, o.n.length) - 1) / (n.length + o.n.length - 2) >= 0.72; // too different in length to ever match
+            const d = n === o.n ? 1 : (near ? dice(n, o.n, g, o.g) : 0);
+            if (d > score) { score = d; best = o.u; }
         }
         if (score >= 0.999) rows.push({ ...u, match: best.text, how: 'same' });
         else if (score >= 0.72) rows.push({ ...u, match: best.text, how: 'similar', score, differs: saysOtherwise(u.text, best.text) });
-        else if (u.kind === 'item' && n.length >= 2 && n.length <= 20 && otherAll.includes(n)) rows.push({ ...u, match: '', how: 'contained' });
+        else if (u.kind === 'item' && n.length >= 2 && n.length <= 20 && (otherAll ??= dedupNorm(otherText, charName)).includes(n)) rows.push({ ...u, match: '', how: 'contained' });
     }
     return rows;
 }

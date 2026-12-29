@@ -67,10 +67,17 @@ function htmlToText(html, preferredSelectors = []) {
     return nodeToText(doc.body || doc.documentElement);
 }
 
+const tooShortPage = (text) => String(text || '').length < 200;
+
 function looksBlocked(text) {
     const t = String(text || '');
     return t.length < 200
         || /Just a moment|cf-chl|Checking your browser|Attention Required|Access denied|captcha/i.test(t.slice(0, 3000));
+}
+
+/** A broken % in an address must not stop the whole lookup. */
+function decodeTitle(s) {
+    try { return decodeURIComponent(s); } catch { return String(s); }
 }
 
 function cleanNamuMarkup(raw) {
@@ -79,8 +86,10 @@ function cleanNamuMarkup(raw) {
         .replace(/\[\[(?:파일|File|분류):[^\]]*\]\]/g, '')       // files / categories
         .replace(/\[\[([^\]|]*)\|([^\]]*)\]\]/g, '$2')           // [[link|label]]
         .replace(/\[\[([^\]]*)\]\]/g, '$1')                      // [[link]]
-        .replace(/\[(?:include|목차|tableofcontents|각주|footnote|br|clearfix)[^\]]*\]/gi, '')
+        .replace(/\[br\]/gi, '\n')
+        .replace(/\[(?:include|목차|tableofcontents|각주|footnote|clearfix)(?:\([^\]]*\))?\]/gi, '')
         .replace(/\{\{\{#!(?:wiki|html|folding)[^\n]*\n?/g, '')
+        .replace(/\{\{\{#[0-9a-z]{3,}(?:,\s*#[0-9a-z]{3,})?\s+/gi, '')   // {{{#color text}}}
         .replace(/\{\{\{[+-]?\d?\s?|\}\}\}/g, '')
         .replace(/'''|''|~~|--|__|\^\^|,,/g, '')
         .replace(/<[^>]{0,80}>/g, ' ')
@@ -90,9 +99,11 @@ function cleanNamuMarkup(raw) {
         .trim();
 }
 
+/** A number that is not a real character (broken page) is dropped instead of failing the whole page. */
+const entityChar = (n) => (n > 0 && n <= 0x10FFFF ? String.fromCodePoint(n) : '');
 const decodeEntities = (s) => String(s)
     .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n))).replace(/&amp;/g, '&');
+    .replace(/&#39;|&apos;/g, "'").replace(/&#(\d+);/g, (_, n) => entityChar(Number(n))).replace(/&#x([0-9a-f]+);/gi, (_, h) => entityChar(parseInt(h, 16))).replace(/&amp;/g, '&');
 
 const WIKI_NOISE_NAMES = new Set(['reflist', 'references', 'clear', 'clr', 'toc', 'stub', 'delete', 'cleanup', 'spoiler', 'dablink', 'for', 'about', 'main', 'see also', 'further', 'disambig', 'ref', 'sfn', 'efn', 'notelist', 'portal', 'commons', 'defaultsort', 'displaytitle', 'nihongo foot', 'quote box end', 'scroll box end', 'construction', 'wip']);
 const isWikiNoiseTemplate = (name) => {
@@ -201,7 +212,7 @@ async function fetchFandomRaw(u, depth = 0) {
     }
     const text = cleanWikitext(raw);
     if (text.length < 200) throw new Error('raw too short');
-    const name = decodeURIComponent((title || u.pathname.split('/wiki/')[1] || '').replace(/_/g, ' '));
+    const name = decodeTitle((title || u.pathname.split('/wiki/')[1] || '').replace(/_/g, ' '));
     return `# ${name}\n\n${text}`;
 }
 
@@ -214,7 +225,7 @@ async function fetchFandom(u) {
     const m = u.pathname.match(/^(\/[a-z]{2,3}(?:-[a-z]+)?)?\/wiki\/(.+)$/i);
     if (m) {
         const langPrefix = m[1] || '';
-        const title = decodeURIComponent(m[2]);
+        const title = decodeTitle(m[2]);
         const api = `${u.protocol}//${u.host}${langPrefix}/api.php?action=parse&page=${encodeURIComponent(title)}&prop=text&format=json&formatversion=2&redirects=1`;
         try {
             const json = JSON.parse(await visit(api, false));
@@ -398,6 +409,7 @@ async function fetchReference(url) {
     else text = htmlToText(await visit(u.href));
 
     if (looksBlocked(text)) {
+        if (tooShortPage(text)) throw new Error('페이지에서 읽은 글이 거의 없어요. 주소가 맞는지 확인해 주세요. 맞다면 페이지 내용을 직접 복사해서 “원작 자료” 칸에 붙여넣어 주세요.');
         throw new Error('사이트가 자동 수집을 막았어요. 페이지 내용을 직접 복사해서 “원작 자료” 칸에 붙여넣어 주세요.');
     }
     return text;

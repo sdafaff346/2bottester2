@@ -18,6 +18,11 @@ const LORE_COMMON = new Set('학교 친구 가족 엄마 아빠 형 누나 오�
 // --- keywords ---
 
 /** Splits a keyword line. Commas separate plain keywords but stay inside /regex/. */
+/** Keywords in an AI answer: a list, or everything on one line (v4.35.2: that used to break the screen or lose the keywords). */
+function aiKeyList(v) {
+    return Array.isArray(v) ? v.filter(k => typeof k === 'string' || typeof k === 'number').map(k => String(k).trim()).filter(Boolean) : typeof v === 'string' ? splitLoreKeys(v) : [];
+}
+
 function splitLoreKeys(text) {
     const out = [];
     for (const raw of String(text || '').split('\n')) {

@@ -409,7 +409,7 @@ function kindResultHtml(mode, data) {
     return `
         <section class="bt-card bt-hero">
             ${ringHtml(Math.max(0, Math.min(100, Number(r.score) || 0)))}
-            <div class="bt-hero-meta"><span class="bt-eyebrow">${BOT_KINDS[data.kind]?.short || ''} · ${mode === 'card' ? '카드' : '대화'}</span><h3>${mode === 'card' ? '카드 검사' : '채팅 검사'}</h3><div class="bt-hero-sub"><span>${escapeHtml(new Date(data.time).toLocaleString())}</span></div></div>
+            <div class="bt-hero-meta"><span class="bt-eyebrow">${BOT_KINDS[data.kind]?.short || ''} · ${mode === 'card' ? '카드' : '대화'}</span><h3>${mode === 'card' ? '카드 검사' : '채팅 검사'}</h3><div class="bt-hero-sub"><span>${escapeHtml(whenText(data.time))}</span></div></div>
         </section>
         ${r.summary ? `<section class="bt-card bt-summary">${ico('puzzle-piece')}<div class="bt-prose">${prose(r.summary)}</div></section>` : ''}
         ${checks ? `<section class="bt-card">${cardHead('', '항목별 점수')}<div class="bt-meters">${checks}</div></section>` : ''}

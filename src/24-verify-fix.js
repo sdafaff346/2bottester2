@@ -23,6 +23,7 @@ async function cardSideNow(item) {
         if (cur === null) return '';
         return sameText(cur, item.after) ? 'after' : sameText(cur, item.before) ? 'before' : 'other';
     }
+    if (item.kind === 'lore-back') return loreRowsSide(item.world, item.rows);
     const e = (await loadWorld(item.world))?.entries?.[item.uid];
     if (!e) return 'other';
     if (item.kind === 'lore-keys') { const cur = arr(e.key).map(String).join('\n'); return cur === arr(item.after).join('\n') ? 'after' : cur === arr(item.before).join('\n') ? 'before' : 'other'; }
@@ -47,6 +48,7 @@ async function setCardSide(items, side) {
     for (const item of fields) writeField(item.field, (side === 'before' ? item.before : item.after) ?? '');
     if (fields.length && !await flushCardSaves()) throw new Error('카드 저장이 확인되지 않았어요');
     for (const item of todo.filter(x => x.kind !== 'field')) {
+        if (item.kind === 'lore-back') { await writeLoreRows(item.world, item.rows, side); continue; }
         const data = await loadWorld(item.world);
         const e = data.entries[item.uid];
         if (item.kind === 'lore-keys') e.key = [...arr(side === 'before' ? item.before : item.after)];
@@ -272,12 +274,12 @@ function verifySummaryText(v) {
     if (v?.result) {
         const { target: t, targets: ts, score: s } = v.result;
         if (arr(ts).length > 1) return `고치려던 ${ts.length}개 중 ${ts.filter(x => x.move > 0).length}개 나아짐`;
-        return t ? `수정 전 ${sideCountText(t.a)} → 수정 후 ${sideCountText(t.b)}` : s ? `수정 전 ${s.a}% → 수정 후 ${s.b}%` : '';
+        return t ? `수정 전 ${sideCountText(t.a)} → 수정 후 ${sideCountText(t.b)}` : s ? `수정 전 ${scoreText(s.a)} → 수정 후 ${scoreText(s.b)}` : '';
     }
     if (!v || typeof v.a !== 'number') return '';
     // records made before v4.20.0
     const f = v.funDelta === null || v.funDelta === undefined ? '' : ` · 재미 ${v.funDelta >= 0 ? '+' : ''}${v.funDelta}`;
-    return `수정 전 ${v.a}% → 수정 후 ${arr(v.b).join('·')}% (${v.delta >= 0 ? '+' : ''}${v.delta}점${f})`;
+    return `수정 전 ${v.a}점 → 수정 후 ${arr(v.b).join('·')}점 (${v.delta >= 0 ? '+' : ''}${v.delta}점${f})`;
 }
 
 /** What happened to each problem, when several were fixed at once. */
@@ -294,7 +296,7 @@ function fixReviewHtml(item, group = [item]) {
     const many = arr(r.targets).length > 1;
     const lines = (list) => list.length ? list.slice(0, 6).map(x => `<p>${escapeHtml(truncate(x, 400))}</p>`).join('') + (list.length > 6 ? `<p class="bt-note">그 밖에 ${list.length - 6}문장</p>` : '') : '<p class="bt-note">없음</p>';
     const row = (name, a, b) => `<tr><th scope="row">${name}</th><td>${escapeHtml(a)}</td><td>${escapeHtml(b)}</td></tr>`;
-    const pct = (x, k) => (x ? `${x[k]}%` : '—');
+    const pct = (x, k) => scoreText(x?.[k]);
     const crit = (list, cls, icon) => list.map(x => `<p class="${cls}">${ico(icon)} ${escapeHtml(x.text)}${x.weight >= 3 ? ' <small>★★★</small>' : ''}</p>`).join('');
     const reply = (label, cls, text) => `<div><span class="bt-ab-badge ${cls}">${label}</span><div class="bt-ab-reply">${escapeHtml(text || '(답장 없음)')}</div></div>`;
     const btn = (cls, icon, label, main) => `<button type="button" class="bt-btn ${main ? 'bt-btn-primary' : ''} ${cls}" data-id="${item.id}">${ico(icon)}<span>${label}</span></button>`;

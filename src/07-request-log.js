@@ -21,7 +21,7 @@ function aiLogHtml() {
     const len = (t) => `${String(t || '').length.toLocaleString()}자`;
     return aiLog.map((r, i) => `
         <details class="bt-ailog-item" ${i === 0 ? 'open' : ''}>
-          <summary><span><b>${escapeHtml(r.label || 'AI 요청')}</b><small>${new Date(r.time).toLocaleTimeString()} · ${escapeHtml(r.profile)} · 최대 ${Number(r.maxTokens || 0).toLocaleString()} 토큰${r.answer !== null || r.error ? ` · ${Math.max(0, Math.round(r.ms / 1000))}초` : ' · 기다리는 중'}${r.error ? ' · 실패' : ''}</small></span>${ico('chevron-down')}</summary>
+          <summary><span><b>${escapeHtml(r.label || 'AI 요청')}</b><small>${whenText(r.time)} · ${escapeHtml(r.profile)} · 최대 ${Number(r.maxTokens || 0).toLocaleString()} 토큰${r.answer !== null || r.error ? ` · ${Math.max(0, Math.round(r.ms / 1000))}초` : ' · 기다리는 중'}${r.error ? ' · 실패' : ''}</small></span>${ico('chevron-down')}</summary>
           <div class="bt-ailog-body">
             <div class="bt-ailog-head"><span>지시문 (system) · ${len(r.system)}</span><button type="button" class="menu_button bt-ailog-copy" data-i="${i}" data-k="system">${ico('copy')}<span>복사</span></button></div>
             <pre class="bt-ailog-pre">${escapeHtml(r.system)}</pre>

@@ -150,7 +150,7 @@ function renderMemResult(entry) {
     if (!entry) { el.innerHTML = ''; return; }
     const items = [...arr(entry.items)].sort((a, b) => (SEV_ORDER[a.severity] ?? 3) - (SEV_ORDER[b.severity] ?? 3));
     el.innerHTML = `<section class="bt-card">
-        ${cardHead('Memory', `기억 모순 ${items.length}개`, `#${entry.range.from}~#${entry.range.to} · ${escapeHtml(new Date(entry.time).toLocaleString())}`)}
+        ${cardHead('Memory', `기억 모순 ${items.length}개`, `#${entry.range.from}~#${entry.range.to} · ${escapeHtml(whenText(entry.time))}`)}
         ${entry.summary ? `<div class="bt-prose">${prose(entry.summary)}</div>` : ''}
         ${items.length ? `<div class="bt-stack">${items.map((x, i) => `
           <article class="bt-issue bt-sev-line-${x.severity}">
@@ -262,7 +262,7 @@ function renderSwipeResult(entry) {
     if (!entry) { el.innerHTML = ''; return; }
     const level = entry.spread === null ? '' : entry.spread >= 30 ? '많이 흔들려요' : entry.spread >= 15 ? '조금 흔들려요' : '고르게 나와요';
     el.innerHTML = `<section class="bt-card">
-        ${cardHead('Swipes', `#${entry.msg} 답장 스와이프 ${entry.rows.length}개${level ? ` · ${level}` : ''}`, escapeHtml(new Date(entry.time).toLocaleString()))}
+        ${cardHead('Swipes', `#${entry.msg} 답장 스와이프 ${entry.rows.length}개${level ? ` · ${level}` : ''}`, escapeHtml(whenText(entry.time)))}
         ${msgGotoBtn(entry.msg, entry.chatId, '답장')}
         ${entry.summary ? `<div class="bt-prose">${prose(entry.summary)}</div>` : ''}
         <div class="bt-tokrows">${entry.rows.map(x => `<div class="bt-tokrow"><span class="bt-tokrow-label">스와이프 ${x.n}<small>${x.chars.toLocaleString()}자${x.current ? ' · 보이는 중' : ''}</small></span><span class="bt-tokrow-bar"><i style="width:${x.score ?? 0}%;background:${scoreColor(x.score ?? 0)}"></i></span><span class="bt-tokrow-n">${x.score === null ? '-' : `${x.score}점`}</span></div>${x.note ? `<p class="bt-note">${escapeHtml(x.note)}</p>` : ''}`).join('')}</div>
@@ -287,36 +287,42 @@ function renderSwipeResult(entry) {
 function doctorPageHtml() {
     return `
     <div class="bt-page" data-page="doctor" style="display:none">
-      <nav class="bt-jump" aria-label="진단 메뉴">${[['doc_main', '진단하기'], ['whole_card', '전체 검사'], ['cmp_card', '원작 비교'], ['restyle_card', '기준 스타일'], ['longchat_card', '긴 채팅'], ['dedup_card', '중복 정리'], ['diet_card', '토큰 다이어트'], ['applylog_card', '적용 기록']].map(([id, l]) => `<button type="button" class="bt-jump-btn" data-to="bt_${id}">${l}</button>`).join('')}</nav>
+      <nav class="bt-jump" aria-label="진단 메뉴">${DOCTOR_MENU.map(([group, list]) => `<div class="bt-jump-group"><span>${group}</span><div>${list.map(([id, l]) => `<button type="button" class="bt-jump-btn" data-to="bt_${id}">${l}</button>`).join('')}</div></div>`).join('')}</nav>
+      <p class="bt-note bt-jump-hint" id="bt_doc_hint">처음이면 <button type="button" class="bt-linkbtn" id="bt_doc_first">전체 검사</button>부터 해 보세요. 카드와 로어북을 한 번에 봐요.</p>
 ${rescueCardHtml()}
       <section class="bt-card" id="bt_doc_main">
-        ${cardHead('Card doctor', '카드 진단', '토큰이 과하지 않은지, GPT·Claude·Gemini가 캐릭터를 잘 연기할 수 있는 카드인지, 실제 롤플에서 아쉬운 점이 뭔지 찾아줘요.')}
+        ${cardHead('Card doctor', '하나씩 진단', '한 가지만 골라서 전체 검사보다 자세히 봐요.')}
+        <h4 class="bt-subhead">카드와 로어북</h4>
         <div class="bt-vset-btns">
-          <button type="button" class="bt-vset-btn" id="bt_docbtn_fun">
-            <span class="bt-doc-ico">${ico('masks-theater')}</span>
-            <span class="bt-vset-text"><b>재미 분석</b><small>열린 채팅의 처음부터 끝까지 답장을 고르게 읽고, 재밌는 순간과 지루한 이유를 근거 답장과 함께 찾아요. 지켜야 할 부분도 저장해요. (AI 2번)</small></span>${ico('chevron-right')}
-          </button>
           <button type="button" class="bt-vset-btn" id="bt_docbtn_greet">
             <span class="bt-doc-ico">${ico('door-open')}</span>
-            <span class="bt-vset-text"><b>첫 메시지 진단</b><small>첫 메시지와 대체 인사말을 장면·관계·시점·속도·훅 5가지로 봐요. 인사말마다 짧게 테스트할 수 있어요.</small></span>${ico('chevron-right')}
+            <span class="bt-vset-text"><b>첫 메시지 진단</b><small>첫 메시지와 대체 인사말이 대화를 잘 열고 원작과 맞는지 봐요. (AI 1번)</small></span>${ico('chevron-right')}
           </button>
           <button type="button" class="bt-vset-btn" id="bt_docbtn_local">
             <span class="bt-doc-ico">${ico('calculator')}</span>
-            <span class="bt-vset-text"><b>토큰·구조 검사</b><small>AI를 쓰지 않아서 바로 끝나요. 금지문 비율, 중복, 로어북 키워드까지 봐요.</small></span>${ico('chevron-right')}
+            <span class="bt-vset-text"><b>토큰·구조 검사</b><small>토큰 수, 금지문, 중복, 키워드를 봐요. AI 없이 바로 끝나요.</small></span>${ico('chevron-right')}
           </button>
           <button type="button" class="bt-vset-btn" id="bt_docbtn_lore">
             <span class="bt-doc-ico">${ico('book-atlas')}</span>
-            <span class="bt-vset-text"><b>로어북 검사</b><small>연결된 로어북 전부를 검사하고, 로어북을 기준으로 채팅과 카드도 검사해요.</small></span>${ico('chevron-right')}
+            <span class="bt-vset-text"><b>로어북 검사</b><small>로어북 내용과 키워드를 보고, 채팅·카드와도 맞춰 봐요.</small></span>${ico('chevron-right')}
           </button>
           <button type="button" class="bt-vset-btn" id="bt_docbtn_card">
             <span class="bt-doc-ico">${ico('stethoscope')}</span>
-            <span class="bt-vset-text"><b>AI 심층 진단</b><small>GPT·Claude·Gemini 적합도, 금지문·모순·모호한 설정, 고쳐 쓴 예시</small></span>${ico('chevron-right')}
+            <span class="bt-vset-text"><b>모델별 적합도</b><small>GPT, Claude, Gemini가 잘못 알아들을 문장을 찾아요. (AI 1번)</small></span>${ico('chevron-right')}
+          </button>
+        </div>
+        <h4 class="bt-subhead">지금 채팅</h4>
+        <div class="bt-vset-btns">
+          <button type="button" class="bt-vset-btn" id="bt_docbtn_fun">
+            <span class="bt-doc-ico">${ico('masks-theater')}</span>
+            <span class="bt-vset-text"><b>재미 분석</b><small>재밌는 순간과 지루한 이유를 찾아요. (AI 2번)</small></span>${ico('chevron-right')}
           </button>
           <button type="button" class="bt-vset-btn" id="bt_docbtn_chat">
             <span class="bt-doc-ico">${ico('comments')}</span>
-            <span class="bt-vset-text"><b>롤플 채팅 아쉬운 점</b><small>현재 채팅의 봇 답장에서 성격과 안 맞는 반응·말투 실수·설정 잊음·멈춘 장면 등을 찾아요.</small></span>${ico('chevron-right')}
+            <span class="bt-vset-text"><b>롤플 채팅 아쉬운 점</b><small>여러 답장에서 되풀이되는 캐붕, 말투 실수, 잊은 설정을 찾아요. (AI 1번)</small></span>${ico('chevron-right')}
           </button>
         </div>
+        <p class="bt-note">채팅에 점수를 매기려면 테스트 탭의 “내 채팅 평가”를 써 주세요.</p>
         <p class="bt-note">토큰 수는 지금 연결된 모델의 토크나이저 기준이에요. GPT·Claude·Gemini끼리는 ±10~20% 정도 차이 나요.</p>
       </section>
 ${wholeCardHtml()}
@@ -381,7 +387,7 @@ function renderDoctorCard(entry) {
         const m = arr(r.model_fit).find(x => String(x.model).toLowerCase().includes(k)) || {};
         const sc = Math.max(0, Math.min(100, Number(m.score) || 0));
         return `<article class="bt-model">
-            <div class="bt-model-head"><span class="bt-model-name">${ico(MODEL_FAMILIES[k].icon)}${MODEL_FAMILIES[k].label}</span><span class="bt-vcard-score" style="color:${scoreColor(sc)}">${sc}<small>%</small></span></div>
+            <div class="bt-model-head"><span class="bt-model-name">${ico(MODEL_FAMILIES[k].icon)}${MODEL_FAMILIES[k].label}</span><span class="bt-vcard-score" style="color:${scoreColor(sc)}">${sc}<small>점</small></span></div>
             <div class="bt-bar"><i style="width:${sc}%;background:${scoreColor(sc)}"></i></div>
             <dl class="bt-dl">
                 ${m.good ? `<dt>장점</dt><dd>${escapeHtml(m.good)}</dd>` : ''}
@@ -393,7 +399,7 @@ function renderDoctorCard(entry) {
     const sortedIssues = arr(r.issues).filter(x => !isStockNote(x.category, x.problem)).sort((a, b) => (SEV_ORDER[a.severity] ?? 3) - (SEV_ORDER[b.severity] ?? 3));
     const issues = sortedIssues.map((it, i) => `
         <article class="bt-issue bt-sev-line-${SEV_ORDER[it.severity] !== undefined ? it.severity : 'low'}">
-            <div class="bt-issue-head">${sevTag(it.severity)}<span class="bt-issue-cat">${escapeHtml(it.category || '')}</span>${it.where ? `<span class="bt-tag bt-tag-ghost">${escapeHtml(it.where)}</span>` : ''}${funBadge(it.fun_impact, it.fun_note)}${contBadge(it.continuity)}</div>
+            <div class="bt-issue-head">${sevTag(it.severity)}<span class="bt-issue-cat">${escapeHtml(it.category || '')}</span>${it.where ? `<span class="bt-tag bt-tag-ghost">${escapeHtml(it.where)}</span>` : ''}${Object.keys(MODEL_FAMILIES).filter(k => arr(it.models).some(m => String(m).toLowerCase().includes(k))).map(k => `<span class="bt-tag bt-tag-ghost">${MODEL_FAMILIES[k].label}</span>`).join('')}${funBadge(it.fun_impact, it.fun_note)}${contBadge(it.continuity)}</div>
             <div class="bt-prose">${prose(it.problem)}</div>
             ${it.evidence ? `<blockquote class="bt-quote">${escapeHtml(it.evidence)}</blockquote>` : ''}
             ${it.fix ? `<dl class="bt-dl"><dt>수정</dt><dd class="bt-accent-text">${escapeHtml(it.fix)}</dd></dl>` : ''}
@@ -411,10 +417,11 @@ function renderDoctorCard(entry) {
             ${ringHtml(overall)}${dFun === null ? '' : ringHtml(dFun, 'md')}
             <div class="bt-hero-meta">
                 <span class="bt-eyebrow">AI 진단</span>
-                <h3>롤플 적합도${dFun === null ? '' : ' · 재미'}</h3>
-                <div class="bt-hero-sub"><span>${escapeHtml(new Date(entry.time).toLocaleString())}</span></div>
+                <h3>${entry.rev >= 2 ? '모델별 적합도 평균' : `롤플 적합도${dFun === null ? '' : ' · 재미'}`}</h3>
+                <div class="bt-hero-sub"><span>${escapeHtml(whenText(entry.time))}</span></div>
             </div>
         </section>
+        ${entry.rev >= 2 ? '' : `<p class="bt-note">${ico('clock-rotate-left')} 예전 “AI 심층 진단” 결과예요. 모순, 재미, 로어북은 이제 전체 검사에서 봐요.</p>`}
         ${r.summary ? `<section class="bt-card bt-summary">${ico('quote-left')}<div class="bt-prose">${prose(r.summary)}</div></section>` : ''}
         <section class="bt-card">${cardHead('Model fit', '모델별 적합도')}<div class="bt-stack">${models}</div></section>
         ${issues ? `<section class="bt-card">${cardHead('Issues', '고칠 점')}<div class="bt-stack">${issues}</div></section>` : ''}
@@ -456,7 +463,7 @@ function renderDoctorChat(entry) {
             <div class="bt-hero-meta">
                 <span class="bt-eyebrow">롤플 점검</span>
                 <h3>롤플 품질${cFun === null ? '' : ' · 재미'}</h3>
-                <div class="bt-hero-sub"><span>${escapeHtml(new Date(entry.time).toLocaleString())}</span></div>
+                <div class="bt-hero-sub"><span>${escapeHtml(whenText(entry.time))}</span></div>
             </div>
         </section>
         <section class="bt-card">
@@ -466,7 +473,8 @@ function renderDoctorChat(entry) {
             ${arr(st.cliches).length ? `<h4 class="bt-subhead">AI가 자주 쓰는 상투 표현</h4>${chips(st.cliches.map(([g, n]) => `${g} · 답장 ${n}개`), 'bt-chips-sm')}<p class="bt-note">점수에는 안 들어가요. 한두 번은 괜찮고, 여러 답장에서 같은 표현이 나오면 기계가 쓴 글처럼 읽혀요.</p>` : ''}
         </section>
         ${r.summary ? `<section class="bt-card bt-summary">${ico('quote-left')}<div class="bt-prose">${prose(r.summary)}</div></section>` : ''}
-        ${patterns ? `<section class="bt-card">${cardHead('Weak points', '롤플에서 아쉬운 점')}<div class="bt-stack">${patterns}</div>
+        ${patterns || entry.already ? `<section class="bt-card">${cardHead('Weak points', '롤플에서 아쉬운 점', entry.already ? `이 채팅 평가에서 이미 나온 ${Number(entry.already)}가지는 다시 적지 않게 했어요. 결과 탭에서 볼 수 있어요.` : '')}${patterns ? '' : '<p class="bt-note">그 밖에 새로 찾은 것은 없어요.</p></section>'}` : ''}
+        ${patterns ? `<div class="bt-stack">${patterns}</div>
           <div class="bt-actions"><button type="button" id="bt_chat_fix" class="bt-btn bt-btn-primary bt-btn-wide">${ico('file-import')}<span>고칠 문장 만들어서 카드에 넣기</span></button></div>
           <p class="bt-note">AI가 카드 전체와 로어북에서 원인이 되는 문장을 찾아 바꿀 문장을 만들어요(AI 1번). 넣기 전에 전부 보여 주고, 뺄 것은 뺄 수 있어요.</p></section>` : ''}
         ${arr(r.strengths).length ? `<section class="bt-card">${cardHead('', '잘 된 점')}${renderList(arr(r.strengths), 'bt-list-check')}</section>` : ''}`;

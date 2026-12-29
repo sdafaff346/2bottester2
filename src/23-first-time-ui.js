@@ -6,7 +6,7 @@
 // ---------------------------------------------------------------------------
 
 const TAB_GUIDE = [
-    ['book-open', '준비', '<b>원작 자료</b>, <b>캐해·기준</b>, <b>봇 만들기</b> 세 화면이에요.'],
+    ['book-open', '준비', '<b>원작 자료</b>, <b>캐해</b>, <b>평가 기준</b>, <b>봇 만들기</b> 네 화면이에요.'],
     ['flask', '테스트', 'AI가 유저 역할로 대신 대화하고 끝나면 평가해요. 하던 채팅을 바로 평가할 수도 있어요.'],
     ['chart-simple', '결과', '점수와 고칠 것 전부. <b>카드에 넣기</b>로 카드에 바로 넣어요.'],
     ['toolbox', '도구', '말투·성격 검사, 카드 진단, 토큰 줄이기, 적용 기록, 캐붕 응급처치.'],
@@ -83,7 +83,6 @@ function toggleGuide() {
 const COLLAPSIBLES = [
     // [section id, storage key, summary(cd, s) → { text, tone: ''|'ok'|'warn', open?: true to force open }]
     ['bt_kind_card', 'kind', (cd) => ({ text: BOT_KINDS[botKind(cd)]?.label || '1인 캐릭터봇', open: botKind(cd) !== 'single' && !(cd.rosterText || '').trim() })],
-    ['bt_memo_card', 'memo', (cd) => (String(cd.authorNote || '').trim() ? { text: '적어 둠', tone: 'ok' } : { text: '비어 있음 · 선택' })],
     ['bt_crit_card', 'crit', (cd, s) => {
         const it = critItems(cd);
         const own = it.filter(x => x.src !== 'play').length;

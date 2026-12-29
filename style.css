@@ -1273,7 +1273,7 @@
 #bt_panel .bt-cont-risk { background: color-mix(in srgb, var(--bt-warn) 16%, transparent); color: var(--bt-warn); gap: 4px; }
 #bt_panel .bt-cont-risk .fa-solid { font-size: 10px; }
 #bt_panel .bt-cont-pick { display: grid; gap: 8px; }
-#bt_panel .bt-cont-list { display: grid; gap: 4px; max-height: 210px; overflow-y: auto; padding-right: 2px; }
+#bt_panel .bt-cont-list { display: grid; gap: 4px; }
 #bt_panel .bt-cont-item { align-items: center; padding: 7px 8px; border-radius: 10px; }
 #bt_panel .bt-cont-item:hover { background: var(--bt-surface-2); }
 #bt_panel .bt-cont-text { display: grid; gap: 1px; min-width: 0; }
@@ -3464,7 +3464,8 @@
 #bt_panel[data-scheme] .bt-set > summary { gap: 14px; }
 #bt_panel[data-scheme] .bt-vset-btn > .bt-doc-ico { order: -2; }
 #bt_panel[data-scheme] .bt-toolseg .bt-seg-item { font-size: 17px; font-weight: 600; }
-#bt_panel[data-scheme] .bt-toolseg .bt-seg-item.active { font-weight: 700; box-shadow: inset 0 -3px 0 var(--bt-accent); }
+/* drawn as a background: an inset shadow leaks thin lines at the sides at some zoom levels */
+#bt_panel[data-scheme] .bt-toolseg .bt-seg-item.active { font-weight: 700; box-shadow: none; background: linear-gradient(var(--bt-accent), var(--bt-accent)) bottom / 100% 3px no-repeat; }
 #bt_panel[data-scheme] .bt-jump { gap: 6px; padding: 10px var(--pad); }
 #bt_panel#bt_panel[data-scheme] .bt-jump-btn { min-height: 38px; padding: 0 13px; border-radius: 19px; font-size: 14px; font-weight: 600; background: var(--bt-surface-2); }
 #bt_panel#bt_panel[data-scheme] .bt-jump-btn.active { color: var(--bt-on-accent); background: var(--bt-accent); }
@@ -3608,3 +3609,61 @@
 @container bt-body (max-width: 420px) { #bt_panel .bt-cmp-row { grid-template-columns: minmax(0, 1fr); } }
 #bt_panel #bt_cmp_note { margin-top: 12px; }
 #bt_panel :is(#bt_cmp_result, #bt_cmp_lore_result) .bt-lead { margin-bottom: 16px; }
+
+/* v4.35.2: room between a button (or field) and the note under it, and under rows of small buttons */
+#bt_panel#bt_panel[data-scheme] :is(.bt-actions, .bt-field, .bt-grid2) + .bt-note { margin-top: 10px; }
+#bt_panel#bt_panel[data-scheme] :is(.bt-log-filter, .bt-docviews) { padding-bottom: 14px; }
+
+/* ---------- v4.36.0 ---------- */
+/* 고칠 것: filter row, pick all, grouped problems */
+#bt_panel .bt-fixbar { display: grid; gap: 4px; margin-bottom: 4px; }
+#bt_panel .bt-fixbar-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+#bt_panel .bt-fixchip { min-height: 38px; margin: 0; padding: 0 13px; border: 0; border-radius: 19px; font: inherit; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--bt-muted); background: var(--bt-surface-2); cursor: pointer; }
+#bt_panel .bt-fixchip:hover { color: var(--bt-fg); }
+#bt_panel .bt-fixchip.active { color: var(--bt-on-accent); background: var(--bt-accent); }
+#bt_panel .bt-fixchip:focus-visible { outline: 2px solid var(--bt-accent); outline-offset: 2px; }
+#bt_panel .bt-fixbar-all { display: flex; flex-wrap: wrap; gap: 0 18px; }
+#bt_panel#bt_panel#bt_panel[data-scheme] .bt-fixbar-all .bt-linkbtn { min-height: 44px; margin: 0; padding: 0; font-size: 14px; }
+#bt_panel#bt_panel[data-scheme] .bt-fix-out { display: none; }
+#bt_panel .bt-fix-mates { display: grid; gap: 4px; padding-left: 14px; border-left: 2px solid var(--bt-line-strong); }
+#bt_panel .bt-fix-mates > .bt-note { margin: 0; }
+#bt_panel#bt_panel[data-scheme] .bt-crit-fix { gap: 4px 14px; padding: 14px 0; }
+#bt_panel#bt_panel[data-scheme] .bt-crit-fix-head, #bt_panel .bt-fix-mate { grid-template-columns: minmax(0, 1fr); grid-auto-flow: column; grid-auto-columns: auto; }
+#bt_panel .bt-fix-note { margin: 0; font-size: 15px; line-height: 1.6; color: var(--bt-muted); word-break: keep-all; overflow-wrap: anywhere; }
+#bt_panel .bt-fix-mate { display: grid; align-items: start; gap: 10px; }
+#bt_panel#bt_panel[data-scheme] .bt-fix-mate .bt-fixcheck { min-height: 32px; }
+#bt_panel .bt-fix-mate b { font-size: 15px; font-weight: 500; line-height: 1.5; min-width: 0; }
+#bt_panel .bt-fix-more > * + * { margin-top: 10px; }
+#bt_panel .bt-fix-matewhy { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--bt-line); }
+#bt_panel .bt-fix-matewhy > b { font-size: 15px; font-weight: 600; }
+
+/* 도구 메뉴: grouped by what it is for */
+#bt_panel#bt_panel[data-scheme] .bt-jump { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+#bt_panel .bt-jump-group { display: grid; grid-template-columns: 62px minmax(0, 1fr); align-items: start; gap: 8px; }
+#bt_panel .bt-jump-group > span { font-size: 14px; line-height: 38px; font-weight: 600; color: var(--bt-muted); }
+#bt_panel .bt-jump-group > div { display: flex; flex-wrap: wrap; gap: 6px; }
+#bt_panel#bt_panel[data-scheme] .bt-jump-hint { margin: 14px 0; }
+#bt_panel#bt_panel[data-scheme] .bt-jump-hint .bt-linkbtn { display: inline; min-height: 0; margin: 0; padding: 0; font-size: inherit; }
+
+/* 설정 찾기 */
+#bt_panel#bt_panel[data-scheme] .bt-set-search { margin-bottom: 14px; }
+#bt_panel#bt_panel#bt_panel[data-scheme] .bt-search-off { display: none !important; }
+#bt_panel .bt-searching .bt-search-part :is(.bt-note, .bt-actions, .bt-desc) { display: none; }
+#bt_panel#bt_panel#bt_panel[data-scheme] .bt-ask-model { margin: 0; padding: 0; border: 0; border-bottom: 1px solid var(--bt-line); border-radius: 0; background: none; }
+#bt_panel .bt-ask-model > select { margin: 6px 0 14px; }
+
+/* on a phone the buttons of one row fill it together, so none is left short */
+@container bt-body (max-width: 420px) {
+    #bt_panel#bt_panel#bt_panel[data-scheme] :is(.bt-actions, .bt-actions-split) > .bt-btn { flex: 1 1 auto; justify-self: stretch; width: auto; }
+    #bt_panel#bt_panel#bt_panel[data-scheme] .bt-actions-split > .bt-btn { width: 100%; }
+}
+#bt_panel .bt-ask-model > summary small { overflow-wrap: anywhere; }
+
+/* v4.37.0: several tests on each side, lorebook in card versions */
+#bt_panel .bt-ab-range { font-size: 12px; color: var(--bt-muted); text-align: center; word-break: keep-all; }
+#bt_panel .bt-rescue-lore { margin: 8px 0 4px; font-size: 13px; overflow-wrap: anywhere; }
+
+/* v4.38.0 */
+#bt_panel#bt_panel[data-scheme] .bt-whole-tocmp { margin: 14px 0; }
+#bt_panel#bt_panel[data-scheme] .bt-whole-tocmp .bt-linkbtn { display: inline; min-height: 0; margin: 0; padding: 0; font-size: inherit; }
+#bt_panel#bt_panel[data-scheme] .bt-model + .bt-model { margin-top: 10px; }

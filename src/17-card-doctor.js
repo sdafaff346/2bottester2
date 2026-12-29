@@ -432,6 +432,29 @@ const MODEL_HEURISTICS = [
     '- Gemini: very instruction-sensitive and verbose; prone to repeating phrases/structures, over-describing, echoing card/lorebook text verbatim, and ballooning length; large constant lorebooks and long first messages amplify this.',
 ].join('\n');
 
+/**
+ * v4.38.0: this check only answers "will GPT, Claude and Gemini follow this card". Canon, contradictions, fun and overlap
+ * belong to 전체 검사. The overall number is the mean of the model scores, and a problem whose quote is not in the card goes.
+ */
+function modelFitResult(raw, cardText) {
+    const pool = quoteKey(cardText);
+    const model_fit = Object.keys(MODEL_FAMILIES).map(k => arr(raw?.model_fit).find(x => String(x?.model).toLowerCase().includes(k)))
+        .filter(x => x && Number.isFinite(Number(x.score)) && x.score !== null && x.score !== '')
+        .map(x => ({ ...x, score: Math.max(0, Math.min(100, Math.round(Number(x.score)))) }));
+    if (!model_fit.length) throw new Error('AI가 모델별 점수를 하나도 안 줬어요. 다시 눌러 주세요');
+    const issues = arr(raw.issues).filter(x => x && String(x.problem || '').trim())
+        .filter(x => { const q = quoteKey(x.evidence); return !q || pool.includes(q); });
+    return { ...raw, fun: undefined, model_fit, issues, overall: Math.round(model_fit.reduce((n, x) => n + x.score, 0) / model_fit.length) };
+}
+
+/** What the latest grading of this chat already reported, so 롤플 채팅 does not say it a second time. */
+function gradedAlready(cd, chatId, cardHash) {
+    const last = arr(cd?.history).find(h => h?.mode === 'chat' && chatId && h.chatId === chatId);
+    if (!last || last.cardHash !== cardHash) return [];
+    const r = last.result || {};
+    return [...arr(r.criteria).filter(x => x.verdict === 'fail' || x.verdict === 'partial'), ...arr(r.other)].map(x => String(x.text || '').trim()).filter(Boolean).slice(0, 20);
+}
+
 async function runCardDoctor() {
     if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
     const char = getCurrentCharacter();
@@ -448,7 +471,8 @@ async function runCardDoctor() {
             .map(e => `- ${e.constant ? '[constant]' : `[keys: ${e.keys.slice(0, 5).join(', ')}]`} ${e.name} (${e.tokens} tok): ${truncate(e.content.replace(/\s+/g, ' '), e.constant ? 600 : 220)}`).join('\n');
         const system = [
             'You are an expert prompt engineer for character roleplay bots (SillyTavern character cards and lorebooks).',
-            'Diagnose how well this card will make GPT, Claude and Gemini models roleplay the character — and above all whether the roleplay will be FUN: token efficiency, clarity, structure, vague prohibitions, contradictions, vague traits, things that cause bland/stiff acting, lorebook design.',
+            'Diagnose ONE thing: how GPT, Claude and Gemini models will read and follow this card as written. Look for vague prohibitions, instructions a model can take two ways, rules it cannot follow, structure and formatting that hide what matters, long samples or greetings it will copy, wording that makes it repeat itself or turn stiff.',
+            'Another check already covers whether the card is true to the original, contradictions and overlap between fields, fun devices and lorebook design. Do not report those.',
             MODEL_HEURISTICS,
             funGuard(charData),
             STOCK_RULE,
@@ -458,9 +482,9 @@ async function runCardDoctor() {
             'Everything human-readable in natural Korean (quotes of the card stay exactly as written; rewrites and paste follow PASTE TEXT LANGUAGE). Short, concrete sentences.',
             NO_SHIP_RULE,
             'Limits: issues ≤ 12, rewrite_examples ≤ 4. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
-            '{"overall": <0-100 how well the card supports good roleplay>, "fun": <0-100 how fun the roleplay will likely be>, "summary": "<2-3 sentences>",',
+            '{"summary": "<2-3 sentences>",',
             ' "model_fit": [{"model": "gpt"|"claude"|"gemini", "score": <0-100>, "good": "<what fits well>", "risk": "<problems this model will have>", "tip": "<one-line tip for this model>"}],',
-            ` "issues": [{"severity": "high"|"medium"|"low", "category": "막연한 금지문|토큰 낭비|모순|모호함|재미 부족|구조·형식|로어북|기타", "where": "<field name or lorebook entry>", "problem": "", "evidence": "<카드 인용>", "fix": "", "paste": "<바꿔 넣을 문장, 없으면 빈 문자열>", ${FUN_IMPACT_DOC}}],`,
+            ` "issues": [{"severity": "high"|"medium"|"low", "models": ["gpt"|"claude"|"gemini" (the ones that will trip over it)], "category": "막연한 금지문|두 가지로 읽히는 지시|따를 수 없는 지시|구조·형식|그대로 베낄 글|반복·딱딱함|기타", "where": "<field name or lorebook entry>", "problem": "", "evidence": "<the card's own words, copied exactly>", "fix": "", "paste": "<바꿔 넣을 문장, 없으면 빈 문자열>", ${FUN_IMPACT_DOC}}],`,
             ' "rewrite_examples": [{"before": "", "after": "", "why": ""}]}',
         ].join('\n');
         const prompt = [
@@ -472,20 +496,21 @@ async function runCardDoctor() {
             loreList ? `[Lorebook]\n${loreList}` : '[No lorebook]',
             'Now output the JSON diagnosis.',
         ].filter(Boolean).join('\n\n');
-        const result = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '🩺 GPT·Claude·Gemini 적합도 진단 중…' });
+        const raw = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '🩺 GPT·Claude·Gemini 적합도 진단 중…' });
+        const result = modelFitResult(raw, [...stats.rows.map(r => r.text), ...stats.lore.map(e => `${e.name}\n${e.content}`)].join('\n'));
         const cd = await loadCharData(char);
-        cd.doctor = { ...(cd.doctor || {}), card: { time: Date.now(), result, permanent: stats.permanent } };
+        cd.doctor = { ...(cd.doctor || {}), card: { time: Date.now(), result, permanent: stats.permanent, rev: 2 } };
         await saveCharData(char, cd);
-        if (!canShow(char, '카드 진단')) return;
+        if (!canShow(char, '모델별 적합도')) return;
         renderDoctorCard(cd.doctor.card);
-        setStatus(`✅ 카드 진단 완료 — 롤플 적합도 ${pctText(result.overall)}`);
-        toastr.success('카드 진단 완료');
+        setStatus(`✅ 모델별 적합도 완료 — 평균 ${scoreText(result.overall)}`);
+        toastr.success('모델별 적합도 완료');
         setMinimized(false);
         scrollPanelTo($id('doc_card'));
     } catch (e) {
         console.error(LOG, e);
         if (e.raw) { $id('doc_card').innerHTML = `<section class="bt-card bt-card-warn">${cardHead('Format error', '결과를 표로 만들지 못했어요', '한 번 더 눌러보세요.')}<pre class="bt-paste">${escapeHtml(e.raw)}</pre></section>`; setStatus('⚠️ 결과 형식이 깨져서 원문을 보여드려요'); }
-        else { setStatus(`❌ 카드 진단 실패: ${e.message}`); btError(`카드 진단 실패: ${e.message}`); }
+        else { setStatus(`❌ 모델별 적합도 실패: ${e.message}`); btError(`모델별 적합도 실패: ${e.message}`); }
     } finally {
         running = false;
         updateRunState();
@@ -504,11 +529,15 @@ async function runChatDoctor() {
     try {
         const stats = await analyzeTokens(char);
         const cdFun = await loadCharData(char);
+        const chatNow = collectChatLog(Math.min(40, Math.max(10, Number(s.evalMessages) || 20)));
+        const already = gradedAlready(cdFun, ctx().getCurrentChatId?.() ?? '', cardHashNow(char));
         const system = [
             'You are an expert reviewer of AI roleplay quality.',
             'Read the bot\'s replies in this roleplay chat and find what is disappointing from a roleplayer\'s point of view, and trace each problem back to the card/lorebook when possible.',
-            'Look for: forgetting character traits, reactions this character would not have, voice slips (first person, address, register), ignoring lorebook info, bland or passive acting, scenes that go nowhere, tension settled too easily, purple prose/over-description, replies too long or too short, OOC tone, clichés, ending every reply with a question, summarizing/moralizing endings, stiffness caused by prohibitions.',
-            'Also judge FUN: does the bot create small conflicts or hooks, use physical beats and signature cues, pay off running gags and nicknames, escalate when triggered, show subtext through the body, and leave {{user}} something to react to? Boring-but-accurate replies are a problem.',
+            'Look for PATTERNS over the whole log: forgetting character traits or what happened earlier, reactions this character would not have, voice slips (first person, address, register), ignoring lorebook info, purple prose/over-description, replies too long or too short, OOC tone, clichés, ending every reply with a question, summarizing/moralizing endings, stiffness caused by prohibitions.',
+            'Another check covers how fun the scenes are (hooks, tension, scenes that go nowhere). Do not report those.',
+            'Judge the character by [Reference material] and the creator\'s direction, not by your own memory of the work. The card is the likely cause of a problem, never the proof of canon.',
+            already.length ? '[Already reported] lists what the grading of this chat found. Do not report the same thing again in other words; report what it missed.' : '',
             funGuard(cdFun),
             STOCK_RULE,
             pasteLangRule(cdFun),
@@ -517,25 +546,29 @@ async function runChatDoctor() {
             NO_SHIP_RULE,
             CHAT_CONTEXT_RULE,
             'Limits: patterns ≤ 12, evidence ≤ 2 quotes each. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
-            '{"overall": <0-100 roleplay quality>, "fun": <0-100 how fun this chat was>, "summary": "<2-3 sentences>", "strengths": ["..."],',
+            '{"overall": <0-100 roleplay quality>, "summary": "<2-3 sentences>", "strengths": ["..."],',
             ' "patterns": [{"severity": "high"|"medium"|"low", "name": "<short name of the problem>", "evidence": ["<quoted bot line>"], "cause": "<which part of the card/lorebook causes it (empty if unknown)>", "fix": "<고치는 방법>", "fix_where": "description|personality|scenario|first_mes|mes_example|system_prompt|post_history|char_note|lorebook (the part that causes it, not always description)", "fix_before": "<the ONE sentence of that part that causes it, copied word for word, or empty>", "paste": "<카드에 넣을 문장, 없으면 빈 문자열>"}]}',
         ].join('\n');
         const statLine = `${st.count} bot replies, average ${st.avg} chars (min ${st.min}, max ${st.max}), ${st.endsQuestionPct}% end with a question` +
             (arr(st.cliches).some(([, n]) => n >= 2) ? `\nStock AI phrases (replies that use them): ${st.cliches.filter(([, n]) => n >= 2).map(([g, n]) => `${g} ×${n}`).join(', ')}` : '');
         const prompt = [
+            String(cdFun.refText || '').trim() ? `[Reference material]\n${gradingRef(cdFun, char.name, refLimit(), gradingFocus(cdFun, chatNow))}` : '',
+            String(cdFun.authorNote || '').trim() ? `[Creator's note — intentional AU changes]\n${cdFun.authorNote}` : '',
+            timePointBlock(cdFun),
             `[Automatic stats]\n${statLine}`,
             `[Character card]\n${truncate(stats.rows.map(r => `### ${r.label}\n${r.text}`).join('\n\n'), 40000)}`,
             chatOpeningBlock(Math.min(40, Math.max(10, Number(s.evalMessages) || 20))),
-            `[Roleplay chat log]\n${collectChatLog(Math.min(40, Math.max(10, Number(s.evalMessages) || 20)))}`,
+            `[Roleplay chat log]\n${chatNow}`,
+            already.length ? `[Already reported]\n${already.map(x => `- ${x}`).join('\n')}` : '',
             'Now output the JSON review.',
         ].filter(Boolean).join('\n\n');
         const result = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '💬 롤플 채팅 아쉬운 점 찾는 중…' });
         const cd = await loadCharData(char);
-        cd.doctor = { ...(cd.doctor || {}), chat: { time: Date.now(), result, stats: st } };
+        cd.doctor = { ...(cd.doctor || {}), chat: { time: Date.now(), result: { ...result, fun: undefined }, stats: st, already: already.length } };
         await saveCharData(char, cd);
         if (!canShow(char, '채팅 진단')) return;
         renderDoctorChat(cd.doctor.chat);
-        setStatus(`✅ 채팅 진단 완료 — 롤플 품질 ${pctText(result.overall)}`);
+        setStatus(`✅ 채팅 진단 완료 — 롤플 품질 ${scoreText(result.overall)}`);
         toastr.success('채팅 진단 완료');
         setMinimized(false);
         scrollPanelTo($id('doc_chat'));
@@ -558,12 +591,28 @@ const GREET_ASPECTS = [
     ['pace', '속도', 'length and speed fit an opening: not a long prologue that tells everything, not a bare one-liner'],
     ['hook', '훅', 'ends on something {{user}} can react to right away (a line, an action, a choice, a problem)'],
 ];
+// v4.39.0: asked only when there is source material; without it the AI would judge canon from its own memory
+const GREET_CANON = ['canon', '원작과 맞음', 'voice, forms of address, attitude and facts agree with [Reference material]'];
 const GREET_RATE = { ok: 'pass', weak: 'partial', bad: 'fail' };
 
 /** The card's greetings: first message, then alternate greetings (empty ones dropped, at most 8). */
 function cardGreetings(char) {
     const first = String(char?.first_mes || char?.data?.first_mes || '');
     return [first, ...arr(char?.data?.alternate_greetings).map(String)].map((t, i) => ({ i, text: t })).filter(g => g.text.trim()).slice(0, 8);
+}
+
+/** A canon deduction needs the sentence of the source it goes against. Without a real one it is taken back, and so is a rewrite made only for it. */
+function checkGreetCanon(rows, sourceText) {
+    const pool = quoteKey(sourceText);
+    return arr(rows).map(g => {
+        const c = g.aspects?.canon;
+        if (!c || (c.r !== 'weak' && c.r !== 'bad')) return g;
+        const q = quoteKey(c.source);
+        if (q.length >= 4 && pool.includes(q)) return g;
+        const aspects = { ...g.aspects, canon: { r: 'na', note: '원작 자료에서 근거 문장을 찾지 못해 감점하지 않았어요.' } };
+        const other = GREET_ASPECTS.some(([k]) => aspects[k]?.r === 'bad');
+        return { ...g, aspects, ...(other ? {} : { paste: '', fix_note: '' }) };
+    });
 }
 
 async function runGreetDoctor() {
@@ -577,11 +626,14 @@ async function runGreetDoctor() {
     updateRunState();
     try {
         const cd = await loadCharData(char);
+        const ref = String(cd.refText || '').trim() ? gradingRef(cd, char.name, refLimit(), gradingFocus(cd, greets.map(g => g.text).join('\n'))) : '';
+        const asked = ref ? [...GREET_ASPECTS, GREET_CANON] : GREET_ASPECTS;
         const system = [
             'You review the OPENING MESSAGES of a roleplay bot: the first message and its alternate greetings. The opening decides whether a user keeps playing.',
-            `Rate every greeting on five aspects, each "ok" | "weak" | "bad" with one short Korean note:\n${GREET_ASPECTS.map(([k, , d]) => `- ${k}: ${d}`).join('\n')}`,
+            `Rate every greeting on ${asked.length} aspects, each "ok" | "weak" | "bad" with one short Korean note:\n${asked.map(([k, , d]) => `- ${k}: ${d}`).join('\n')}`,
             'Quote nothing you did not read. Judge each greeting on its own; alternate greetings may start very different situations on purpose.',
-            'For a greeting with any "bad" aspect, give "paste": the whole greeting rewritten so those aspects become "ok", keeping the creator\'s voice, length range, formatting and the character\'s speech; otherwise "paste" is "". "fix_note" = one Korean line: what to change.',
+            ref ? 'canon: for "weak" or "bad" also copy "quote" (the words of the greeting that are off) and "source" (the sentence of [Reference material] they go against), both word for word. A deduction without a real source sentence is thrown away. A new situation, a place the material does not mention, or a fact it says nothing about is not an error; what the creator changed on purpose is right.' : '',
+            `For a greeting with any "bad" aspect${ref ? ' or a "weak" canon' : ''}, give "paste": the whole greeting rewritten so those aspects become "ok", keeping the creator's voice, length range, formatting and the character's speech; otherwise "paste" is "". "fix_note" = one Korean line: what to change.`,
             '"best" = idx of the greeting that starts play best, "best_why" = one Korean line.',
             caehGuide(cd),
             funGuard(cd),
@@ -589,20 +641,23 @@ async function runGreetDoctor() {
             pasteLangRule(cd),
             NO_SHIP_RULE,
             'Human-readable strings in natural Korean. JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
-            `{"summary": "<1-2 Korean sentences>", "best": 0, "best_why": "", "greetings": [{"idx": 0, "aspects": {${GREET_ASPECTS.map(([k]) => `"${k}": {"r": "ok"|"weak"|"bad", "note": ""}`).join(', ')}}, "strength": "<what works, short>", "fix_note": "", "paste": ""}]}`,
+            `{"summary": "<1-2 Korean sentences>", "best": 0, "best_why": "", "greetings": [{"idx": 0, "aspects": {${asked.map(([k]) => `"${k}": {"r": "ok"|"weak"|"bad", "note": ""${k === 'canon' ? ', "quote": "", "source": ""' : ''}}`).join(', ')}}, "strength": "<what works, short>", "fix_note": "", "paste": ""}]}`,
         ].filter(Boolean).join('\n');
         const card = [['Description', char.description], ['Personality', char.personality], ['Scenario', char.scenario]].filter(([, v]) => String(v || '').trim()).map(([k, v]) => `### ${k}\n${String(v).trim()}`).join('\n\n');
         const prompt = [
-            card ? `[Character card (context)]\n${truncate(card, 20000)}` : '',
+            ref ? `[Reference material]\n${ref}` : '',
+            String(cd.authorNote || '').trim() ? `[Creator's note — intentional AU changes]\n${cd.authorNote}` : '',
+            timePointBlock(cd),
+            card ? `[Character card (context${ref ? ', not proof of canon' : ''})]\n${truncate(card, 20000)}` : '',
             ...greets.map(g => `[Greeting idx ${g.i}${g.i === 0 ? ' — first message' : ` — alternate greeting ${g.i}`}]\n${truncate(g.text, 20000)}`),
             'Now output the JSON.',
         ].filter(Boolean).join('\n\n');
         const result = await requestJson({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: Math.max(4000, 1500 * greets.length), label: '🚪 첫 메시지 진단 중…', expect: ['greetings'] });
         const valid = new Set(greets.map(g => g.i));
-        const rows = arr(result?.greetings).filter(g => valid.has(Number(g?.idx)));
+        const rows = checkGreetCanon(arr(result?.greetings).filter(g => valid.has(Number(g?.idx))), `${cd.refText || ''}\n${ref}`);
         if (!rows.length) throw new Error('AI가 인사말을 하나도 평가하지 않았어요. 다시 눌러 주세요');
         const cd2 = await loadCharData(char);
-        cd2.doctor = { ...(cd2.doctor || {}), greet: { time: Date.now(), hash: hashText(greets.map(g => g.text).join('\n---\n')), lens: Object.fromEntries(greets.map(g => [g.i, g.text.length])), result: { ...result, greetings: rows } } };
+        cd2.doctor = { ...(cd2.doctor || {}), greet: { time: Date.now(), canon: !!ref, hash: hashText(greets.map(g => g.text).join('\n---\n')), lens: Object.fromEntries(greets.map(g => [g.i, g.text.length])), result: { ...result, greetings: rows } } };
         await saveCharData(char, cd2);
         if (!canShow(char, '첫 메시지 진단')) return;
         renderGreetDoctor(cd2.doctor.greet);
@@ -631,7 +686,7 @@ function renderGreetDoctor(entry) {
     const rows = arr(r.greetings);
     el.innerHTML = `
         <section class="bt-card">
-            ${cardHead('Greetings', '첫 메시지 진단', escapeHtml(new Date(entry.time).toLocaleString()))}
+            ${cardHead('Greetings', '첫 메시지 진단', escapeHtml(whenText(entry.time)))}
             ${changed ? `<div class="bt-callout bt-crit-stale">${ico('triangle-exclamation')}<div class="bt-prose"><p>진단한 뒤에 인사말이 바뀌었어요. 다시 진단하면 지금 인사말로 봐요.</p></div></div>` : ''}
             ${r.summary ? `<div class="bt-prose">${prose(String(r.summary))}</div>` : ''}
             ${Number.isInteger(Number(r.best)) && rows.some(g => Number(g.idx) === Number(r.best)) ? `<p class="bt-crit-cause"><span>추천</span>${escapeHtml(name(r.best))}${r.best_why ? ` · ${escapeHtml(String(r.best_why))}` : ''}</p>` : ''}
@@ -639,16 +694,18 @@ function renderGreetDoctor(entry) {
         ${rows.map((g, n) => `
         <section class="bt-card">
             ${cardHead('', escapeHtml(name(g.idx)), entry.lens?.[g.idx] ? `${Number(entry.lens[g.idx]).toLocaleString()}자` : '')}
-            <div class="bt-stack">${GREET_ASPECTS.map(([k, label]) => {
+            <div class="bt-stack">${[...GREET_ASPECTS, ...(entry.canon ? [GREET_CANON] : [])].map(([k, label]) => {
                 const a = g.aspects?.[k] || {};
                 const v = GREET_RATE[a.r] || 'na';
                 return `<div class="bt-greet-row">${verdictTag(v)}<b>${label}</b>${a.note ? `<span>${escapeHtml(String(a.note))}</span>` : ''}</div>`;
             }).join('')}</div>
+            ${entry.canon && ['weak', 'bad'].includes(g.aspects?.canon?.r) ? `${g.aspects.canon.quote ? `<p class="bt-crit-cause"><span>인사말</span>${escapeHtml(String(g.aspects.canon.quote))}</p>` : ''}<p class="bt-crit-cause"><span>원작</span>${escapeHtml(String(g.aspects.canon.source))}</p>` : ''}
             ${g.strength ? `<p class="bt-crit-cause"><span>좋은 점</span>${escapeHtml(String(g.strength))}</p>` : ''}
             ${g.fix_note ? `<p class="bt-crit-cause"><span>고치기</span>${escapeHtml(String(g.fix_note))}</p>` : ''}
             ${g.paste ? `<details class="bt-fix-more"><summary>${ico('chevron-down')}<span>고친 인사말 보기</span></summary><div class="bt-paste-wrap"><pre class="bt-paste">${escapeHtml(String(g.paste))}</pre><span class="bt-paste-actions">${copyBtn('bt-greetcopy', n)}${Number(g.idx) === 0 ? applyBtn('bt-greetapply', n) : ''}</span></div>${Number(g.idx) === 0 ? '' : '<p class="bt-note">대체 인사말은 복사해서 SillyTavern 캐릭터 화면의 Alt. Greetings에 붙여 넣어 주세요.</p>'}</details>` : ''}
             <div class="bt-actions"><button type="button" class="bt-btn bt-greettest" data-idx="${Number(g.idx)}"${changed ? ' disabled title="인사말이 바뀌었어요. 다시 진단해 주세요"' : ''}>${ico('flask')}<span>이 인사말로 3턴 테스트</span></button></div>
         </section>`).join('')}
+        ${entry.canon ? '' : '<p class="bt-note">원작과 맞는지는 보지 않은 결과예요. 원작 자료를 넣고 다시 진단하면 같이 봐요.</p>'}
         <p class="bt-note">테스트는 새 채팅을 열고 이 인사말로 시작해요. 기준 대본은 쓰지 않아요.</p>`;
     el.querySelectorAll('.bt-greetcopy').forEach(b => b.addEventListener('click', () => copyText(String(rows[Number(b.dataset.idx)]?.paste || ''))));
     el.querySelectorAll('.bt-greetapply').forEach(b => b.addEventListener('click', async () => {

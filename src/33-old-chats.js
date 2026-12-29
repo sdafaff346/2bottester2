@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// Keep old chats on the old characterization (기존 채팅 이어가기)
+// Keep old chats on the old characterization (하던 채팅 지키기)
 //
 // The card is shared by every chat, so editing it changes old chats too. Bot Tester remembers
 // each version of the card it has seen. A chat that started before the card changed gets a
@@ -85,28 +85,40 @@ function fieldsHash(f) {
     return hashText(LEGACY_FIELDS.map(([k]) => (f[k] || '').trim()).join('\u0001'));
 }
 
-/** Records the current card as a version if it is new. Returns the (possibly updated) char data. */
-async function recordCardVersion(char, cd, { fields = null, time = Date.now(), label = '' } = {}) {
+/** Records the current card and its lorebook as a version if it is new. lore = its state when already known (null = unknown). Returns the (possibly updated) char data. */
+async function recordCardVersion(char, cd, { fields = null, time = Date.now(), label = '', lore } = {}) {
     const f = fields || cardFieldsNow(char);
     if (!f || !LEGACY_FIELDS.some(([k]) => (f[k] || '').trim())) return cd;
     if (looksLikeOtherCharacter(f, char)) { console.warn(LOG, 'refused to record another character\'s card as a version'); return cd; }
     const h = fieldsHash(f);
+    const book = lore === undefined ? await loreStateOf(char) : lore;
     cd.cardVersions = cd.cardVersions || [];
-    if (cd.cardVersions.some(v => v.hash === h)) return cd;
+    if (cd.cardVersions.some(v => v.hash === h && (!book || v.loreHash === book.hash))) return cd;
     const last = cd.cardVersions[cd.cardVersions.length - 1];
-    if (label === '수정 후' && last?.label === '수정 후' && time - last.time < 30 * 60e3) {
+    if (last?.hash === h && !last.loreHash) { // remembered before v4.37.0: it gets the lorebook it has now
+        setVersionLore(cd, last, book);
+        await saveCharData(char, cd);
+        return cd;
+    }
+    const tested = arr(cd.runs).find(r => r.id === cd.abBaselineId); // a comparison needs this card again
+    const isTested = (v) => !!tested?.cardHash && v.hash === tested.cardHash && (!tested.loreHash || v.loreHash === tested.loreHash);
+    if (label === '수정 후' && last?.label === '수정 후' && time - last.time < 30 * 60e3 && !isTested(last)) {
         Object.assign(last, { hash: h, fields: f, time });
+        setVersionLore(cd, last, book);
+        trimLoreEntries(cd);
         await saveCharData(char, cd);
         return cd;
     }
     cd.cardVersions.push({ id: `v${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`, hash: h, time, fields: f, label, v: 2 });
+    setVersionLore(cd, cd.cardVersions[cd.cardVersions.length - 1], book);
     cd.cardVersions.sort((a, b) => a.time - b.time);
     if (cd.cardVersions.length > 12) {
         // keep the first, any version a chat is locked to, and the newest ones
         const pinned = new Set(arr(cd.pinnedVersions));
         const keep = new Set([cd.cardVersions[0].id, ...cd.cardVersions.slice(-8).map(v => v.id)]);
-        cd.cardVersions = cd.cardVersions.filter(v => keep.has(v.id) || pinned.has(v.id));
+        cd.cardVersions = cd.cardVersions.filter(v => keep.has(v.id) || pinned.has(v.id) || isTested(v));
     }
+    trimLoreEntries(cd);
     await saveCharData(char, cd);
     return cd;
 }
@@ -318,24 +330,39 @@ async function legacyOnChatChanged() {
 function legacyCardHtml() {
     return `
       <section class="bt-card" id="bt_legacy_card">
-        ${cardHead('Old chats', '기존 채팅 이어가기', '카드를 고쳐도, 고치기 전에 시작한 채팅은 예전 캐해로 이어가게 해요. 그 채팅 파일 안에만 예전 버전 정보를 넣어서(/inject), 새 채팅은 고친 카드대로 시작해요.')}
+        ${cardHead('Old chats', '하던 채팅 지키기', '카드를 고쳐도 하던 채팅은 예전 캐릭터 그대로 이어가요. 새 채팅은 고친 카드로 시작해요.')}
         <div id="bt_legacy_status" class="bt-legacy-status"></div>
         ${field('이 채팅에 쓸 예전 카드', '<select id="bt_legacy_ver" class="bt-input"></select>', '봇 테스터가 본 카드 버전')}
         ${field('넣는 방식', `<select id="bt_legacy_mode" class="bt-input">${Object.entries(LEGACY_MODES).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}</select>`)}
         <div class="bt-actions bt-actions-split">
-          <button type="button" id="bt_legacy_lock" class="bt-btn bt-btn-primary">${ico('clock-rotate-left')}<span>이 채팅은 예전 캐해로</span></button>
+          <button type="button" id="bt_legacy_lock" class="bt-btn bt-btn-primary">${ico('clock-rotate-left')}<span>이 채팅은 예전 카드로</span></button>
           <button type="button" id="bt_legacy_unlock" class="bt-btn">${ico('arrow-right')}<span>이 채팅도 지금 카드로</span></button>
         </div>
         <div class="bt-switches">
-          ${toggle('legacyauto', '카드 고치기 전에 시작한 채팅은 자동으로 예전 캐해 유지 (기본 꺼짐)', '채팅을 열 때 확인해서, 바뀐 칸의 예전 내용을 그 채팅에만 넣어요. 켜 두면 패널 위에 표시돼요. 필요한 채팅만 아래 버튼으로 직접 켜는 걸 추천해요')}
+          ${toggle('legacyauto', '예전 채팅을 열면 자동으로 켜기', '필요한 채팅만 위 버튼으로 켜는 걸 추천해요')}
         </div>
         <div class="bt-actions">
           <button type="button" id="bt_legacy_snap" class="bt-btn bt-btn-sm">${ico('camera')}<span>지금 카드를 버전으로 저장</span></button>
         </div>
-        <p class="bt-note">봇 테스터가 카드를 처음 본 순간부터 버전을 기억해요. SillyTavern 편집 화면에서 직접 고칠 거면 고치기 전에 <b>지금 카드를 버전으로 저장</b>을 눌러 두면 확실해요. 봇 테스터로 적용한 수정은 자동으로 저장돼요. 로어북은 버전을 따로 기억하지 않아서, 로어북을 고치면 예전 채팅에도 바뀐 내용이 들어가요.</p>
+        <p class="bt-note">카드를 직접 고칠 때는 먼저 눌러 두세요. 로어북은 버전을 기억하지 않아서, 고치면 예전 채팅에도 바뀐 내용이 들어가요.</p>
         <details class="bt-disclosure bt-disclosure-sm" id="bt_legacy_preview_box"><summary><span>이 채팅에 들어간 내용 보기</span>${ico('chevron-down')}</summary><pre class="bt-paste" id="bt_legacy_preview"></pre></details>
+        <details class="bt-disclosure" id="bt_anchor_box"><summary><span>말투만 작가 노트로 지키기</span><small>선택</small>${ico('chevron-down')}</summary>
+        ${field('이 채팅의 말투와 태도', '<textarea id="bt_anchor" class="bt-input" rows="5" placeholder="하던 채팅을 연 상태에서 아래 버튼을 누르면, 그 채팅에서 캐릭터가 실제로 어떤 말투·태도·거리감으로 굴러가는지 정리해 넣어요. 직접 적어도 돼요."></textarea>', '<span id="bt_anchor_meta"></span>')}
+        <div class="bt-actions bt-actions-split">
+          <button type="button" id="bt_anchor_grab" class="bt-btn">${ico('link')}<span>지금 채팅에서 가져오기</span></button>
+          <button type="button" id="bt_anchor_pin" class="bt-btn bt-btn-primary">${ico('thumbtack')}<span>이 채팅 작가 노트에 넣기</span></button>
+        </div>
+        <div id="bt_anchor_note" class="bt-anchor-note"></div>
+        <div class="bt-switches">
+          ${toggle('anchorbind', '수정 제안도 이 기준에 맞추기', '끄면 카드 성격은 자유롭게 바꿀 수 있어요. 하던 채팅은 작가 노트가 붙잡아 줘요.')}
+        </div>
+        <p class="bt-note">지금 열린 채팅의 Author's Note에만 들어가요. 카드 전체가 아니라 말투와 거리감만 짧게 적어 두는 방법이에요.</p>
+        </details>
       </section>`;
 }
+
+/** How a remembered version relates to the card as it is now, for the pickers. */
+const versionNowText = (v, hash, lore) => (v.hash !== hash ? '' : v.loreHash && lore && v.loreHash !== lore ? ' · 로어북만 다름' : ' · 지금 카드');
 
 async function renderLegacyCard() {
     const el = $id('legacy_status');
@@ -350,20 +377,21 @@ async function renderLegacyCard() {
     const sel = $id('legacy_ver');
     if (sel) {
         const nowHash = now ? fieldsHash(now) : '';
+        const nowLore = (await loreStateOf(char))?.hash || '';
         // the version this chat uses may have been trimmed from the list; the chat keeps its own copy
         const own = meta?.on && meta.fields && !vs.some(v => v.id === meta.versionId) ? [{ id: meta.versionId, time: meta.versionTime, hash: '', label: '이 채팅에 보관된 버전' }] : [];
-        sel.innerHTML = vs.length + own.length ? [...own, ...vs].reverse().map(v => `<option value="${v.id}">${escapeHtml(new Date(v.time).toLocaleString())}${v.hash === nowHash ? ' · 지금 카드' : ''}${v.label ? ` · ${escapeHtml(v.label)}` : ''}</option>`).join('') : '<option value="">저장된 버전 없음</option>';
+        sel.innerHTML = vs.length + own.length ? [...own, ...vs].reverse().map(v => `<option value="${v.id}">${escapeHtml(whenText(v.time))}${versionNowText(v, nowHash, nowLore)}${v.label ? ` · ${escapeHtml(v.label)}` : ''}</option>`).join('') : '<option value="">저장된 버전 없음</option>';
         const auto = versionForStart(cd, start);
         sel.value = meta?.versionId || auto?.id || vs[0]?.id || '';
     }
     const mode = $id('legacy_mode');
     if (mode) mode.value = meta?.mode || getSettings().legacyMode || 'changed';
-    const startTxt = start ? new Date(start).toLocaleString() : '알 수 없음';
+    const startTxt = start ? whenText(start) : '알 수 없음';
     let html;
     if (meta?.on) {
         const tok = await countTokens(meta.text || '').catch(() => 0);
-        html = `<div class="bt-legacy-pill on">${ico('clock-rotate-left')}<span>이 채팅은 <b>${escapeHtml(new Date(meta.versionTime).toLocaleString())}</b> 버전 캐해로 이어가는 중${tok ? ` · 매 턴 ${tok.toLocaleString()} 토큰` : ''}${meta.auto ? ' · 자동' : ''}</span></div>`;
-        if (meta.mode === 'diff' && now && meta.curHash && meta.curHash !== fieldsHash(now)) html += '<p class="bt-note">요약을 만든 뒤에 카드가 또 바뀌었어요. <b>이 채팅은 예전 캐해로</b>를 다시 누르면 지금 카드에 맞춰 다시 요약해요.</p>';
+        html = `<div class="bt-legacy-pill on">${ico('clock-rotate-left')}<span>이 채팅은 <b>${escapeHtml(whenText(meta.versionTime))}</b> 버전 캐해로 이어가는 중${tok ? ` · 매 턴 ${tok.toLocaleString()} 토큰` : ''}${meta.auto ? ' · 자동' : ''}</span></div>`;
+        if (meta.mode === 'diff' && now && meta.curHash && meta.curHash !== fieldsHash(now)) html += '<p class="bt-note">요약을 만든 뒤에 카드가 또 바뀌었어요. <b>이 채팅은 예전 카드로</b>를 다시 누르면 지금 카드에 맞춰 다시 요약해요.</p>';
         if (tok > 900) html += '<p class="bt-note">예전 내용이 길어요. 넣는 방식을 <b>달라진 점만 AI로 요약</b>으로 바꾸면 토큰이 크게 줄어요.</p>';
     } else {
         const v = versionForStart(cd, start);

@@ -178,15 +178,15 @@ function langResultsHtml(batch) {
     const rows = batch.items.map(x => `
         <tr>
           <th scope="row">${escapeHtml(TEST_LANGS[x.lang]?.label || x.lang)}</th>
-          <td>${pctText(x.overall)}</td>
-          <td>${pctText(x.fun)}</td>
+          <td>${scoreText(x.overall)}</td>
+          <td>${scoreText(x.fun)}</td>
           <td><button type="button" class="bt-linkbtn bt-lang-open" data-chat="${escapeHtml(x.chatId || '')}">채팅 열기</button>${x.overall === null && x.chatId ? ` <button type="button" class="bt-linkbtn bt-lang-retry" data-chat="${escapeHtml(x.chatId)}" data-lang="${escapeHtml(x.lang)}">다시 평가</button>` : ''}</td>
         </tr>`).join('');
     const failed = batch.items.filter(x => x.overall === null && x.error).map(x => `<li><b>${escapeHtml(TEST_LANGS[x.lang]?.label || x.lang)}</b> 평가 실패: ${escapeHtml(x.error)}</li>`).join('');
     const notes = failed + batch.items.filter(x => x.summary).map(x => `<li><b>${escapeHtml(TEST_LANGS[x.lang]?.label || x.lang)}</b> ${escapeHtml(x.summary)}</li>`).join('');
     return `
       <section class="bt-card" id="bt_lang_results">
-        ${cardHead('By language', '언어별 테스트 결과', `${new Date(batch.time).toLocaleString()} · 같은 대본 ${batch.turns}턴을 언어마다 옮겨서 테스트했어요`)}
+        ${cardHead('By language', '언어별 테스트 결과', `${whenText(batch.time)} · 같은 대본 ${batch.turns}턴을 언어마다 옮겨서 테스트했어요`)}
         <div class="bt-lang-table-wrap"><table class="bt-lang-table">
           <thead><tr><th scope="col">언어</th><th scope="col">원작</th><th scope="col">재미</th><th scope="col">채팅</th></tr></thead>
           <tbody>${rows}</tbody>
@@ -236,7 +236,7 @@ async function retryLangEval(chatId, lang) {
 function testLangPickHtml() {
     return field('테스트 언어', `<div class="bt-lang-picks" id="bt_lang_picks">${Object.entries(TEST_LANGS).map(([k, v]) => `
         <label class="bt-fixcheck bt-lang-pick"><input type="checkbox" value="${k}"><span class="bt-checkmark" aria-hidden="true"></span><span>${v.label}</span></label>`).join('')}</div>
-        <p class="bt-note bt-lang-note">안 고르면 설정의 응답 언어로 한 번 해요. 고르면 같은 대본을 언어마다 옮겨서 새 채팅에서 차례로 테스트하고 채점해요. 테스트하는 동안만 봇에게 그 언어로 답하라고 알려요. 언어 수만큼 시간·비용이 들어요.</p>`, '선택');
+        <p class="bt-note bt-lang-note">고르면 같은 대본을 언어마다 옮겨서 차례로 테스트해요. 언어 수만큼 시간·비용이 들어요.</p>`, '선택');
 }
 
 function updateLangRunLabel() {

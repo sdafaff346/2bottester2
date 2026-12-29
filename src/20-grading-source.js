@@ -39,10 +39,88 @@ function spreadText(text, max, pieces = 5) {
 
 const refLimit = () => Number(getSettings().refMaxChars) || 15000;
 
-/** The reference every grading step reads: all of it when it fits, else the notes and scenes read from the whole of it. */
-function gradingRef(cd, name, max = refLimit()) {
+// v4.38.0: with notes alone the reviewer never saw a word of a long source. Passages that hold a criterion's quote come
+// first, then the ones that share rare words with the chat. Chosen here, without an AI call.
+const PASSAGE_CHARS = 700;
+const PASSAGE_SHARE = 0.45;
+
+/** Passages of the source for this grading: { text, count, quotes } where quotes = passages that hold a criterion's quote. */
+function sourcePassages(ref, { quotes = [], text = '' } = {}, room = 6000) {
+    const parts = String(ref || '').split(/\n+/).reduce((out, line) => {
+        const l = line.trim();
+        if (!l) return out;
+        const last = out.length - 1;
+        // short lines stay together, so a line of dialogue keeps what was said before it
+        if (last >= 0 && out[last].length + l.length < PASSAGE_CHARS) out[last] += `\n${l}`;
+        else out.push(...(l.match(new RegExp(`[\\s\\S]{1,${PASSAGE_CHARS}}`, 'g')) || []));
+        return out;
+    }, []);
+    const take = new Set();
+    let left = room;
+    const add = (i) => {
+        if (take.has(i)) return true;
+        if (parts[i].length + 8 > left) return false;
+        take.add(i);
+        left -= parts[i].length + 8;
+        return true;
+    };
+    const keys = parts.map(quoteKey);
+    let held = 0;
+    for (const q of quotes.map(quoteKey).filter(k => k.length >= 4)) {
+        let at = keys.findIndex(k => k.includes(q));
+        let span = 1;
+        if (at < 0) { at = keys.findIndex((k, i) => i + 1 < keys.length && (k + keys[i + 1]).includes(q)); span = 2; } // cut in two
+        if (at >= 0 && add(at) && (span === 1 || add(at + 1))) held++;
+    }
+    const wanted = new Set(tessWords(text));
+    const words = parts.map(p => tessWords(p).filter(w => wanted.has(w)));
+    const seenIn = new Map();
+    for (const list of words) for (const w of list) seenIn.set(w, (seenIn.get(w) || 0) + 1);
+    // a word found all over the source (the character's own name) says nothing about which passage matters
+    const worth = new Map([...seenIn].filter(([, n]) => n <= Math.max(2, parts.length / 4)).map(([w, n]) => [w, Math.log(1 + parts.length / n)]));
+    for (const i of take) for (const w of words[i]) if (worth.has(w)) worth.set(w, worth.get(w) / 3);
+    const pool = new Set(parts.keys());
+    for (;;) {
+        let best = -1;
+        let top = 0;
+        for (const i of pool) {
+            if (take.has(i) || parts[i].length + 8 > left) { pool.delete(i); continue; }
+            const v = words[i].reduce((n, w) => n + (worth.get(w) || 0), 0) / Math.sqrt(Math.max(200, parts[i].length));
+            if (v > top) { top = v; best = i; }
+        }
+        if (best < 0 || left < 200) break;
+        add(best);
+        for (const w of words[best]) if (worth.has(w)) worth.set(w, worth.get(w) / 3); // the next one should bring something new
+    }
+    const list = [...take].sort((a, b) => a - b);
+    return { text: list.map((i, n) => (n && list[n - 1] !== i - 1 ? `[…]\n${parts[i]}` : parts[i])).join('\n'), count: list.length, quotes: held };
+}
+
+/** What a grading looks for in a long source: the sentences its criteria stand on, and the words of the chat. */
+const gradingFocus = (cd, text) => ({ quotes: critItems(cd).map(x => x.quote).filter(Boolean), text: [text, ...critItems(cd).filter(x => x.src !== 'play').map(x => x.text)].join('\n') });
+
+/** How the source reached the reviewer, for the result screen; null when it was sent whole. */
+function refUseOf(cd, name, focus, max = refLimit()) {
+    const ref = String(cd?.refText || '').trim();
+    if (ref.length <= max) return null;
+    const p = sourcePassages(ref, focus, max * PASSAGE_SHARE);
+    return { chars: ref.length, passages: p.count, quotes: p.quotes, unread: unreadParts(cd, name).length };
+}
+
+/**
+ * The reference every grading step reads: all of it when it fits, else the notes and scenes read from the whole of it.
+ * With a focus, up to 45% of the room goes to passages copied from the source itself.
+ */
+function gradingRef(cd, name, max = refLimit(), focus = null) {
     const ref = String(cd?.refText || '').trim();
     if (ref.length <= max) return ref;
+    if (focus) {
+        const p = sourcePassages(ref, focus, max * PASSAGE_SHARE).text;
+        if (p) {
+            const head = '(Passages copied word for word from the material, picked for this review. Where they differ from the notes, the passages are right. The material holds more than this: something missing here is not proof that canon lacks it.)\n';
+            return `${gradingRef(cd, name, max - p.length - head.length - 2)}\n\n${head}${p}`;
+        }
+    }
     const got = splitSource(ref).map(p => cd?.sourceRead?.[readKey(name, p)]);
     if (got.some(x => !x)) return spreadText(ref, max);
     const { scenes, notes } = mergeReadings(got);

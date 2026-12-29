@@ -70,7 +70,7 @@ function readFixPlan(data, { rows, texts, lore, names = {}, canAdd = false }) {
         const base = { ids, after, note: truncate(String(e.note || ''), 300), on: true };
         if (/^lore[_ -]?new$/.test(where)) {
             if (!canAdd || !after) continue;
-            edits.push({ ...base, kind: 'lore', how: 'new', before: '', name: truncate(String(e.name || '새 항목'), 80), keys: arr(e.keys).map(x => String(x).trim()).filter(Boolean) });
+            edits.push({ ...base, kind: 'lore', how: 'new', before: '', name: truncate(String(e.name || '새 항목'), 80), keys: aiKeyList(e.keys) });
             continue;
         }
         const n = Number(/^lore\D*(\d+)$/.exec(where)?.[1]);
@@ -271,6 +271,7 @@ async function commitEdits(char, edits, rows, verify, { crit = true, tag = '' } 
     const epochBefore = cd.cardEpoch || 0;
     const beforeHash = cardHashNow(char);
     const fieldsBefore = cardFieldsNow(char);
+    const loreBefore = await loreStateOf(char);
     const text = new Map(rows.map(r => [String(r.id), r.text]));
     const crits = (list) => [...new Set(list.flatMap(e => e.ids))].map(id => ({ id, text: text.get(id) || '' }));
     const logs = []; const put = []; let missed = 0; let failed = null;
@@ -313,12 +314,12 @@ async function commitEdits(char, edits, rows, verify, { crit = true, tag = '' } 
     let lead = 0;
     for (const [i, log] of [...logs].reverse().entries()) {
         const last = i === logs.length - 1; // the newest entry carries the comparison for all of them
-        lead = await logApply(char, { ...log, mode: 'merge', group, epochBefore, beforeHash, ...(last ? { verify: { state: verify && !failed ? 'pending' : 'unverified', label, targets: crit ? crits(put) : [] } } : {}) });
+        lead = await logApply(char, { ...log, quietVersion: true, mode: 'merge', group, epochBefore, beforeHash, ...(last ? { verify: { state: verify && !failed ? 'pending' : 'unverified', label, targets: crit ? crits(put) : [] } } : {}) });
     }
     try {
         const now = cardFieldsNow(char);
-        if (now && fieldsBefore && logs.some(x => x.kind === 'field')) {
-            await recordCardVersion(char, await loadCharData(char), { fields: fieldsBefore, time: Date.now() - 1, label: '수정 전' });
+        if (now && fieldsBefore) {
+            await recordCardVersion(char, await loadCharData(char), { fields: fieldsBefore, lore: loreBefore, time: Date.now() - 1, label: '수정 전' });
             await recordCardVersion(char, await loadCharData(char), { fields: now, time: Date.now(), label: '수정 후' });
             await legacyOnChatChanged();
         }
@@ -344,7 +345,7 @@ function markFixesApplied(cd) {
     const el = $id('result');
     if (!el || !shownFixes || shownFixes.avatar !== getCurrentCharacter()?.avatar) return;
     const done = fixedCrits(cd, shownFixes.time);
-    el.querySelectorAll('.bt-crit-fix[data-crit]').forEach(x => {
+    el.querySelectorAll('[data-crit]').forEach(x => {
         const is = done.has(x.dataset.crit);
         if (x.classList.contains('applied') === is) return;
         x.classList.toggle('applied', is);
@@ -354,12 +355,12 @@ function markFixesApplied(cd) {
     countPickedFixes();
 }
 
-const pickedFixes = () => [...($id('result')?.querySelectorAll('.bt-fix-pick:checked') || [])].map(x => x.value);
+const pickedFixes = () => [...($id('result')?.querySelectorAll('.bt-fix-pick:checked') || [])].filter(x => !x.closest('.bt-fix-out')).map(x => x.value); // what a filter hides is not put in
 
 function countPickedFixes() {
     const b = $id('fix_put');
     if (!b) return;
     const n = pickedFixes().length;
     b.classList.toggle('disabled', !n);
-    b.querySelector('span').textContent = n ? `고른 ${n}개 카드에 넣기` : '넣을 것을 골라 주세요';
+    b.querySelector('span').textContent = n ? `${$id('result')?.querySelector('.bt-fix-out') ? '보이는 것 중 ' : ''}고른 ${n}개 카드에 넣기` : '넣을 것을 골라 주세요';
 }

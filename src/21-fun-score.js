@@ -232,16 +232,16 @@ async function saveMyFun(entry, my) {
     renderResult(e, ...comparablePrev(cd.history, e));
     renderHistory(cd.history);
     if (row) renderLangResults(cd);
-    toastr.success(my ? `내 재미 점수 ${e.result.my_fun.score}점을 반영했어요` : '내 재미 점수를 지웠어요');
+    toastr.success(my ? `내 재미 점수 ${e.result.my_fun.score * 10}점을 반영했어요` : '내 재미 점수를 지웠어요');
 }
 
 function myFunHtml(entry) {
     if (!canRateFun(entry)) return '';
     const my = entry.result.my_fun;
     const v = my ? my.score : 5;
-    return foldCard('star', '내 재미 점수', my ? `${my.score}점` : '직접 매기기', `
-        <p class="bt-desc">${my ? `지금 <b>${my.score}점</b>으로 계산했어요. AI가 준 재미 점수는 ${pctText(entry.result.ai?.fun)}예요.` : 'AI 점수가 내 느낌과 다르면 직접 매겨 주세요. 이 점수가 재미 점수가 되고, 다음 평가 때 AI가 참고해요.'}</p>
-        <div class="bt-myfun-row"><span>노잼</span><input type="range" class="bt-range" id="bt_myfun_range" min="0" max="10" step="1" value="${v}" style="--bt-range:${v * 10}%" aria-label="내 재미 점수 0에서 10"><span>꿀잼</span><output id="bt_myfun_out">${v}점</output></div>
+    return foldCard('star', '내 재미 점수', my ? `${my.score * 10}점` : '직접 매기기', `
+        <p class="bt-desc">${my ? `지금 <b>${my.score * 10}점</b>으로 계산했어요. AI가 준 재미 점수는 ${scoreText(entry.result.ai?.fun)}예요.` : 'AI 점수가 내 느낌과 다르면 직접 매겨 주세요. 이 점수가 재미 점수가 되고, 다음 평가 때 AI가 참고해요.'}</p>
+        <div class="bt-myfun-row"><span>노잼</span><input type="range" class="bt-range" id="bt_myfun_range" min="0" max="100" step="10" value="${v * 10}" style="--bt-range:${v * 10}%" aria-label="내 재미 점수 0에서 100"><span>꿀잼</span><output id="bt_myfun_out">${v * 10}점</output></div>
         <input type="text" class="bt-input" id="bt_myfun_note" maxlength="200" aria-label="이유 한 줄" placeholder="이유 한 줄 (선택) 예) 자꾸 다정하게만 대답해서 심심함" value="${escapeHtml(my?.note || '')}">
         <div class="bt-actions"><button type="button" class="bt-btn bt-btn-primary" id="bt_myfun_save">${ico('check')}<span>${my ? '점수 바꾸기' : '내 점수로 반영'}</span></button>${my ? `<button type="button" class="bt-btn" id="bt_myfun_clear">${ico('xmark')}<span>내 점수 지우기</span></button>` : ''}</div>`, 'bt-myfun');
 }
@@ -249,8 +249,8 @@ function myFunHtml(entry) {
 function bindMyFun(entry) {
     const range = $id('myfun_range');
     if (!range) return;
-    range.addEventListener('input', () => { $id('myfun_out').textContent = `${range.value}점`; range.style.setProperty('--bt-range', `${range.value * 10}%`); });
-    $id('myfun_save').addEventListener('click', () => saveMyFun(entry, { score: Number(range.value), note: $id('myfun_note').value.trim() }));
+    range.addEventListener('input', () => { $id('myfun_out').textContent = `${range.value}점`; range.style.setProperty('--bt-range', `${range.value}%`); });
+    $id('myfun_save').addEventListener('click', () => saveMyFun(entry, { score: Number(range.value) / 10, note: $id('myfun_note').value.trim() }));
     $id('myfun_clear')?.addEventListener('click', () => saveMyFun(entry, null));
 }
 

@@ -64,7 +64,7 @@ function ringHtml(score, size = 'lg') {
             <circle cx="50" cy="50" r="${r}" class="bt-ring-bg"></circle>
             <circle cx="50" cy="50" r="${r}" class="bt-ring-fg" style="stroke:${scoreColor(score)}" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${off.toFixed(2)}" transform="rotate(-90 50 50)"></circle>
         </svg>
-        <div class="bt-ring-val">${score}<span>%</span></div>
+        <div class="bt-ring-val">${score}<span>점</span></div>
     </div>`;
 }
 
@@ -109,7 +109,7 @@ function meterHtml(label, score, { sub = '', delta = '' } = {}) {
     }
     const sc = Math.max(0, Math.min(100, Math.round(Number(score) || 0)));
     return `<div class="bt-meter">
-        <div class="bt-meter-top"><span class="bt-meter-label">${label}</span><span class="bt-meter-val">${delta}<b style="color:${scoreColor(sc)}">${sc}</b><small>%</small></span></div>
+        <div class="bt-meter-top"><span class="bt-meter-label">${label}</span><span class="bt-meter-val">${delta}<b style="color:${scoreColor(sc)}">${sc}</b><small>점</small></span></div>
         <div class="bt-bar"><i style="width:${sc}%;background:${scoreColor(sc)}"></i></div>
         ${sub ? `<div class="bt-meter-sub">${prose(sub)}</div>` : ''}
     </div>`;
@@ -122,7 +122,7 @@ function codeTag(v) {
 
 function versionTitle(v) {
     const meta = VOICE_VERSIONS[v];
-    return meta ? `${codeTag(v)}<span>${meta.label}</span>` : escapeHtml(v);
+    return meta ? `<span>${meta.label}</span>` : escapeHtml(v);
 }
 
 function copyBtn(cls, idx) {
@@ -208,28 +208,11 @@ ${guideCardHtml()}
       <section class="bt-card bt-card-accent" id="bt_caeh_card">
         ${cardHead('Direction', '캐해 방향', '원작보다 우선이에요. 자동으로 저장돼요.')}
         ${field('원하는 캐해 (바탕)', '<textarea id="bt_caehbase" class="bt-input" rows="4" placeholder="예) 귀찮아하면서도 결국 챙겨주는 쪽&#10;{{user}}한테는 반말 + 장난, 진지해질 땐 말이 짧고 낮아짐&#10;원작보다 능글맞은 쪽으로 가져가고 싶음"></textarea>', '점수·제안의 기준')}
-        ${field('주의사항', '<textarea id="bt_caehcaution" class="bt-input" rows="3" placeholder="예) 너무 다정하게 만들지 말 것&#10;원작 최종장 이후 설정은 쓰지 말 것&#10;말끝마다 ~ 붙이지 말 것"></textarea>', '절대 어기지 않을 것')}
-        ${field('캐릭터 언어', `<select id="bt_sourcelang" class="bt-input">${Object.entries(SOURCE_LANG).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>`, '이름·고유명사를 쓸 언어')}
-        <details class="bt-disclosure"><summary><span>하던 채팅 이어가기</span><small>선택</small>${ico('chevron-down')}</summary>
-        ${field('이어가는 채팅 기준', '<textarea id="bt_anchor" class="bt-input" rows="5" placeholder="하던 채팅을 연 상태에서 아래 버튼을 누르면, 그 채팅에서 캐릭터가 실제로 어떤 말투·태도·거리감으로 굴러가는지 정리해 넣어요. 직접 적어도 돼요."></textarea>', '<span id="bt_anchor_meta"></span>')}
-        <div class="bt-actions bt-actions-split">
-          <button type="button" id="bt_anchor_grab" class="bt-btn">${ico('link')}<span>지금 채팅에서 가져오기</span></button>
-          <button type="button" id="bt_anchor_pin" class="bt-btn bt-btn-primary">${ico('thumbtack')}<span>이 채팅 작가 노트에 넣기</span></button>
-        </div>
-        <div id="bt_anchor_note" class="bt-anchor-note"></div>
-        <div class="bt-switches">
-          ${toggle('anchorbind', '수정 제안도 이 기준에 맞추기', '끄면 카드 성격은 자유롭게 바꿀 수 있어요. 하던 채팅은 작가 노트가 붙잡아 줘요.')}
-        </div>
-        <p class="bt-note"><b>작가 노트에 넣기</b>: 지금 열린 채팅의 Author's Note(채팅마다 따로 저장)에만 들어가요. 카드를 새 성격으로 고쳐도 이 채팅은 예전 말투·거리감으로 이어지고, 새 채팅은 고친 카드대로 시작해요.</p>
-        </details>
+        ${field('하지 말 것', '<textarea id="bt_caehcaution" class="bt-input" rows="3" placeholder="예) 너무 다정하게 만들지 말 것&#10;원작 최종장 이후 설정은 쓰지 말 것&#10;말끝마다 ~ 붙이지 말 것"></textarea>', '어기면 감점해요')}
+        ${field('원작과 일부러 다르게 한 설정', '<textarea id="bt_authornote" class="bt-input" rows="3" placeholder="예) 현대 AU라서 마법은 안 씀&#10;원작 3부 이후 시점 / {{user}}와는 소꿉친구"></textarea>', '원작과 달라도 감점하지 않아요')}
       </section>
 ${criteriaCardHtml()}
 ${botKindCardHtml()}
-      <section class="bt-card" id="bt_memo_card">
-        ${cardHead('Optional', '제작자 메모', '일부러 바꾼 설정(AU, 시점 등)을 적어두면 평가할 때 감점하지 않아요.')}
-        <textarea id="bt_authornote" class="bt-input" rows="3" placeholder="예) 현대 AU라서 마법은 안 씀&#10;원작 3부 이후 시점 / {{user}}와는 소꿉친구"></textarea>
-        <p class="bt-note">입력칸에서 나가면 자동으로 저장돼요.</p>
-      </section>
 ${legacyCardHtml()}
 ${buildCardHtml()}
     </div>
@@ -284,7 +267,7 @@ ${buildCardHtml()}
         <div class="bt-marks">
           <div class="bt-marks-head"><b>${ico('flag')} 내가 표시한 답장</b><button type="button" id="bt_marks_clear" class="bt-linkbtn" style="display:none">이 채팅 표시 지우기</button></div>
           <div id="bt_marks_summary" class="bt-marks-summary"></div>
-          <p class="bt-note">봇 답장의 ⋯ 메뉴 → 깃발 버튼으로 <b>좋음</b>·<b>캐붕</b>·<b>노잼</b>을 표시하면, 채점 AI가 그 판단을 정답으로 따라요. 캐붕 표시가 있는 기준은 통과가 안 되고, 감점 재검토로도 취소되지 않아요.</p>
+          <p class="bt-note">봇 답장의 ⋯ 메뉴 → 깃발 버튼으로 <b>좋음</b>·<b>캐붕</b>·<b>노잼</b>을 표시하면 채점이 그 판단을 따라요.</p>
         </div>
       </section>
 ${abPanelHtml()}
@@ -311,6 +294,8 @@ ${askPageHtml()}
 
     <div class="bt-page" data-page="settings" style="display:none">
       <h4 class="bt-set-head">설정</h4>
+      <input id="bt_set_search" class="bt-input bt-set-search" type="search" placeholder="설정 찾기 (예: 알림, 언어, 리롤)" aria-label="설정 찾기">
+      <p class="bt-note" id="bt_set_none" style="display:none">맞는 설정이 없어요. 다른 낱말로 찾아 보세요.</p>
       <details class="bt-set" id="bt_setgrp_models">
         <summary>${ico('plug')}<span class="bt-set-title"><b>모델 연결</b><small>테스트·평가에 쓸 모델, 테스트 전용 프롬</small></span>${ico('chevron-down')}</summary>
         <div class="bt-set-body">
@@ -318,7 +303,7 @@ ${askPageHtml()}
         ${cardHead('Models', '연결')}
         ${field('테스터용 연결', '<select id="bt_testerprofile" class="bt-input"></select>', '생각(Reasoning)을 끈 빠른 모델 추천')}
         ${field('평가용 연결', '<select id="bt_evalprofile" class="bt-input"></select>', '똑똑한 모델 추천')}
-        ${field('테스 전용 연결', '<select id="bt_askprofile" class="bt-input"></select>', '질문 탭에서 답하는 모델')}
+        ${field('질문 탭 연결', '<select id="bt_askprofile" class="bt-input"></select>', '테스가 답하는 모델')}
         <p class="bt-note">Connection Profiles(연결 프로필) 중에서 골라요. 비워두면 지금 연결된 API를 써요.</p>
         <p class="bt-note" id="bt_samemodel_note"></p>
       </section>
@@ -329,7 +314,7 @@ ${askPageHtml()}
         <div class="bt-switches">
           ${toggle('testpromptvoice', '말투 검증 샘플 대사에도 적용')}
         </div>
-        <p class="bt-note">연결 프로필은 지금 연결 프로필이 선택돼 있을 때만 바꿔요(그래야 끝나고 정확히 되돌릴 수 있어요). 이어하기 비교의 답장도 이 연결 프로필로 만들어요.</p>
+        <p class="bt-note">지금 연결 프로필을 쓰고 있을 때만 바꿔요. ‘다음 답장 비교’에도 써요.</p>
       </section>
         </div>
       </details>
@@ -342,42 +327,48 @@ ${askPageHtml()}
           ${field('응답 언어', '<input id="bt_language" class="bt-input" type="text">')}
           ${field('최근 메시지 수', '<input id="bt_evalmsgs" class="bt-input bt-num" type="number" min="2" max="200">', '평가에 넣을 분량')}
         </div>
-        ${field('평가 방식', `<select id="bt_evalmode" class="bt-input">
-            <option value="criteria">평가 기준표로 채점 (추천 · 통과/부분/실패)</option>
-            <option value="classic">예전 방식 (0~100점 느낌으로)</option>
-          </select>`, '기준표는 준비 탭에서 고쳐요')}
-        <div class="bt-switches">${toggle('failrecheck', '감점 다시 확인하기 (추천)', '실패·부분 항목만 한 번 더 살펴서, 대화에서 정한 상황(예: “이미 친한 사이”)을 무시한 감점이면 취소해요. 감점을 더하지는 않아요. 실패가 있을 때만 요청이 한 번 늘어요.')}${toggle('passrecheck', '통과 엄격하게 다시 보기 (추천)', '캐릭터·재미 기준의 통과를 한 번 더 살펴서, 흐릿하거나 아무 봇이나 할 수 있는 답장이면 통과를 취소해요. 점수가 후해지는 걸 막아요. 평가마다 요청이 한 번 늘어요.')}${toggle('evaltwice', '두 번 채점해서 합치기', '같은 대화라도 채점이 흔들려요. 두 번 채점하면 더 믿을 만하지만 평가 시간·비용이 두 배예요. 수정 검증은 항상 두 번 채점해요.')}${toggle('subq', '세부 질문으로 채점 (추천)', '원작 기준마다 예/아니요 질문 2~4개를 만들고, 통과·부분·실패를 그 답으로 정해요. 판정이 덜 흔들려요. 기준표를 새로 만들 때부터 적용돼요.')}</div>
         ${field('고칠 문장 언어', `<select id="bt_pastelang" class="bt-input">
             <option value="card">카드와 같은 언어 (추천)</option>
             <option value="ko">한국어</option>
-            <option value="en">영어 (토큰 절약 · 가벼운 모델은 말투가 흔들릴 수 있어요)</option>
-          </select>`, '복사·적용하는 문장')}
-        ${field('웹 검색 방식', `<select id="bt_searchengine" class="bt-input">
+            <option value="en">영어 (토큰 절약)</option>
+          </select>`, '카드에 넣는 문장')}
+        <div class="bt-switches">
+          ${toggle('loreref', '연결된 로어북을 기준으로 쓰기', '로어북 설정과 어긋나는 답장도 찾아요.')}
+          ${toggle('evaltwice', '두 번 채점하기', '점수가 덜 흔들려요. 시간과 비용은 두 배예요.')}
+        </div>
+        <details class="bt-disclosure bt-disclosure-sm">
+          <summary><span>자세한 채점 방식</span><small>그대로 둬도 돼요</small>${ico('chevron-down')}</summary>
+          ${field('평가 방식', `<select id="bt_evalmode" class="bt-input">
+            <option value="criteria">평가 기준표로 채점 (추천)</option>
+            <option value="classic">예전 방식 (0~100점 느낌으로)</option>
+          </select>`)}
+          <div class="bt-switches">
+            ${toggle('failrecheck', '감점 다시 확인하기 (추천)', '잘못 깎은 점수를 되돌려요. 실패가 있을 때만 요청이 한 번 늘어요.')}
+            ${toggle('passrecheck', '통과 다시 확인하기 (추천)', '근거가 약한 통과를 취소해요. 요청이 한 번 늘어요.')}
+            ${toggle('subq', '세부 질문으로 채점 (추천)', '기준마다 예/아니요 질문으로 나눠서 봐요. 기준표를 새로 만들 때부터 적용돼요.')}
+            ${toggle('lorebook', '내장 로어북도 평가에 포함')}
+            ${toggle('pastelines', '고칠 문장 속 대사는 원래 언어로', '설명을 영어로 써도 따옴표 안 대사는 캐릭터 언어로 남겨요.')}
+          </div>
+          ${field('웹 검색 방식', `<select id="bt_searchengine" class="bt-input">
             <option value="auto">자동 (키 불필요)</option>
             <option value="serper">Serper (Google, API 키 필요)</option>
             <option value="tavily">Tavily (API 키 필요)</option>
             <option value="serpapi">SerpApi (API 키 필요)</option>
           </select>`)}
-        <div class="bt-switches">
-          ${toggle('lorebook', '내장 로어북도 평가에 포함')}
-          ${toggle('pastelines', '고칠 문장 속 대사는 원래 언어 유지', '설명은 영어로 줄여도, 따옴표 안의 대사는 캐릭터가 채팅에서 쓰는 언어로 남겨서 말투·사투리를 지켜요')}
-          ${toggle('loreref', '연결된 로어북을 기준 자료로 쓰기', '평가할 때 로어북 설정과 어긋나는 답장도 찾아요. 원작 자료가 없어도 로어북만으로 평가할 수 있어요.')}
-        </div>
+        </details>
         <details class="bt-disclosure bt-disclosure-sm">
-          <summary><span>분량 한도 (고급)</span>${ico('chevron-down')}</summary>
-          <p class="bt-note">원작 자료가 최대 글자보다 길면, 끝까지 읽고 정리한 내용으로 채점해요.</p>
+          <summary><span>분량 한도</span><small>그대로 둬도 돼요</small>${ico('chevron-down')}</summary>
           <div class="bt-grid2">
             ${field('원작 자료 최대 글자', '<input id="bt_refmax" class="bt-input bt-num" type="number" min="1000" max="200000" step="1000">')}
             ${field('평가 최대 토큰', '<input id="bt_evaltokens" class="bt-input bt-num" type="number" min="2000" max="64000" step="500">')}
             ${field('프로필 최대 토큰', '<input id="bt_proftokens" class="bt-input bt-num" type="number" min="4000" max="64000" step="500">')}
             ${field('테스트 메시지 최대 토큰', '<input id="bt_testertokens" class="bt-input bt-num" type="number" min="1024" max="16000" step="256">')}
           </div>
-          <p class="bt-note">결과가 중간에 잘리면 올리고, 모델이 길이 제한으로 거절하면 내려요. 모르겠으면 그대로 두세요.</p>
+          <p class="bt-note">결과가 중간에 잘리면 올리고, 길이 제한으로 거절되면 내려요. 원작 자료가 최대 글자보다 길면 끝까지 읽고 정리한 내용으로 채점해요.</p>
         </details>
         <div class="bt-actions bt-actions-end">
           <button type="button" id="bt_ailog_s" class="bt-btn bt-btn-sm">${ico('file-lines')}<span>AI에 보낸 내용 보기</span></button>
         </div>
-        <p class="bt-note">최근 AI 요청 5개의 지시문·자료·답을 그대로 보여 줘요. 원작 자료나 캐해 방향이 정말 들어갔는지 확인할 때 쓰세요.</p>
       </section>
         </div>
       </details>
@@ -387,16 +378,15 @@ ${askPageHtml()}
       <section class="bt-card" id="bt_set_apply">
         ${cardHead('Apply', '제안 적용', '카드를 고칠 때 어떻게 넣고, 효과를 어떻게 확인할지 정해요.')}
         ${field('넣는 방식', `<select id="bt_applymode" class="bt-input">
-            <option value="merge">알맞은 자리에 고쳐 넣기 (추천 · 부딪히는 문장은 바꿈)</option>
+            <option value="merge">알맞은 자리에 고쳐 넣기 (추천)</option>
             <option value="append">끝에 붙이기</option>
-          </select>`)}
+          </select>`, '알맞은 자리에 고쳐 넣으면 부딪히는 문장은 바꿔요')}
         <div class="bt-switches">
-          ${toggle('verifyapply', '적용한 뒤 수정 전·후 비교', '같은 메시지로 고치기 전 카드와 고친 카드를 테스트해서 나란히 보여 줘요. 확정할지 되돌릴지는 직접 골라요')}
+          ${toggle('verifyapply', '적용한 뒤 수정 전·후 비교', '둘 다 테스트해서 나란히 보여 줘요')}
         </div>
         <div class="bt-grid2">
-          ${field('비교 테스트 횟수', '<input id="bt_verifyruns" class="bt-input bt-num" type="number" min="2" max="4" step="1">', '수정 전과 수정 후를 각각 몇 번 테스트할지 정해요. 많을수록 정확하지만 오래 걸려요')}
+          ${field('비교 테스트 횟수', '<input id="bt_verifyruns" class="bt-input bt-num" type="number" min="2" max="4" step="1">', '고치기 전과 후 각각. 많을수록 정확하고 오래 걸려요')}
         </div>
-        <p class="bt-note">고치려던 문제가 나아졌는지 먼저 보고, 그다음 다른 기준이 나빠졌는지 봐요. 같은 카드도 답장이 매번 달라서 양쪽 다 2번 이상 테스트해요.</p>
       </section>
         </div>
       </details>
@@ -404,13 +394,13 @@ ${askPageHtml()}
         <summary>${ico('gauge')}<span class="bt-set-title"><b>속도와 다시 요청</b><small>자동 리롤, 턴 사이 대기</small></span>${ico('chevron-down')}</summary>
         <div class="bt-set-body">
       <section class="bt-card" id="bt_set_reroll">
-        ${cardHead('Timing', '속도와 다시 요청', '응답을 기다리는 동안 패널 아래쪽(접으면 위쪽)에 다시 요청 버튼이 생겨요. 시간을 정해두면 자동으로도 다시 보내요.')}
+        ${cardHead('Timing', '속도와 다시 요청', '답이 너무 늦을 때 요청을 자동으로 다시 보낼 시간을 정해요.')}
         <div class="bt-grid2">
           ${field('자동 리롤 (초)', '<input id="bt_rerollsec" class="bt-input bt-num" type="number" min="0" max="1800" step="10">', '0이면 끔')}
           ${field('자동 리롤 횟수', '<input id="bt_rerollmax" class="bt-input bt-num" type="number" min="0" max="5" step="1">', '요청 하나당')}
         </div>
         ${field('턴 사이 대기 (ms)', '<input id="bt_delay" class="bt-input bt-num" type="number" min="0" max="30000" step="100">', '자동 테스트에서 다음 메시지를 보내기 전 쉬는 시간')}
-        <p class="bt-note">생각(Reasoning)하는 모델은 긴 평가에 몇 분씩 걸리기도 해요. 너무 짧게 잡으면 멀쩡한 요청도 다시 보내니 2~3분 이상을 추천해요.</p>
+        <p class="bt-note">생각(Reasoning)하는 모델은 몇 분씩 걸려요. 켜려면 180초 이상을 추천해요.</p>
       </section>
         </div>
       </details>
@@ -470,7 +460,7 @@ ${nsfwSettingsCardHtml()}
         </div>
       </section>
       <section class="bt-card" id="bt_set_backup">
-        ${cardHead('Backup', 'ST 서버 백업', '원작 자료·기준표·평가 기록·표시는 이 브라우저에만 저장돼요. 바뀔 때마다 몇 초 뒤 내 SillyTavern 서버의 <code>user/files</code> 폴더에도 복사해 두고, 브라우저 자료가 비었거나 다른 기기에서 더 최근에 저장했으면 자동으로 가져와요.')}
+        ${cardHead('Backup', 'ST 서버 백업', '원작 자료·기준표·기록을 내 SillyTavern 서버의 <code>user/files</code> 폴더에도 복사해요. 다른 기기에서 열면 자동으로 가져와요.')}
         <div class="bt-switches">
           ${toggle('backupon', 'ST 서버에 자동 백업 (추천)', '하루에 한 개씩 7일치를 따로 남겨요. NSFW 프로필도 함께 저장돼요. 외부로는 보내지 않아요.')}
         </div>
@@ -479,7 +469,7 @@ ${nsfwSettingsCardHtml()}
           <button type="button" id="bt_backup_now" class="bt-btn">${ico('cloud-arrow-up')}<span>지금 백업</span></button>
           <button type="button" id="bt_backup_restore" class="bt-btn">${ico('cloud-arrow-down')}<span>서버에서 가져오기</span></button>
         </div>
-        <p class="bt-note">두 기기의 자료가 다르면 캐릭터마다 <b>더 최근에 저장된 쪽</b>을 써요. 아무것도 지우지 않아요. 설정(연결·화면 등)은 SillyTavern이 원래 서버에 저장해요.</p>
+        <p class="bt-note">두 기기의 자료가 다르면 캐릭터마다 <b>더 최근에 저장된 쪽</b>을 써요.</p>
       </section>
         </div>
       </details>
@@ -586,7 +576,7 @@ function bindPanel() {
     const ts = $id('textsize');
     ts.value = s.textSize || 'md';
     ts.addEventListener('change', () => { s.textSize = ts.value; $id('panel').dataset.textsize = ts.value; saveSettings(); });
-    document.querySelectorAll('#bt_panel .bt-jump-btn').forEach(b => b.addEventListener('click', () => { showDoctorPart(b.dataset.to); $id('body').scrollTop = 0; }));
+    document.querySelectorAll('#bt_panel .bt-jump-btn').forEach(b => b.addEventListener('click', () => { openDoctorPart(b.dataset.to); $id('body').scrollTop = 0; }));
     bindDoctorParts();
     bindPageParts();
     bindPhoneHeader();
@@ -601,8 +591,8 @@ function bindPanel() {
     bindAskPage();
     bindDoctorPage();
     bindDietUI();
-    $id('ab_runb').addEventListener('click', () => { if (!running) runAbB(); });
-    $id('ab_pin').addEventListener('click', () => { if (!running) pinLatestAsA(); });
+    $id('ab_runb').addEventListener('click', () => { if (!running && !verifying) runAbB(); });
+    $id('ab_pin').addEventListener('click', () => { if (!running && !verifying) pinLatestAsA(); });
     const gm = $id('genmode');
     gm.value = s.genMode;
     const benchNote = async () => { const ch = getCurrentCharacter(); renderBenchNote(ch ? await loadCharData(ch) : null); };

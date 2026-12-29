@@ -18,6 +18,7 @@
     eventSource.on(event_types.APP_READY, () => setTimeout(async () => {
         await restoreInterruptedTestPrompt();
         legacyOnChatChanged();
+        setTimeout(recoverAbSwap, 1500);
         if (getSettings().backupOn) restoreOnce();
         const st = getSettings();
         if (st._migrated33) {
@@ -31,6 +32,7 @@
         refreshMarksUI();
         renderAnchorNote();
         legacyOnChatChanged();
+        setTimeout(recoverAbSwap, 1500); // the editor is filled a moment after the chat
         if ($id('panel') && $id('panel').style.display !== 'none') refreshPanelForChar();
     });
 

@@ -226,6 +226,8 @@ async function continueIfCut(raw, { system, prompt, profileId, maxTokens, isCut,
 }
 
 function stripReasoning(text) {
-    return String(text).replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '').trim();
+    return String(text).replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '')
+        .replace(/^[\s\S]*<\/think(?:ing)?>/i, '') // v4.35.2: some models send only the closing tag
+        .trim();
 }
 

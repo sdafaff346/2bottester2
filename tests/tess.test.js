@@ -4,7 +4,7 @@ const assert = require('assert');
 const { load } = require('./harness');
 
 const NAMES = ['truncate', 'escapeHtml', 'LORE_AT_DEPTH', 'LORE_KINDS', 'placeNow', 'TESS_TALK', 'TESS_ROOM', 'TESS_CHAT_RE', 'TESS_PERSONA', 'TESS_RULES', 'TESS_LORE', 'TESS_CARD', 'TESS_MAP',
-    'tessKinds', 'tessLang', 'TESS_LANGS', 'tessWords', 'tessScore', 'tessPassages', 'tessLoreText', 'tessPrompt', 'tessHtml', 'tessResultText', 'pctText'];
+    'tessKinds', 'tessLang', 'TESS_LANGS', 'tessWords', 'tessScore', 'tessPassages', 'tessLoreText', 'tessPrompt', 'tessHtml', 'tessResultText', 'scoreText'];
 const STUBS = 'const arr = (v) => (Array.isArray(v) ? v.filter(x => x !== null && x !== undefined) : []); const withCustom = (s, slot) => `${s}[${slot}]`; const ico = () => ""; const properNounRule = () => "NAME-RULE";';
 const get = () => load(NAMES, STUBS);
 

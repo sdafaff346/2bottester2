@@ -364,7 +364,7 @@ async function runTest(turnsOverride, opts = {}) {
     updateRunState();
     if (s.autoMinimize && isNarrow()) setMinimized(true);
 
-    const run = { id: Date.now(), time: Date.now(), role: opts.role || '', ...(opts.before ? { before: true } : {}), ...(opts.lang ? { lang: opts.lang } : {}), script: [], replies: [], chatId: '', eval: null, epoch: charData.cardEpoch || 0, cardHash: cardHashNow(char) };
+    const run = { id: Date.now(), time: Date.now(), ...(opts.before ? { before: true } : {}), ...(opts.lang ? { lang: opts.lang } : {}), script: [], replies: [], chatId: '', eval: null, epoch: charData.cardEpoch || 0, cardHash: cardHashNow(char), loreHash: (await loreStateOf(char))?.hash || '' };
     // v4.8: the bench script is written from the criteria sheet and ignores the test type, so the story-driving test and greeting tests write their own messages
     const useBench = usesBench(s) && !opts.noBench;
     let handedOff = false;
@@ -407,7 +407,7 @@ async function runTest(turnsOverride, opts = {}) {
             if (!msg) throw new Error('테스트 메시지 생성 결과가 비어 있어요');
             if (stopRequested) break;
             here();
-            await withTimer(`💬 ${opts.label || opts.role ? `[${opts.label || '수정 후'}] ` : ''}${i + 1}/${total}턴: 봇 응답 대기 중…`, sendAsUserAndWait(msg));
+            await withTimer(`💬 ${opts.label ? `[${opts.label}] ` : ''}${i + 1}/${total}턴: 봇 응답 대기 중…`, sendAsUserAndWait(msg));
             if (!isOpenChar(char)) here();
             run.script.push(msg);
             run.replies.push(lastBotReply());
@@ -449,17 +449,6 @@ async function runTest(turnsOverride, opts = {}) {
                     await saveCharData(char, cd2);
                 }
                 if (isOpenChar(char)) renderAbPanel(cd2);
-                if (opts.role === 'B') {
-                    const a = arr(cd2.runs).find(x => x.id === cd2.abBaselineId);
-                    if (a && a.id !== run.id) {
-                        cd2.abLast = { a: a.id, b: run.id };
-                        await saveCharData(char, cd2);
-                        if (!isOpenChar(char)) return run;
-                        renderAbCompare(cd2);
-                        switchTab('result');
-                        scrollPanelTo($id('ab_compare'));
-                    }
-                }
             }
         }
         return run;

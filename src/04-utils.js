@@ -93,6 +93,18 @@ function endProgress(text) {
     if (!running && statusRaw === text) setStatus('');
 }
 
+/** A saved time as people say it: 오늘 오후 3:05 · 어제 오전 9:10 · 12월 3일 오후 1:20 · 2025년 7월 1일 오후 1:20. No seconds. */
+function whenText(t, now = Date.now()) {
+    const d = new Date(t);
+    if (Number.isNaN(d.getTime())) return '';
+    const n = new Date(now);
+    const days = Math.round((new Date(n.getFullYear(), n.getMonth(), n.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
+    const h = d.getHours();
+    const time = `${h < 12 ? '오전' : '오후'} ${h % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const day = days === 0 ? '오늘' : days === 1 ? '어제' : `${d.getFullYear() === n.getFullYear() ? '' : `${d.getFullYear()}년 `}${d.getMonth() + 1}월 ${d.getDate()}일`;
+    return `${day} ${time}`;
+}
+
 /** True when a roleplay line looks cut off (unclosed *action* or quote). */
 function looksTruncated(t) {
     const s = String(t || '').trim();

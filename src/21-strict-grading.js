@@ -175,6 +175,9 @@ function strictScoreNotes(entry, warnOnly) {
     if (p.char !== null && p.voice === null && r.criteria.some(x => x.group === CRIT_VOICE_GROUP)) out.push(note('triangle-exclamation', '말투 기준을 하나도 채점하지 못해서 이 점수에는 말투가 안 들어갔어요. 점수가 높아도 말투가 좋다는 뜻은 아니에요.', true));
     const dropped = r.criteria.filter(x => x.canon_was && x.verdict === 'na').length;
     if (dropped) out.push(note('book-open', `원작 근거를 못 찾아 점수에서 빠진 기준 ${dropped}개`));
+    const u = r.refUse;
+    if (u) out.push(note('book-open', `원작 자료가 ${Number(u.chars).toLocaleString()}자로 길어서, ${u.unread ? '자료 곳곳에서 뽑은 부분' : '끝까지 읽어 둔 정리'}과 함께 이 채점에 맞는 원문 ${Number(u.passages)}곳을 읽고 채점했어요${u.quotes ? `(기준의 근거 문장이 있는 곳 ${Number(u.quotes)}개 포함)` : ''}.`));
+    if (u?.unread) out.push(note('triangle-exclamation', `원작 자료에 아직 끝까지 안 읽은 부분이 있어요. 준비 탭 → 평가 기준에서 기준표를 다시 만들면 끝까지 읽어요(AI ${Number(u.unread) + 1}번).`, true));
     const lowered = r.criteria.filter(x => x.strict_note).length;
     if (lowered) out.push(note('magnifying-glass', `엄격한 재확인에서 통과가 취소된 기준 ${lowered}개`));
     if (r.fail_check === 'failed') out.push(note('triangle-exclamation', '감점을 다시 확인하는 데 실패했어요. 대화 상황과 안 맞는 감점이 남아 있을 수 있어요. 다시 평가해 보세요.', true));

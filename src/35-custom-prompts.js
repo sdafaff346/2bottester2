@@ -7,9 +7,9 @@
 const PROMPT_SLOTS = {
     global: { label: '모든 AI 요청', desc: '아래 기능 전부에 함께 덧붙여요.' },
     tester: { label: '테스트 메시지', desc: '자동 테스트에서 {{user}} 역할로 쓰는 메시지' },
-    eval: { label: '원작 평가', desc: '원작 일치도 평가, 이어하기 비교' },
+    eval: { label: '원작 평가', desc: '원작 일치도 평가, 다음 답장 비교' },
     voice: { label: '말투·성격', desc: '말투·성격 프로필, 언어 짝별 검증' },
-    doctor: { label: '진단', desc: '재미 분석, AI 심층 진단, 채팅 아쉬운 점, 로어북·봇 종류 검사' },
+    doctor: { label: '진단', desc: '재미 분석, 모델별 적합도, 채팅 아쉬운 점, 로어북·봇 종류 검사' },
     ask: { label: '테스', desc: '질문 탭에서 테스가 답하는 방식' },
     diet: { label: '줄이기·고쳐 쓰기', desc: '토큰 다이어트, 기준 스타일로 고치기, 중복 정리' },
     nsfw: { label: 'NSFW 프로필', desc: 'NSFW 프로필 만들기' },

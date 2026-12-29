@@ -58,10 +58,10 @@ const TESS_CARD = [
 
 const TESS_MAP = [
     'WHERE THINGS ARE IN 봇 테스터 (name screens exactly like this):',
-    '- 준비 tab: "원작 자료" (wiki links, pasted source, timepoint), "캐해·기준" (캐해 방향 and 주의사항, 평가 기준표, 봇 종류, 제작자 메모), "봇 만들기" in five steps: 재료, 사실표, 캐해, Description, 로어북 (makes new entries, or fits an existing lorebook to the Description with recommended position, order and depth).',
-    '- 테스트 tab: "자동 테스트" (AI plays {{user}}, then grades), "내 채팅 평가", "전후 비교". 결과 tab: scores, what to fix, 카드에 넣기, 이전 기록.',
-    '- 도구 tab: "말투·성격", and "카드 진단·고치기" (whole-card check, "원작 비교" which checks the Description or the lorebook entries against the source material and fixes it, restyle, long chat, duplicates, token diet, lorebook check, 적용 기록 for undo).',
-    '- 설정 (gear button): 모델 연결, 평가, 제안 적용, screen, sound and backup. The model used by you is chosen at the top of the 질문 tab; models come from SillyTavern\'s Connection Profiles.',
+    '- 준비 tab: "원작 자료" (wiki links, pasted source, timepoint), "캐해" (원하는 캐해, 하지 말 것, 원작과 일부러 다르게 한 설정, and 하던 채팅 지키기 which keeps an old chat on the old card), "평가 기준" (평가 기준표, 봇 종류), "봇 만들기" (캐릭터 언어 is here) in five steps: 재료, 사실표, 캐해, Description, 로어북 (makes new entries, or fits an existing lorebook to the Description with recommended position, order and depth).',
+    '- 테스트 tab: "자동 테스트" (AI plays {{user}}, then grades), "내 채팅 평가", "전후 비교" (직접 고친 뒤 비교 tests the card before and after a hand edit, each at least twice; 다음 답장 비교). 결과 tab: scores, what to fix (filter, 모두 선택), 카드에 넣기, 이전 기록.',
+    '- 도구 tab: "말투·성격", and "카드 진단·고치기" (전체 검사 is the place to start: canon, contradictions, overlap and fun devices of the whole card and lorebook at once; 하나씩 진단 looks at one thing more closely: 첫 메시지 진단, 토큰·구조 검사, 로어북 검사, 모델별 적합도 for how GPT, Claude and Gemini read the card, and for the open chat 재미 분석 and 롤플 채팅 아쉬운 점; "원작 비교" which checks the Description or the lorebook entries against the source material and fixes it, restyle, long chat, duplicates, token diet, lorebook check, 적용 기록 for undo).',
+    '- 설정 (gear button): 모델 연결, 평가, 제안 적용, screen, sound and backup. The model used by you is chosen under 답하는 모델 at the top of the 질문 tab; settings can be searched; models come from SillyTavern\'s Connection Profiles.',
     '- Recommended order: 원작 자료 → 캐해 방향 → make or check the Description and lorebook → 자동 테스트 → fix from 결과 → test again.',
 ].join('\n');
 
@@ -131,7 +131,7 @@ function tessResultText(entry) {
     if (!r) return '';
     const bad = arr(r.criteria).filter(c => c.verdict === 'fail' || c.verdict === 'partial').slice(0, 8)
         .map(c => `- ${c.verdict}: ${truncate(String(c.text || c.name || c.id || ''), 140)}${c.cause ? ` | ${truncate(String(c.cause), 180)}` : ''}`);
-    return [`score ${pctText(r.overall)}${r.fun !== undefined && r.fun !== null ? `, fun ${pctText(r.fun)}` : ''}`, truncate(String(r.summary || ''), 500), ...bad].filter(Boolean).join('\n');
+    return [`score ${r.overall ?? '—'}/100${r.fun !== undefined && r.fun !== null ? `, fun ${r.fun}/100` : ''}`, truncate(String(r.summary || ''), 500), ...bad].filter(Boolean).join('\n');
 }
 
 const TESS_CHAT_RE = /채팅|대화|답장|답변|대사|캐붕|방금|지금 장면|chat|repl|respon|messag|out of character|\booc\b|チャット|会話|返信|返事|セリフ|聊天|对话|回复|台词/i;
@@ -298,7 +298,7 @@ function askPageHtml() {
         <div><h3>테스</h3><p id="bt_ask_seen"></p></div>
         <button type="button" id="bt_ask_new" class="bt-btn bt-btn-sm">${ico('plus')}<span>새 대화</span></button>
       </header>
-      ${field('테스 전용 연결', '<select id="bt_ask_profile" class="bt-input"></select>', '연결 프로필에서 골라요')}
+      <details class="bt-disclosure bt-disclosure-sm bt-ask-model"><summary><span>답하는 모델</span><small id="bt_ask_model"></small>${ico('chevron-down')}</summary><select id="bt_ask_profile" class="bt-input" aria-label="답하는 모델"></select></details>
       <div id="bt_ask_log" class="bt-ask-log" role="log" aria-live="polite"></div>
       <div class="bt-ask-bar">
         <textarea id="bt_ask_text" class="bt-input" rows="1" aria-label="테스에게 질문" placeholder="테스에게 물어보기"></textarea>
@@ -318,6 +318,12 @@ function fillAskProfile() {
             if (o && p.model && !String(p.name).includes(p.model)) o.textContent = `${p.name} (${p.model})`;
         }
     }
+    showAskModel();
+}
+
+function showAskModel() {
+    const el = $id('ask_model');
+    if (el) el.textContent = $id('ask_profile')?.selectedOptions[0]?.textContent || '';
 }
 
 function tessGrow() {

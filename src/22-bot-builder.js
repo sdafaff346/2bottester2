@@ -10,7 +10,7 @@
 
 const BUILD_LENS = { ref: '틀과 비슷하게', short: '더 짧게 (약 0.6배)', long: '더 길게 (약 1.5배)' };
 const BUILD_SOURCES = [
-    ['ref', '원작 자료'], ['know', 'AI가 아는 원작'], ['memo', '제작자 메모'], ['caeh', '캐해 방향'], ['voice', '말투 프로필'], ['cur', '지금 Description 살리기'],
+    ['ref', '원작 자료'], ['know', 'AI가 아는 원작'], ['memo', '일부러 다르게 한 설정'], ['caeh', '캐해 방향'], ['voice', '말투 프로필'], ['cur', '지금 Description 살리기'],
 ];
 let buildResult = null;
 let buildProgress = null; // { title, steps, step, start, btn, timer } while a 봇 만들기 job runs (v4.14.1, v4.15.0)
@@ -61,7 +61,7 @@ function buildCardHtml() {
       <section class="bt-card" id="bt_build_card">
         ${cardHead('Build', 'Description 만들기')}
         ${field('작품·판본', '<input id="bt_build_work" class="bt-input" type="text" maxlength="120" placeholder="예) 작품 이름 (원작 만화 / 애니 / 영화판)">')}
-        ${field('캐릭터 언어', `<select id="bt_build_origin" class="bt-input">${Object.entries(SOURCE_LANG).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>`, '이름·고유명사를 쓸 언어')}
+        ${field('캐릭터 언어', `<select id="bt_sourcelang" class="bt-input">${Object.entries(SOURCE_LANG).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>`, '이름·고유명사를 쓸 언어 · 고칠 문장에도 써요')}
         <p class="bt-note">설명은 항상 영어로 써요. 한국어가 아닌 이름은 처음 나올 때만 한국어를 괄호로 붙여요. 예) John Smith(존 스미스)</p>
         ${field('틀', `<input id="bt_build_filter" class="bt-input bt-build-filter" type="search" placeholder="내 봇 이름으로 찾기">
             <select id="bt_build_ref" class="bt-input"></select>`, '형식만 따라 해요')}
@@ -75,7 +75,7 @@ function buildCardHtml() {
           </div>
           ${field('길이', `<select id="bt_build_len" class="bt-input">${Object.entries(BUILD_LENS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>`, '기본 틀이면 보통')}
           ${field('추가 요청', '<textarea id="bt_build_req" class="bt-input" rows="2" placeholder="예) 말투 부분을 자세히 / 현대 AU 기준으로 / 외모는 짧게"></textarea>', '선택')}
-          <p class="bt-note">{{user}} 이야기는 여기나 캐해 방향·제작자 메모에 직접 적었을 때만 써요.</p>
+          <p class="bt-note">{{user}} 이야기는 여기나 캐해 방향에 직접 적었을 때만 써요.</p>
           <details class="bt-disclosure bt-disclosure-sm" id="bt_build_mywrap"><summary><span>내 틀 저장하기</span>${ico('chevron-down')}</summary>
             <div class="bt-stack">
               <input id="bt_build_myname" class="bt-input" type="text" maxlength="40" placeholder="틀 이름 (예: 내 규칙형)">
@@ -221,7 +221,6 @@ async function fillBuildUI() {
     $id('build_len').value = BUILD_LENS[s.buildLen] ? s.buildLen : 'ref';
     await refreshBuildSources({ reset: true });
     if ($id('build_work')) $id('build_work').value = char ? (await loadCharData(char)).workTitle || '' : '';
-    if ($id('build_origin')) $id('build_origin').value = $id('sourcelang').value;
     renderBuildRef();
     if ($id('build_lore')) $id('build_lore').checked = s.buildLore !== false;
     renderBuildMore();
@@ -891,17 +890,6 @@ function bindBuildUI() {
     $id('build_nsfw')?.addEventListener('change', () => { const s = getSettings(); if (s.nsfwOn) { s.buildNsfw = $id('build_nsfw').checked; saveSettings(); } });
     $id('build_lore')?.addEventListener('change', () => { getSettings().buildLore = $id('build_lore').checked; saveSettings(); });
     document.querySelector('#bt_build_sources input[value="know"]')?.addEventListener('change', (ev) => { getSettings().buildKnow = ev.target.checked; saveSettings(); });
-    // the same setting as in 캐해 방향: both boxes always show one value
-    $id('build_origin')?.addEventListener('change', async () => {
-        const char = getCurrentCharacter();
-        if (!char) return;
-        const v = $id('build_origin').value;
-        $id('sourcelang').value = v;
-        const cd = await loadCharData(char);
-        cd.sourceLang = v;
-        await saveCharData(char, cd, { hand: ['sourceLang'] });
-    });
-    $id('sourcelang').addEventListener('change', () => { if ($id('build_origin')) $id('build_origin').value = $id('sourcelang').value; });
     $id('build_work')?.addEventListener('change', async () => {
         const char = getCurrentCharacter();
         if (!char) return;

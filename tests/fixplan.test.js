@@ -40,7 +40,7 @@ test('v4.31.0: 고치기는 정한 문장만 바꾸고 나머지는 한 글자�
 });
 
 test('v4.31.0: AI 계획은 카드에 진짜 있는 문장만 믿고, 못 찾은 것은 체크를 풀어 둠', async () => {
-    const f = await load(['truncate', 'cardSpot', 'APPLY_FIELDS', 'normalizeField', 'readFixPlan'], BASE);
+    const f = await load(['truncate', 'cardSpot', 'APPLY_FIELDS', 'normalizeField', 'splitLoreKeys', 'aiKeyList?', 'readFixPlan'], BASE);
     const o = { rows: [{ id: 'a', text: 'A' }, { id: 'b', text: 'B' }, { id: 'c', text: 'C' }], texts: { description: '존댓말을 쓴다', mes_example: '' }, lore: [{ id: 2, book: 'w', uid: 7, name: '학교', before: '모두 친하다' }], canAdd: true };
     const r = f.readFixPlan({ edits: [
         { ids: ['a', 'zz'], where: 'description', how: 'replace', before: '존댓말을 쓴다', after: '반말을 쓴다' },
@@ -92,7 +92,7 @@ test('v4.31.0: 여러 칸과 로어북에 넣고, 기록은 한 묶음, 비교 �
         const quoteNames = () => ({}), loadCharData = async () => ({ cardEpoch: 3 }), cardHashNow = () => 'h', cardFieldsNow = () => ({ ...fields }), editorProblem = () => '';
         const readField = k => fields[k], writeField = (k, v) => { fields[k] = v; }, flushCardSaves = async () => true, sameText = (a, b) => a === b;
         const loadWorld = async () => { if (fail) throw new Error('로어북 오류'); return structuredClone(worlds); }, saveWorld = async (n, d) => { worlds = d; };
-        const logApply = async (c, x) => { logs.push(x); return logs.length; }, recordCardVersion = none, legacyOnChatChanged = none, verifyApply = async (id) => { verified = id; };`);
+        const logApply = async (c, x) => { logs.push(x); return logs.length; }, recordCardVersion = none, loreStateOf = async () => null, legacyOnChatChanged = none, verifyApply = async (id) => { verified = id; };`);
     const rows = [{ id: 'a', text: 'A' }, { id: 'b', text: 'B' }];
     const edits = [
         { ids: ['a'], kind: 'field', field: 'description', how: 'replace', before: '존댓말', after: '반말' },

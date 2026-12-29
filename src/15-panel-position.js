@@ -460,7 +460,7 @@ function renderResult(entry, prevEntry, cmpNote = '') {
     const r = entry.result || {};
     const judged = Array.isArray(r.criteria) ? r.criteria.filter(x => x.verdict !== 'na').length : 0;
     const scopeBits = [entry.range ? `메시지 #${entry.range.from}~#${entry.range.to}만 평가` : '', entry.marksUsed ? `내 표시 반영: 좋음 ${entry.marksUsed.good} · 캐붕 ${entry.marksUsed.bad}${entry.marksUsed.dull ? ` · 노잼 ${entry.marksUsed.dull}` : ''}` : ''].filter(Boolean).join(' · ');
-    const judgeNote = (Array.isArray(r.criteria) ? `<p class="bt-note bt-cmp-note">${ico('list-check')} 채점된 기준 ${judged}/${r.criteria.length}개${judged < r.criteria.length ? ' — 대화에서 확인할 기회가 없던 기준은 점수에서 빠져요' : ''}${prevEntry ? ` · ${new Date(prevEntry.time).toLocaleString()} 결과와 같은 조건으로 비교` : ''}</p>` : '')
+    const judgeNote = (Array.isArray(r.criteria) ? `<p class="bt-note bt-cmp-note">${ico('list-check')} 채점된 기준 ${judged}/${r.criteria.length}개${judged < r.criteria.length ? ' — 대화에서 확인할 기회가 없던 기준은 점수에서 빠져요' : ''}${prevEntry ? ` · ${whenText(prevEntry.time)} 결과와 같은 조건으로 비교` : ''}</p>` : '')
         + (scopeBits ? `<p class="bt-note bt-cmp-note">${ico('crosshairs')} ${escapeHtml(scopeBits)}</p>` : '');
     const cmpHtml = cmpNote ? `<p class="bt-note bt-cmp-note bt-cmp-warn">${ico('scale-unbalanced')} ${escapeHtml(cmpNote)}</p>` : '';
     const overall = Math.max(0, Math.min(100, Number(r.overall) || 0));
@@ -468,7 +468,7 @@ function renderResult(entry, prevEntry, cmpNote = '') {
     const prevDelta = prevEntry?.result ? Math.abs(fairPair(r, prevEntry.result, 'overall').reduce((a, b) => a - b)) : null;
     const wobbleHtml = !Array.isArray(r.criteria) ? ''
         : wob !== null ? `<p class="bt-note bt-cmp-note">${ico('scale-unbalanced')} 흔들림 ±${wob}점 (두 번 채점: ${Number(r.wobble.a)}점 · ${Number(r.wobble.b)}점) · 두 번 판정이 다른 기준 ${Number(r.wobble.diff) || 0}개${prevDelta && prevDelta <= wob ? ` · 지난번과 차이 ${prevDelta}점은 흔들림 범위 안이라 진짜 차이로 보기 어려워요` : ''}</p>`
-            : r.graded === 1 ? `<p class="bt-note bt-cmp-note">${ico('circle-info')} 한 번만 채점해서 흔들림을 몰라요. 설정 → 평가의 “두 번 채점해서 합치기”를 켜면 보여요.</p>` : '';
+            : r.graded === 1 ? `<p class="bt-note bt-cmp-note">${ico('circle-info')} 한 번만 채점해서 흔들림을 몰라요. 설정 → 평가의 “두 번 채점하기”를 켜면 보여요.</p>` : '';
     const crit0 = Array.isArray(r.criteria) && r.criteria.length;
     const hasFun = r.fun !== undefined && r.fun !== null && r.fun !== '';
     const fun = Math.max(0, Math.min(100, Number(r.fun) || 0));
@@ -490,7 +490,7 @@ function renderResult(entry, prevEntry, cmpNote = '') {
 
     const crit = crit0;
     const sugg = crit ? '' : arr(r.card_suggestions).map((sg, i) => suggestionHtml(sg, i, 'bt-copy', 'bt-res-apply')).join('');
-    const when = new Date(entry.time).toLocaleString();
+    const when = whenText(entry.time);
     const capA = crit ? '총점' : '원작 일치도';
     const capB = crit ? '재미' : '재미·몰입';
     const critParts = crit ? criteriaResultHtml(entry, prevEntry) : null;
@@ -501,7 +501,7 @@ function renderResult(entry, prevEntry, cmpNote = '') {
             <h3>${escapeHtml(verdict || '평가 결과')}</h3>
             <div class="bt-report-scores">
                 ${scoreLineHtml('총점', overall, cmp('overall'))}
-                ${hasFun ? scoreLineHtml(r.my_fun ? '내 재미 점수' : '재미', fun, cmp('fun'), r.my_fun ? `AI는 ${pctText(r.ai?.fun)}` : r.fun_info?.unsure ? '아직 확실하지 않아요' : '') : ''}
+                ${hasFun ? scoreLineHtml(r.my_fun ? '내 재미 점수' : '재미', fun, cmp('fun'), r.my_fun ? `AI는 ${scoreText(r.ai?.fun)}` : r.fun_info?.unsure ? '아직 확실하지 않아요' : '') : ''}
             </div>
             ${critParts.strip}
             ${r.fun_read?.weak && !(r.my_fun && fun >= FUN_GOOD) ? `<p class="bt-report-line">${ico('thumbs-down')}<span>${escapeHtml(r.fun_read.weak)}</span></p>` : ''}${r.fun_read?.strong && !(r.my_fun && fun < FUN_LOW) ? `<p class="bt-report-line">${ico('thumbs-up')}<span>${escapeHtml(r.fun_read.strong)}</span></p>` : ''}
@@ -509,7 +509,7 @@ function renderResult(entry, prevEntry, cmpNote = '') {
         </section>` : hasFun ? `<section class="bt-card bt-hero bt-hero-dual">
             <div class="bt-hero-pair">
                 <div class="bt-hero-cell">${ringHtml(overall, 'md')}<span class="bt-hero-caption">${capA} ${cmp('overall')}</span></div>
-                <div class="bt-hero-cell">${ringHtml(fun, 'md')}<span class="bt-hero-caption">${r.my_fun ? '내 재미 점수' : capB} ${cmp('fun')}</span>${r.my_fun ? `<small class="bt-note">AI는 ${pctText(r.ai?.fun)}</small>` : r.fun_info?.unsure ? '<small class="bt-note">아직 모름</small>' : ''}</div>
+                <div class="bt-hero-cell">${ringHtml(fun, 'md')}<span class="bt-hero-caption">${r.my_fun ? '내 재미 점수' : capB} ${cmp('fun')}</span>${r.my_fun ? `<small class="bt-note">AI는 ${scoreText(r.ai?.fun)}</small>` : r.fun_info?.unsure ? '<small class="bt-note">아직 모름</small>' : ''}</div>
             </div>
             <div class="bt-hero-meta bt-hero-meta-center">
                 <span class="bt-eyebrow">${entry.mode === 'card' ? '카드만 평가' : '대화 평가'}</span>
@@ -576,7 +576,7 @@ function renderRawResult(raw, where = 'result') {
 function resultToMarkdown(entry) {
     const r = { ...entry.result };
     for (const k of ['criteria', 'other', 'categories', 'strengths', 'issues', 'card_suggestions', 'missing_info']) r[k] = arr(r[k]); // the AI sometimes answers with one sentence where a list belongs
-    const lines = [`# ${r.criteria?.length ? '총점' : '원작 일치도'} ${r.overall}%`, '', ...(r.fun !== undefined && r.fun !== null ? [`- 재미 ${r.fun}%${r.my_fun ? ` (내가 매김, AI는 ${r.ai?.fun ?? '—'}%)${r.my_fun.note ? ` · ${r.my_fun.note}` : ''}` : ''}`, ''] : []), r.summary || '', ''];
+    const lines = [`# ${r.criteria?.length ? '총점' : '원작 일치도'} ${scoreText(r.overall)}`, '', ...(r.fun !== undefined && r.fun !== null ? [`- 재미 ${scoreText(r.fun)}${r.my_fun ? ` (내가 매김, AI는 ${scoreText(r.ai?.fun)})${r.my_fun.note ? ` · ${r.my_fun.note}` : ''}` : ''}`, ''] : []), r.summary || '', ''];
     if (entry.nsfwUsed) {
         lines.push('## NSFW 프로필 반영');
         if (entry.nsfwConfidence) lines.push(`- 신뢰도: ${CONF_LABEL[entry.nsfwConfidence] || entry.nsfwConfidence}${entry.nsfwConfidenceNote ? ` · ${entry.nsfwConfidenceNote}` : ''}`);
@@ -595,7 +595,7 @@ function resultToMarkdown(entry) {
     }
     if (r.categories?.length) {
         lines.push('## 항목별 점수');
-        r.categories.forEach(c => lines.push(`- ${c.name}: ${c.score}% — ${c.comment || ''}`));
+        r.categories.forEach(c => lines.push(`- ${c.name}: ${scoreText(c.score)} — ${c.comment || ''}`));
         lines.push('');
     }
     if (r.strengths?.length) { lines.push('## 잘 된 점'); r.strengths.forEach(x => lines.push(`- ${x}`)); lines.push(''); }
@@ -638,8 +638,8 @@ function renderHistory(history) {
         const sc = Number(h.result?.overall) || 0;
         const k = h.mode === 'chat' && h.scriptKey ? keys.indexOf(h.scriptKey) + 1 : 0;
         return `<button type="button" class="bt-hist-item" data-idx="${i}">
-            <span class="bt-hist-score" style="color:${scoreColor(sc)}">${sc}<small>%</small></span>
-            <span class="bt-hist-date">${escapeHtml(new Date(h.time).toLocaleString())}</span>
+            <span class="bt-hist-score" style="color:${scoreColor(sc)}">${sc}<small>점</small></span>
+            <span class="bt-hist-date">${escapeHtml(whenText(h.time))}</span>
             <span class="bt-tag bt-tag-ghost">${h.mode === 'card' ? '카드' : k ? `대본 ${k}` : '대화'}</span>${h.lang && TEST_LANGS[h.lang] ? `<span class="bt-tag bt-tag-ghost">${TEST_LANGS[h.lang].label}</span>` : ''}${h.result?.criteria && !isStrictMethod(h.result.method) ? '<span class="bt-tag bt-tag-ghost">예전 채점</span>' : ''}
         </button>`;
     }).join('');
@@ -735,7 +735,7 @@ function registerCommands() {
         namedArgumentList: [
             SlashCommandNamedArgument.fromProps({
                 name: 'mode',
-                description: 'tokens = 토큰·구조 검사, card = AI 심층 진단, chat = 롤플 채팅 아쉬운 점',
+                description: 'tokens = 토큰·구조 검사, card = 모델별 적합도, chat = 롤플 채팅 아쉬운 점',
                 typeList: [ARGUMENT_TYPE.STRING],
                 enumList: ['tokens', 'card', 'chat'],
                 isRequired: false,

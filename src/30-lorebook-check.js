@@ -260,15 +260,88 @@ async function runLoreCheck() {
     }
 }
 
-async function runLoreAi() {
+// v4.39.0: every AI check of the lorebook used to read the first 60 entries and say nothing about the rest. Now the
+// entries go out in groups at the same time, at most four per press, and "이어서" goes on with what is left.
+const LORE_ASK_COUNT = 60;
+const LORE_ASK_CHARS = 30000;
+const LORE_ASK_CALLS = 4;
+// characters read of one entry; a longer one may not be replaced as a whole, its end was not read
+const LORE_ASK_EACH = 3000;
+
+const LORE_LONG_NOTE = `<p class="bt-note">${LORE_ASK_EACH.toLocaleString()}자가 넘는 항목이라 통째로 바꾸지 않아요. 로어북에서 직접 고쳐 주세요.</p>`;
+
+const loreAskId = (e) => `${e.book}\n${e.uid}`;
+const loreEntryRef = (e) => (e ? { book: e.book, uid: e.uid, name: e.name } : null);
+
+/** Groups of entries for one request each, in order and of about the same size. */
+function loreAskGroups(entries, each = LORE_ASK_EACH) {
+    const pack = (most) => entries.reduce((out, e) => {
+        const len = Math.min(String(e.content || '').length, each) + 80;
+        const last = out[out.length - 1];
+        if (!last || last.list.length >= most || last.size + len > LORE_ASK_CHARS) out.push({ list: [e], size: len });
+        else { last.list.push(e); last.size += len; }
+        return out;
+    }, []);
+    const first = pack(LORE_ASK_COUNT);
+    return (first.length > 1 ? pack(Math.ceil(entries.length / first.length)) : first).map(x => x.list);
+}
+
+/** Entry text for the AI; a cut one says so. */
+const loreAskText = (e, each = LORE_ASK_EACH) => (e.content.length > each ? `${e.content.slice(0, each)}\n(only the first ${each} of ${e.content.length} characters are shown; leave "paste" empty for this entry)` : e.content);
+
+/** Which entries this press reads: all, or what an earlier press left. */
+const loreAskTodo = (active, old) => (old ? active.filter(e => arr(old.left).includes(loreAskId(e))) : active);
+
+/** Runs the groups. Groups that failed stay in `left`, so nothing is skipped silently. */
+async function askLoreGroups(todo, { label, each, ask }) {
+    const groups = loreAskGroups(todo, each);
+    const now = groups.slice(0, LORE_ASK_CALLS);
+    const answers = await together(label, now.map(g => () => ask(g)));
+    const parts = now.map((list, i) => ({ list, r: answers[i].v })).filter(x => x.r);
+    if (!parts.length) throw answers.find(x => x.e)?.e || new Error('AI 답이 비어 있어요');
+    const read = new Set(parts.flatMap(x => x.list));
+    return { parts, left: todo.filter(e => !read.has(e)).map(loreAskId), failed: answers.filter(x => x.e).length };
+}
+
+/** One score for all groups, weighted by how many entries each one held. */
+function loreAskScore(rows) {
+    const ok = rows.filter(x => x.n > 0 && x.score !== null && x.score !== undefined && x.score !== '' && Number.isFinite(Number(x.score)));
+    const n = ok.reduce((a, x) => a + x.n, 0);
+    return n ? Math.round(ok.reduce((a, x) => a + Number(x.score) * x.n, 0) / n) : null;
+}
+
+/** The result of an earlier press and the new groups as one result. `lists` are the arrays to join. */
+function joinLoreAsk(old, got, lists) {
+    const result = { score: loreAskScore([...(old ? [{ n: old.n, score: old.result.score }] : []), ...got.parts.map(x => ({ n: x.list.length, score: x.r.score }))]),
+        summary: [old?.result.summary, ...got.parts.map(x => x.r.summary)].map(x => String(x || '').trim()).filter(Boolean).join('\n\n') };
+    for (const k of lists) result[k] = [...arr(old?.result[k]), ...got.parts.flatMap(x => arr(x.r[k]))];
+    return { time: Date.now(), result, n: (old?.n || 0) + got.parts.reduce((a, x) => a + x.list.length, 0), left: got.left };
+}
+
+const loreAskNote = (got) => (got.left.length ? ` · 남은 항목 ${got.left.length}개는 “이어서”로 볼 수 있어요${got.failed ? ` (AI 답 ${got.failed}개 실패)` : ''}` : '');
+
+/** "N개를 봤어요 · 이어서" under a result; nothing when all entries were read. */
+function loreMoreHtml(kind, x) {
+    const left = arr(x?.left).length;
+    if (!left) return '';
+    return `<section class="bt-card"><p class="bt-note">항목 ${Number(x.n) + left}개 중 ${Number(x.n)}개를 봤어요. 위 결과는 여기까지의 내용이에요.</p>
+        <div class="bt-actions"><button type="button" class="bt-btn bt-btn-primary bt-lore-more" data-kind="${kind}">${ico('forward')}<span>남은 ${left}개 이어서 보기</span></button></div></section>`;
+}
+
+/** How many AI calls a check of these entries takes, for the button. */
+const loreAskCalls = (entries, each) => { const n = loreAskGroups(entries, each).length; return n > LORE_ASK_CALLS ? `AI ${LORE_ASK_CALLS}번씩 나눠서` : `AI ${Math.max(1, n)}번`; };
+
+async function runLoreAi({ more = false } = {}) {
     if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
     const char = getCurrentCharacter();
     if (!char || !loreCheckCache?.entries?.length) { toastr.warning('먼저 로어북 검사를 해주세요'); return; }
     const s = getSettings();
     const cd = await loadCharData(char);
     const check = loreCheckCache; // cleared when another character is opened
-    const active = check.entries.filter(e => !e.disable).slice(0, 60);
-    const list = active.map((e, i) => `#${i} [${e.book}] ${e.constant ? 'constant' : `keys: ${e.key.join(', ') || '(none)'}${e.keysecondary.length ? ` / secondary: ${e.keysecondary.join(', ')}` : ''}`} · ${e.tokens}tok\nName: ${e.name}\n${truncate(e.content, 700)}`).join('\n\n');
+    const active = check.entries.filter(e => !e.disable);
+    const old = more ? check.ai : null;
+    const todo = loreAskTodo(active, old);
+    if (!todo.length) { toastr.info('더 볼 항목이 없어요'); return; }
     if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
@@ -287,19 +360,31 @@ async function runLoreAi() {
             ` "issues": [{"idx": 0, "severity": "high"|"medium"|"low", "category": "키워드|내용|중복|모순|구조|토큰|재미", "problem": "", "fix": "", "add_keys": ["..."], "paste": "", ${FUN_IMPACT_DOC}}],`,
             ' "missing": [{"name": "", "keys": ["..."], "content": "<new entry content>", "why": ""}]}',
         ].join('\n');
-        const prompt = [
+        const promptOf = (group, list) => [
             `[Character card]\n${truncate(collectCard(char), 6000)}`,
-            cd.refText ? `[원작 자료 발췌]\n${gradingRef(cd, getCurrentCharacter()?.name, 6000)}` : '',
+            cd.refText ? `[원작 자료 발췌]\n${gradingRef(cd, char.name, 6000, { text: list })}` : '',
             cd.authorNote ? `[제작자 메모]\n${cd.authorNote}` : '',
-            `[Lorebook entries: ${active.length}]\n${list}`,
+            active.length > group.length ? `[The other entries — names only, reviewed separately; never suggest one of them as missing]\n${truncate(active.filter(e => !group.includes(e)).map(e => e.name).join(', '), 4000)}` : '',
+            `[Lorebook entries: ${group.length}]\n${list}`,
             'Now output the JSON.',
         ].filter(Boolean).join('\n\n');
-        const r = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📚 로어북 내용 점검 중…' });
-        r.issues = arr(r.issues).filter(x => x && !hasShip(`${x.problem} ${x.fix} ${x.paste}`)).map(x => ({ ...x, entry: active[Number(x.idx)] ? { book: active[Number(x.idx)].book, uid: active[Number(x.idx)].uid, name: active[Number(x.idx)].name } : null }));
-        r.missing = arr(r.missing).filter(x => x && x.content && !hasShip(`${x.name} ${x.content}`));
-        check.ai = { time: Date.now(), result: r };
+        const got = await askLoreGroups(todo, { label: '📚 로어북 내용 점검 중…', ask: async (group) => {
+            const list = group.map((e, i) => `#${i} [${e.book}] ${e.constant ? 'constant' : `keys: ${e.key.join(', ') || '(none)'}${e.keysecondary.length ? ` / secondary: ${e.keysecondary.join(', ')}` : ''}`} · ${e.tokens}tok\nName: ${e.name}\n${loreAskText(e)}`).join('\n\n');
+            const r = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt: promptOf(group, list), profileId: s.evalProfile, maxTokens: evalTokens(), label: '📚 로어북 내용 점검 중…' });
+            r.issues = arr(r.issues).filter(x => x && !hasShip(`${x.problem} ${x.fix} ${x.paste}`)).map(x => {
+                const e = group[Number(x.idx)];
+                return { ...x, add_keys: aiKeyList(x.add_keys), entry: loreEntryRef(e), ...(e && e.content.length > LORE_ASK_EACH ? { paste: '', long: true } : {}) };
+            });
+            r.missing = arr(r.missing).filter(x => x && x.content && !hasShip(`${x.name} ${x.content}`)).map(x => ({ ...x, keys: aiKeyList(x.keys) }));
+            return r;
+        } });
+        check.ai = joinLoreAsk(old, got, ['issues', 'missing']);
+        const r = check.ai.result;
+        r.issues.sort((a, b) => (SEV_ORDER[a.severity] ?? 3) - (SEV_ORDER[b.severity] ?? 3));
+        const known = new Set(check.entries.map(e => quoteKey(e.name)).filter(Boolean));
+        r.missing = r.missing.filter(m => { const k = quoteKey(m.name); if (!k) return true; if (known.has(k)) return false; known.add(k); return true; });
         renderLoreCheck();
-        setStatus(`✅ 로어북 내용 점검 완료 — ${r.score ?? '?'}점`);
+        setStatus(`✅ 로어북 내용 점검 완료 — ${r.score ?? '?'}점${loreAskNote(got)}`);
         scrollPanelTo($id('lore_ai_view'));
     } catch (e) {
         console.error(LOG, e);
@@ -317,17 +402,19 @@ async function runLoreAi() {
  * Code keeps only names that really appear in that text and are not keys yet, never the character's or
  * {{user}}'s own name, and nothing one character long.
  */
-async function runLoreAlias() {
+async function runLoreAlias({ more = false } = {}) {
     if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
     const char = getCurrentCharacter();
     if (!char || !loreCheckCache?.entries?.length) { toastr.warning('먼저 로어북 검사를 해주세요'); return; }
     const s = getSettings();
     const cd = await loadCharData(char);
     const check = loreCheckCache; // cleared when another character is opened
-    const active = check.entries.filter(e => !e.disable && !e.constant && e.content.trim()).slice(0, 60);
+    const active = check.entries.filter(e => !e.disable && !e.constant && e.content.trim());
     if (!active.length) { toastr.info('키워드로 켜지는 항목이 없어요. 상시 항목에는 키워드가 필요 없어요.'); return; }
     const ref = String(cd.refText || '').trim();
-    const list = active.map((e, i) => `#${i} ${e.name}\nkeys: ${e.key.join(', ') || '(none)'}\n${truncate(e.content.replace(/\s+/g, ' '), 500)}`).join('\n\n');
+    const old = more ? check.alias : null;
+    const todo = loreAskTodo(active, old);
+    if (!todo.length) { toastr.info('더 볼 항목이 없어요'); return; }
     if (running) return; // pressed twice while the lines above were waiting
     running = true;
     updateRunState();
@@ -342,17 +429,22 @@ async function runLoreAlias() {
             'JSON rules: straight double quotes, escape " inside strings, no trailing commas. Output ONE JSON object only:',
             '{"entries": [{"idx": 0, "names": [{"name": "", "who": "<one Korean line: who uses this name, or what kind of name it is>"}]}]}',
         ].join('\n');
-        const prompt = [
-            ref ? `[원작 자료 발췌]\n${truncate(ref, 9000)}` : '',
-            `[Lorebook entries: ${active.length}]\n${list}`,
-            'Now output the JSON.',
-        ].filter(Boolean).join('\n\n');
-        const r = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: 4000, label: '🧠 별명 찾는 중…' });
+        const got = await askLoreGroups(todo, { label: '🧠 별명 찾는 중…', each: 500, ask: (group) => {
+            // names have to be copied from the source, so a long one goes in as passages about these entries, not as its first pages
+            const about = group.map(e => `${e.name} ${e.key.join(' ')}`).join('\n');
+            const part = ref.length <= 9000 ? ref : sourcePassages(ref, { text: about }, 9000).text || spreadText(ref, 9000);
+            const list = group.map((e, i) => `#${i} ${e.name}\nkeys: ${e.key.join(', ') || '(none)'}\n${truncate(e.content.replace(/\s+/g, ' '), 500)}`).join('\n\n');
+            const prompt = [
+                part ? `[원작 자료 발췌]\n${part}` : '',
+                `[Lorebook entries: ${group.length}]\n${list}`,
+                'Now output the JSON.',
+            ].filter(Boolean).join('\n\n');
+            return requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: 4000, label: '🧠 별명 찾는 중…' });
+        } });
         const pool = `${ref}\n${active.map(e => e.content).join('\n')}`.toLowerCase();
         const own = [char.name, ctx().name1, ctx().name2].filter(Boolean).flatMap(n => [n, ...String(n).split(/\s+/)]).map(x => x.trim().toLowerCase());
         const rows = [];
-        for (const x of arr(r?.entries)) {
-            const e = active[Number(x?.idx)];
+        for (const { x, e } of got.parts.flatMap(p => arr(p.r.entries).map(x => ({ x, e: p.list[Number(x?.idx)] })))) {
             if (!e || rows.some(y => y.e === e)) continue;
             const have = new Set(e.key.concat(e.keysecondary).map(k => k.trim().toLowerCase()));
             const add = [];
@@ -364,9 +456,9 @@ async function runLoreAlias() {
             }
             if (add.length) rows.push({ e, add: add.slice(0, 6) });
         }
-        check.alias = { time: Date.now(), ref: !!ref, rows: rows.map(({ e, add }) => ({ entry: { book: e.book, uid: e.uid, name: e.name }, keys: e.key.slice(0, 6), add })) };
+        check.alias = { time: Date.now(), ref: !!ref, n: (old?.n || 0) + got.parts.reduce((a, p) => a + p.list.length, 0), left: got.left, rows: [...arr(old?.rows), ...rows.map(({ e, add }) => ({ entry: { book: e.book, uid: e.uid, name: e.name }, keys: e.key.slice(0, 6), add }))] };
         renderLoreCheck();
-        setStatus(`✅ 별명 키워드 찾기 완료 — 항목 ${rows.length}개에 넣을 별명이 있어요`);
+        setStatus(`✅ 별명 키워드 찾기 완료 — 항목 ${check.alias.rows.length}개에 넣을 별명이 있어요${loreAskNote(got)}`);
         scrollPanelTo($id('lore_alias_view'));
     } catch (e) {
         console.error(LOG, e);
@@ -390,7 +482,7 @@ function loreAliasHtml(al) {
             <div class="bt-actions bt-actions-end"><button type="button" class="bt-btn bt-btn-sm bt-lore-aliaskeys" data-i="${i}">${ico('key')}<span>키워드 ${x.add.length}개 추가</span></button></div>
           </article>`).join('')}</div>`
             : `<div class="bt-callout">${ico('circle-check')}<div class="bt-prose"><p>키워드에 빠진 별명을 찾지 못했어요.${al.ref ? '' : ' 원작 자료를 불러오면 더 많이 찾을 수 있어요.'}</p></div></div>`}
-      </section>`;
+      </section>${loreMoreHtml('alias', al)}`;
 }
 
 async function applyLoreKeys(entryRef, addKeys) {
@@ -437,11 +529,12 @@ function renderLoreCheck() {
             <div class="bt-issue-head">${sevTag(x.severity)}<span class="bt-issue-cat">${escapeHtml(x.category || '')}</span>${x.entry ? `<span class="bt-tag bt-tag-ghost">${escapeHtml(x.entry.name)}</span>` : ''}${funBadge(x.fun_impact, x.fun_note)}${contBadge(x.continuity)}</div>
             <div class="bt-fixwhat">${escapeHtml(x.problem || '')}</div>
             ${x.fix ? `<div class="bt-prose bt-muted">${prose(x.fix)}</div>` : ''}
+            ${x.long ? LORE_LONG_NOTE : ''}
             ${x.add_keys?.length ? `<div class="bt-lore-keys">${x.add_keys.map(k => `<span class="bt-tag">+ ${escapeHtml(k)}</span>`).join('')}</div>` : ''}
             ${x.paste ? `<pre class="bt-paste">${escapeHtml(x.paste)}</pre>` : ''}
             ${x.entry ? `<div class="bt-actions bt-actions-end">
-                ${x.add_keys?.length ? `<button type="button" class="bt-btn bt-btn-sm bt-lore-addkeys" data-i="${i}">${ico('key')}<span>키워드 추가</span></button>` : ''}
-                ${x.paste ? `<button type="button" class="bt-btn bt-btn-sm bt-btn-primary bt-lore-replace" data-i="${i}">${ico('file-import')}<span>내용 바꾸기</span></button>` : ''}
+                ${x.add_keys?.length ? `<button type="button" class="bt-btn bt-btn-sm bt-lore-addkeys${x.keysIn ? ' disabled' : ''}" data-i="${i}">${ico('key')}<span>${x.keysIn ? '추가됨' : '키워드 추가'}</span></button>` : ''}
+                ${x.paste ? `<button type="button" class="bt-btn bt-btn-sm bt-btn-primary bt-lore-replace${x.textIn ? ' disabled' : ''}" data-i="${i}">${ico('file-import')}<span>${x.textIn ? '적용됨' : '내용 바꾸기'}</span></button>` : ''}
             </div>` : ''}
         </article>`).join('');
     const missing = arr(ai?.missing).map((m, i) => `
@@ -453,7 +546,7 @@ function renderLoreCheck() {
         </article>`).join('');
     el.innerHTML = `
         <section class="bt-card">
-            ${cardHead('Lorebook', '로어북 검사', `${escapeHtml(new Date(d.time).toLocaleString())}`)}
+            ${cardHead('Lorebook', '로어북 검사', `${escapeHtml(whenText(d.time))}`)}
             ${d.books.length ? `<div class="bt-lore-books">${books}</div>` : ''}
             <details class="bt-disclosure bt-disclosure-sm" ${d.books.length ? '' : 'open'}><summary><span>찾아본 곳</span>${ico('chevron-down')}</summary><ul class="bt-list bt-lore-diag">${arr(d.diag).map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ul>
                 <div class="bt-lore-manual">${field('검사할 로어북 직접 추가', '<select id="bt_lore_manual" class="bt-input"><option value="">불러오는 중…</option></select>', '연결이 안 잡힐 때')}
@@ -473,10 +566,10 @@ function renderLoreCheck() {
         ${active.length ? `<section class="bt-card">
             ${cardHead('AI check', '로어북으로 AI 검사', '연결된 로어북을 기준으로 삼아서 검사해요.')}
             <div class="bt-vset-btns">
-                <button type="button" class="bt-vset-btn" id="bt_lore_ai"><span class="bt-doc-ico">${ico('wand-magic-sparkles')}</span><span class="bt-vset-text"><b>로어북 내용 점검</b><small>모순·빠진 키워드·설명 나열·새로 있으면 좋은 항목</small></span>${ico('chevron-right')}</button>
+                <button type="button" class="bt-vset-btn" id="bt_lore_ai"><span class="bt-doc-ico">${ico('wand-magic-sparkles')}</span><span class="bt-vset-text"><b>로어북 내용 점검</b><small>모순·빠진 키워드·설명 나열·새로 있으면 좋은 항목 (${loreAskCalls(active)})</small></span>${ico('chevron-right')}</button>
                 <button type="button" class="bt-vset-btn" id="bt_lore_chat"><span class="bt-doc-ico">${ico('comments')}</span><span class="bt-vset-text"><b>로어북 기준으로 채팅 검사</b><small>지금 채팅의 봇 답장이 로어북 설정·지시를 따르고, 켜진 항목을 장면에 살리는지 봐요.</small></span>${ico('chevron-right')}</button>
-                <button type="button" class="bt-vset-btn" id="bt_lore_card"><span class="bt-doc-ico">${ico('id-card')}</span><span class="bt-vset-text"><b>로어북 지시에 맞게 카드 검사</b><small>로어북에 적힌 지시사항을 찾아서, 카드가 부딪히거나 못 받쳐주는 곳을 고쳐요.</small></span>${ico('chevron-right')}</button>
-                <button type="button" class="bt-vset-btn" id="bt_lore_alias"><span class="bt-doc-ico">${ico('tags')}</span><span class="bt-vset-text"><b>별명으로 키워드 보강</b><small>원작 자료에서 별명·호칭을 찾아 빠진 키워드를 알려줘요.</small></span></button>
+                <button type="button" class="bt-vset-btn" id="bt_lore_card"><span class="bt-doc-ico">${ico('id-card')}</span><span class="bt-vset-text"><b>로어북 지시에 맞게 카드 검사</b><small>로어북에 적힌 지시사항을 찾아서, 카드가 부딪히거나 못 받쳐주는 곳을 고쳐요. (${loreAskCalls(active.filter(e => e.content.trim()))})</small></span>${ico('chevron-right')}</button>
+                <button type="button" class="bt-vset-btn" id="bt_lore_alias"><span class="bt-doc-ico">${ico('tags')}</span><span class="bt-vset-text"><b>별명으로 키워드 보강</b><small>원작 자료에서 별명·호칭을 찾아 빠진 키워드를 알려줘요. (${loreAskCalls(active.filter(e => !e.constant && e.content.trim()), 500)})</small></span></button>
             </div>
         </section>` : ''}
         <div id="bt_lore_chat_view" class="bt-result">${loreChatHtml(d.chatAi)}</div>
@@ -485,12 +578,13 @@ function renderLoreCheck() {
         <div id="bt_lore_ai_view" class="bt-result">${ai ? `
             <section class="bt-card bt-hero">
                 ${ringHtml(Math.max(0, Math.min(100, Number(ai.score) || 0)))}
-                <div class="bt-hero-meta"><span class="bt-eyebrow">로어북 점검</span><h3>로어북 내용 점검</h3><div class="bt-hero-sub"><span>${escapeHtml(new Date(d.ai.time).toLocaleString())}</span></div></div>
+                <div class="bt-hero-meta"><span class="bt-eyebrow">로어북 점검</span><h3>로어북 내용 점검</h3><div class="bt-hero-sub"><span>${escapeHtml(whenText(d.ai.time))}</span></div></div>
             </section>
             ${ai.summary ? `<section class="bt-card bt-summary">${ico('book')}<div class="bt-prose">${prose(ai.summary)}</div></section>` : ''}
             ${aiIssues ? `<section class="bt-card">${cardHead('Issues', '고칠 곳', '키워드 추가와 내용 바꾸기는 원본이 백업돼서 적용 기록에서 되돌릴 수 있어요.')}<div class="bt-stack">${aiIssues}</div></section>` : ''}
-            ${missing ? `<section class="bt-card">${cardHead('Missing', '있으면 좋은 항목')}<div class="bt-stack">${missing}</div></section>` : ''}` : ''}</div>`;
-    $id('lore_ai')?.addEventListener('click', runLoreAi);
+            ${missing ? `<section class="bt-card">${cardHead('Missing', '있으면 좋은 항목')}<div class="bt-stack">${missing}</div></section>` : ''}${loreMoreHtml('ai', d.ai)}` : ''}</div>`;
+    $id('lore_ai')?.addEventListener('click', () => runLoreAi());
+    el.querySelectorAll('.bt-lore-more').forEach(b => b.addEventListener('click', () => ({ ai: runLoreAi, alias: runLoreAlias, card: runLoreCardCheck })[b.dataset.kind]({ more: true })));
     (async () => {
         const sel = $id('lore_manual');
         if (!sel) return;
@@ -515,8 +609,8 @@ function renderLoreCheck() {
         runLoreCheck();
     });
     $id('lore_chat')?.addEventListener('click', runLoreChatCheck);
-    $id('lore_card')?.addEventListener('click', runLoreCardCheck);
-    $id('lore_alias')?.addEventListener('click', runLoreAlias);
+    $id('lore_card')?.addEventListener('click', () => runLoreCardCheck());
+    $id('lore_alias')?.addEventListener('click', () => runLoreAlias());
     bindLoreAiViews(d);
     el.querySelectorAll('.bt-lore-aliaskeys').forEach(b => b.addEventListener('click', async () => {
         const x = d.alias?.rows?.[Number(b.dataset.i)];
@@ -527,23 +621,25 @@ function renderLoreCheck() {
     el.querySelectorAll('.bt-lore-addkeys').forEach(b => b.addEventListener('click', async () => {
         const x = ai.issues[Number(b.dataset.i)];
         if (isReadonlyBook(x?.entry?.book)) { toastr.info('카드 내장 로어북은 가져와서 연결한 뒤에 고칠 수 있어요'); return; }
-        if (x?.entry && await applyLoreKeys(x.entry, x.add_keys || [])) { b.classList.add('disabled'); b.querySelector('span').textContent = '추가됨'; }
+        if (x?.entry && await applyLoreKeys(x.entry, x.add_keys || [])) { x.keysIn = true; b.classList.add('disabled'); b.querySelector('span').textContent = '추가됨'; }
     }));
     el.querySelectorAll('.bt-lore-replace').forEach(b => b.addEventListener('click', async () => {
         const x = ai.issues[Number(b.dataset.i)];
         if (!x?.entry) return;
         if (isReadonlyBook(x.entry.book)) { toastr.info('카드 내장 로어북은 가져와서 연결한 뒤에 고칠 수 있어요'); return; }
         const ok = await applyReplace({ kind: 'lore', world: x.entry.book, uid: x.entry.uid, label: `로어북: ${x.entry.name}` }, x.paste, { tag: '수정' });
-        if (ok) { b.classList.add('disabled'); b.querySelector('span').textContent = '적용됨'; }
+        if (ok) { x.textIn = true; b.classList.add('disabled'); b.querySelector('span').textContent = '적용됨'; }
     }));
     el.querySelectorAll('.bt-lore-mcopy').forEach(b => b.addEventListener('click', () => { const m = ai.missing[Number(b.dataset.idx)]; if (m) copyText(`[${arr(m.keys).join(', ')}]\n${m.content}`); }));
     el.querySelectorAll('.bt-lore-madd').forEach(b => b.addEventListener('click', async () => {
         const m = ai.missing[Number(b.dataset.idx)];
         const book = d.books.find(x => x.kind === 'char' && !x.error)?.name || d.books.find(x => !x.error && !x.readonly)?.name;
+        if (m?.added) { toastr.info('이미 넣은 항목이에요'); return; }
         if (!m || !book) { toastr.warning('항목을 넣을 로어북이 없어요'); return; }
         const char = getCurrentCharacter();
         const uid = await addLoreEntry(book, { comment: m.name, keys: arr(m.keys).filter(Boolean), content: m.content });
         await logApply(char, { kind: 'lore', label: `로어북: ${m.name} (로어북 검사)`, world: book, uid, after: m.content });
+        m.added = true;
         toastr.success(`“${book}”에 새 항목을 추가했어요`);
         b.classList.add('disabled');
     }));
@@ -577,8 +673,8 @@ async function ensureLoreCache(char) {
     return loreCheckCache;
 }
 
-function loreIndexList(active, maxEach = 700) {
-    return active.map((e, i) => `#${i} [${e.book}] ${e.constant ? 'constant' : `keys: ${e.key.join(', ') || '(none)'}`} — ${e.name}\n${truncate(e.content, maxEach)}`).join('\n\n');
+function loreIndexList(active, maxEach = LORE_ASK_EACH) {
+    return active.map((e, i) => `#${i} [${e.book}] ${e.constant ? 'constant' : `keys: ${e.key.join(', ') || '(none)'}`} — ${e.name}\n${loreAskText(e, maxEach)}`).join('\n\n');
 }
 
 /** Finds a quoted passage in text, tolerating line-break and spacing differences. Returns [start, end] or null. */
@@ -604,23 +700,44 @@ async function applyQuoteReplace(field, quote, paste, reason) {
     return openApplyDialog({ field: key, text: paste, reason });
 }
 
+/**
+ * The entries one chat check reads: the ones that fired most often first, then the quiet ones while there is room.
+ * `fires` = for each entry, how many of the replies it was active for.
+ */
+function loreForChat(entries, fires) {
+    const list = [];
+    let size = 0;
+    for (const i of entries.map((_, k) => k).sort((a, b) => fires[b] - fires[a] || a - b)) {
+        const len = Math.min(entries[i].content.length, LORE_ASK_EACH) + 80;
+        if (list.length >= LORE_ASK_COUNT || (list.length && size + len > LORE_ASK_CHARS)) break;
+        list.push(i);
+        size += len;
+    }
+    const left = entries.map((_, i) => i).filter(i => !list.includes(i));
+    return { list: list.sort((a, b) => a - b).map(i => entries[i]), firedLeft: left.filter(i => fires[i] > 0).length, quietLeft: left.filter(i => !fires[i]).length };
+}
+
 async function runLoreChatCheck() {
     if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
     const char = getCurrentCharacter();
     if (!char) { btError('1:1 캐릭터 채팅을 열어주세요'); return; }
     const d = await ensureLoreCache(char);
-    const active = arr(d?.entries).filter(e => !e.disable && e.content.trim()).slice(0, 60);
-    if (!active.length) { toastr.warning('검사할 로어북 항목이 없어요'); return; }
+    const all = arr(d?.entries).filter(e => !e.disable && e.content.trim());
+    if (!all.length) { toastr.warning('검사할 로어북 항목이 없어요'); return; }
     const s = getSettings();
     const msgs = ctx().chat.filter(m => m && !m.is_system && typeof m.mes === 'string').slice(-Math.max(Number(s.evalMessages) || 20, 10));
     if (msgs.filter(m => !m.is_user).length < 2) { toastr.warning('봇 답장이 있는 채팅을 열어주세요'); return; }
     const { userName, charName } = testerNames();
     const g = d.g || { depth: 2, wholeWords: false, caseSensitive: false };
     // annotate every bot reply with the entries that were active when it was written
+    const firesAt = (e, i) => entryFires(e, msgs.slice(Math.max(0, i - (Number(e.scanDepth) || g.depth)), i).map(x => x.mes).join('\n'), g);
+    const firedIn = new Map(all.map(e => [e, new Set(msgs.map((m, i) => (!m.is_user && firesAt(e, i) ? i : -1)).filter(i => i >= 0))]));
+    const picked = loreForChat(all, all.map(e => firedIn.get(e).size));
+    const active = picked.list;
     let k = 0;
     const log = msgs.map((m, i) => {
         if (m.is_user) return `${userName}: ${truncate(m.mes, 1200)}`;
-        const fired = active.map((e, idx) => ({ e, idx })).filter(({ e }) => entryFires(e, msgs.slice(Math.max(0, i - (Number(e.scanDepth) || g.depth)), i).map(x => x.mes).join('\n'), g)).map(x => `#${x.idx}`);
+        const fired = active.map((e, idx) => ({ e, idx })).filter(({ e }) => firedIn.get(e).has(i)).map(x => `#${x.idx}`);
         k++;
         return `[BOT ${k}] (active lorebook entries: ${fired.join(', ') || 'none'})\n${charName}: ${truncate(m.mes, 1500)}`;
     }).join('\n\n');
@@ -657,10 +774,11 @@ async function runLoreChatCheck() {
             'Now output the JSON.',
         ].filter(Boolean).join('\n\n');
         const r = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📚 로어북 기준으로 채팅 검사 중…' });
-        const ref = (i) => active[Number(i)] ? { book: active[Number(i)].book, uid: active[Number(i)].uid, name: active[Number(i)].name } : null;
-        r.violations = arr(r.violations).filter(x => x && !hasShip(`${x.problem} ${x.fix} ${x.paste}`)).map(x => ({ ...x, entry: ref(x.idx) }));
+        const ref = (i) => loreEntryRef(active[Number(i)]);
+        r.violations = arr(r.violations).filter(x => x && !hasShip(`${x.problem} ${x.fix} ${x.paste}`))
+            .map(x => ({ ...x, entry: ref(x.idx), ...(x.where === 'lore' && (active[Number(x.idx)]?.content.length ?? 0) > LORE_ASK_EACH ? { paste: '', long: true } : {}) }));
         r.unused = arr(r.unused).filter(Boolean).map(x => ({ ...x, entry: ref(x.idx) }));
-        d.chatAi = { time: Date.now(), result: r };
+        d.chatAi = { time: Date.now(), result: r, firedLeft: picked.firedLeft, quietLeft: picked.quietLeft };
         renderLoreCheck();
         setStatus(`✅ 로어북 기준 채팅 검사 완료 — ${r.score ?? '?'}점`);
         scrollPanelTo($id('lore_chat_view'));
@@ -674,13 +792,16 @@ async function runLoreChatCheck() {
     }
 }
 
-async function runLoreCardCheck() {
+async function runLoreCardCheck({ more = false } = {}) {
     if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
     const char = getCurrentCharacter();
     if (!char) { btError('1:1 캐릭터 채팅을 열어주세요'); return; }
     const d = await ensureLoreCache(char);
-    const active = arr(d?.entries).filter(e => !e.disable && e.content.trim()).slice(0, 60);
+    const active = arr(d?.entries).filter(e => !e.disable && e.content.trim());
     if (!active.length) { toastr.warning('검사할 로어북 항목이 없어요'); return; }
+    const old = more ? d.cardAi : null;
+    const todo = loreAskTodo(active, old);
+    if (!todo.length) { toastr.info('더 볼 항목이 없어요'); return; }
     const s = getSettings();
     const cd = await loadCharData(char);
     if (running) return; // pressed twice while the lines above were waiting
@@ -709,18 +830,25 @@ async function runLoreCardCheck() {
         const fields = ['description', 'personality', 'scenario', 'first_mes', 'mes_example', 'system_prompt', 'post_history', 'char_note']
             .map(k => [k, rawCardValue(char, k)]).filter(([, v]) => String(v).trim())
             .map(([k, v]) => `### field: ${k}\n${truncate(v, 5000)}`).join('\n\n');
-        const prompt = [
-            `[Lorebook entries: ${active.length}]\n${loreIndexList(active, 900)}`,
+        const promptOf = (group) => [
+            `[Lorebook entries: ${group.length}]\n${loreIndexList(group)}`,
             `[Character card — by field]\n${fields}`,
             'Now output the JSON.',
         ].join('\n\n');
-        const r = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '📚 로어북 지시에 맞게 카드 검사 중…' });
-        const ref = (i) => active[Number(i)] ? { book: active[Number(i)].book, uid: active[Number(i)].uid, name: active[Number(i)].name } : null;
-        for (const key of ['rules', 'conflicts', 'missing']) r[key] = arr(r[key]).filter(x => x && !hasShip(JSON.stringify(x))).map(x => ({ ...x, entry: ref(x.idx) }));
-        r.overrides = arr(r.overrides).filter(Boolean);
-        d.cardAi = { time: Date.now(), result: r };
+        const label = '📚 로어북 지시에 맞게 카드 검사 중…';
+        const got = await askLoreGroups(todo, { label, ask: async (group) => {
+            const r = await requestJsonComplete({ system: withCustom(system, 'doctor'), prompt: promptOf(group), profileId: s.evalProfile, maxTokens: evalTokens(), label });
+            for (const key of ['rules', 'conflicts', 'missing']) r[key] = arr(r[key]).filter(x => x && !hasShip(JSON.stringify(x))).map(x => ({ ...x, entry: loreEntryRef(group[Number(x.idx)]) }));
+            r.overrides = arr(r.overrides).filter(Boolean);
+            return r;
+        } });
+        d.cardAi = joinLoreAsk(old, got, ['rules', 'conflicts', 'missing', 'overrides']);
+        const r = d.cardAi.result;
+        // every group reads the whole card, so they can point at the same sentence
+        const told = new Set();
+        r.overrides = r.overrides.filter(x => { const k = quoteKey(x.card_quote) || quoteKey(x.problem); return !told.has(k) && told.add(k); });
         renderLoreCheck();
-        setStatus(`✅ 로어북 지시 기준 카드 검사 완료 — ${r.score ?? '?'}점`);
+        setStatus(`✅ 로어북 지시 기준 카드 검사 완료 — ${r.score ?? '?'}점${loreAskNote(got)}`);
         scrollPanelTo($id('lore_card_view'));
     } catch (e) {
         console.error(LOG, e);
@@ -744,6 +872,7 @@ function loreChatHtml(ai) {
             <div class="bt-issue-head"><span class="bt-tag">${escapeHtml(LORE_KIND_LABEL[x.kind] || x.kind || '')}</span>${x.reply ? `<span class="bt-tag bt-tag-ghost">답장 ${escapeHtml(String(x.reply))}</span>` : ''}${x.entry ? `<span class="bt-tag bt-tag-ghost">${escapeHtml(x.entry.name)}</span>` : ''}${funBadge(x.fun_impact, x.fun_note)}${contBadge(x.continuity)}</div>
             <div class="bt-fixwhat">${escapeHtml(x.problem || '')}</div>
             ${x.quote ? `<blockquote class="bt-quote">${escapeHtml(x.quote)}</blockquote>` : ''}
+            ${x.long ? LORE_LONG_NOTE : ''}
             ${x.fix ? `<div class="bt-prose bt-muted">${prose(x.fix)}</div>` : ''}
             ${x.paste ? `<pre class="bt-paste">${escapeHtml(x.paste)}</pre><div class="bt-actions bt-actions-end"><button type="button" class="bt-btn bt-btn-sm bt-btn-primary bt-lc-apply" data-i="${i}">${ico('file-import')}<span>${x.where === 'lore' ? '로어북 항목 바꾸기' : `${escapeHtml(FIELD_LABEL[x.where] || x.where || '')}에 넣기`}</span></button></div>` : ''}
         </article>`).join('');
@@ -751,9 +880,9 @@ function loreChatHtml(ai) {
     return `
         <section class="bt-card bt-hero">
             ${ringHtml(Math.max(0, Math.min(100, Number(r.score) || 0)))}
-            <div class="bt-hero-meta"><span class="bt-eyebrow">로어북 × 대화</span><h3>로어북 기준 채팅 검사</h3><div class="bt-hero-sub"><span>${escapeHtml(new Date(ai.time).toLocaleString())}</span></div></div>
+            <div class="bt-hero-meta"><span class="bt-eyebrow">로어북 × 대화</span><h3>로어북 기준 채팅 검사</h3><div class="bt-hero-sub"><span>${escapeHtml(whenText(ai.time))}</span></div></div>
         </section>
-        <section class="bt-card"><div class="bt-meters">${meter('설정 일치', sc.facts)}${meter('지시 따름', sc.rules)}${meter('로어 활용', sc.use)}</div>
+        <section class="bt-card">${ai.firedLeft || ai.quietLeft ? `<p class="bt-note">항목이 많아서 이 대화에서 자주 켜진 것부터 봤어요. 빠진 항목: ${[ai.firedLeft ? `켜졌던 것 ${Number(ai.firedLeft)}개` : '', ai.quietLeft ? `안 켜졌던 것 ${Number(ai.quietLeft)}개` : ''].filter(Boolean).join(', ')}</p>` : ''}<div class="bt-meters">${meter('설정 일치', sc.facts)}${meter('지시 따름', sc.rules)}${meter('로어 활용', sc.use)}</div>
             ${r.summary ? `<div class="bt-prose" style="margin-top:12px">${prose(r.summary)}</div>` : ''}
             ${r.good?.length ? `<div class="bt-restyle-changes" style="margin-top:12px"><span>잘 살린 장면</span>${renderList(r.good)}</div>` : ''}</section>
         ${v ? `<section class="bt-card">${cardHead('Violations', '로어북과 어긋난 답장', '로어북 항목을 고치거나 카드에 한 줄 더해서 원인부터 고쳐요.')}<div class="bt-stack">${v}</div></section>` : ''}
@@ -783,14 +912,14 @@ function loreCardHtml(ai) {
     return `
         <section class="bt-card bt-hero">
             ${ringHtml(Math.max(0, Math.min(100, Number(r.score) || 0)))}
-            <div class="bt-hero-meta"><span class="bt-eyebrow">로어북 × 카드</span><h3>로어북 지시 기준 카드 검사</h3><div class="bt-hero-sub"><span>${escapeHtml(new Date(ai.time).toLocaleString())}</span></div></div>
+            <div class="bt-hero-meta"><span class="bt-eyebrow">로어북 × 카드</span><h3>로어북 지시 기준 카드 검사</h3><div class="bt-hero-sub"><span>${escapeHtml(whenText(ai.time))}</span></div></div>
         </section>
         ${r.summary ? `<section class="bt-card bt-summary">${ico('book')}<div class="bt-prose">${prose(r.summary)}</div></section>` : ''}
         ${rules ? `<section class="bt-card"><details class="bt-disclosure bt-disclosure-sm"><summary><span>로어북에서 찾은 지시사항 ${r.rules.length}개</span>${ico('chevron-down')}</summary><ul class="bt-list">${rules}</ul></details></section>` : ''}
         ${conflicts ? `<section class="bt-card">${cardHead('Conflicts', '로어북과 부딪히는 카드 내용', '바꾸기를 누르면 인용된 부분만 고친 카드 전체를 보여주고, 확인하면 적용해요.')}<div class="bt-stack">${conflicts}</div></section>` : ''}
         ${missing ? `<section class="bt-card">${cardHead('Missing', '카드가 받쳐주지 못하는 지시')}<div class="bt-stack">${missing}</div></section>` : ''}
         ${overrides ? `<section class="bt-card bt-card-warn">${cardHead('Overrides', '로어북을 무시하게 만드는 부분')}<ul class="bt-list">${overrides}</ul></section>` : ''}
-        ${!conflicts && !missing && !overrides ? `<div class="bt-callout">${ico('circle-check')}<div class="bt-prose"><p>카드가 로어북 지시와 잘 맞아요.</p></div></div>` : ''}`;
+        ${!conflicts && !missing && !overrides ? `<div class="bt-callout">${ico('circle-check')}<div class="bt-prose"><p>카드가 로어북 지시와 잘 맞아요.</p></div></div>` : ''}${loreMoreHtml('card', ai)}`;
 }
 
 function bindLoreAiViews(d) {
@@ -810,8 +939,9 @@ function bindLoreAiViews(d) {
     el.querySelectorAll('.bt-lk-fix').forEach(b => b.addEventListener('click', async () => {
         const x = card?.conflicts?.[Number(b.dataset.i)];
         if (!x) return;
+        if (x.done) { toastr.info('이미 바꾼 부분이에요'); return; }
         const ok = await applyQuoteReplace(x.field, x.card_quote, x.paste, x.problem);
-        if (ok) { b.classList.add('disabled'); b.querySelector('span').textContent = '적용됨'; runDoctorLocal(true); }
+        if (ok) { x.done = true; b.classList.add('disabled'); b.querySelector('span').textContent = '적용됨'; runDoctorLocal(true); }
     }));
     el.querySelectorAll('.bt-lk-mcopy').forEach(b => b.addEventListener('click', () => copyText(card?.missing?.[Number(b.dataset.idx)]?.paste || '')));
     el.querySelectorAll('.bt-lk-madd').forEach(b => b.addEventListener('click', () => {

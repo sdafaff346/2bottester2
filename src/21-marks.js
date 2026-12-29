@@ -598,20 +598,26 @@ function criteriaResultHtml(entry, prevEntry) {
     const ch = critChanges(prevEntry?.result, r);
     const fixes = fixList(rows, r.top_fixes); // from the verdicts, so results saved before v4.30.0 show all of them too
     const others = arr(r.other);
+    const fixGroups = [...groupFixes(fixes), ...others.map(x => [x])];
     const char = getCurrentCharacter();
     const nowText = (x) => { const key = normalizeField(x.fix_where); const t = x.fix_before && key !== 'lorebook' ? rawCardValue(char, key) : ''; const hit = t && cardSpot(t, x.fix_before, quoteNames()); return hit ? t.slice(hit.at, hit.at + hit.len) : ''; };
     const swap = (x) => { const now = nowText(x); return `<div class="bt-fix-swap">${now ? `<div><span>지금</span><p>${escapeHtml(now)}</p></div>` : ''}<div class="to"><span>${now ? '바꿀 문장' : '넣을 문장'}</span><p>${escapeHtml(x.fix_paste)}</p></div></div>`; };
-    const fixCard = (x) => `
-        <article class="bt-crit-fix" data-crit="${escapeHtml(x.id)}">
-          <div class="bt-crit-fix-head"><label class="bt-fixcheck"><input type="checkbox" class="bt-fix-pick" value="${escapeHtml(x.id)}" checked><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span><b>${escapeHtml(x.text)}</b></label><span class="bt-tag bt-fix-done" hidden>넣었어요</span>${x.other ? '<span class="bt-tag">기준표 밖</span>' : verdictTag(x.verdict)}</div>
-          ${markNote(x)}
-          ${x.fix_note ? `<p class="bt-crit-cause"><span>고치기</span>${escapeHtml(x.fix_note)}</p>` : ''}
+    const pick = (x) => `<label class="bt-fixcheck"><input type="checkbox" class="bt-fix-pick" value="${escapeHtml(x.id)}" checked><span class="bt-checkmark" aria-hidden="true">${ico('check')}</span><b>${escapeHtml(x.text)}</b></label><span class="bt-tag bt-fix-done" hidden>넣었어요</span>${x.other ? '<span class="bt-tag">기준표 밖</span>' : verdictTag(x.verdict)}`;
+    const why = (x) => `
           ${x.fix_paste ? swap(x) : '<p class="bt-note">바꿀 문장은 “카드에 넣기”를 누르면 만들어요.</p>'}
-          <details class="bt-fix-more"><summary>${ico('chevron-down')}<span>왜 그런지 보기</span></summary>
           ${x.applies ? `<p class="bt-crit-cause"><span>상황</span>${escapeHtml(x.applies)}</p>` : ''}
           ${x.evidence ? `<blockquote class="bt-quote">${escapeHtml(x.evidence)}</blockquote>` : ''}${goto(x)}
-          ${x.cause ? `<p class="bt-crit-cause"><span>원인</span>${escapeHtml(x.cause)}</p>` : ''}
-          <div class="bt-actions bt-fix-one"><button type="button" class="bt-btn bt-btn-sm bt-critapply" data-idx="${escapeHtml(x.id)}">${ico('file-import')}<span>이것만 넣기</span></button>${x.fix_paste ? `<button type="button" class="bt-btn bt-btn-sm bt-critcopy" data-idx="${escapeHtml(x.id)}">${ico('copy')}<span>문장 복사</span></button>` : ''}${x.other ? `<button type="button" class="bt-btn bt-btn-sm bt-other-add" data-idx="${escapeHtml(x.id)}">${ico('plus')}<span>기준으로 추가</span></button>` : ''}</div>
+          ${x.cause ? `<p class="bt-crit-cause"><span>원인</span>${escapeHtml(x.cause)}</p>` : ''}`;
+    const fixCard = ([x, ...mates]) => `
+        <article class="bt-crit-fix" data-crit="${escapeHtml(x.id)}" data-kinds="${groupKinds([x, ...mates]).join(' ')}">
+          <div class="bt-crit-fix-head">${pick(x)}</div>
+          ${markNote(x)}
+          ${x.fix_note ? `<p class="bt-fix-note">${escapeHtml(x.fix_note)}</p>` : ''}
+          ${mates.length ? `<div class="bt-fix-mates"><p class="bt-note">비슷한 문제 ${mates.length}개도 같이 고쳐요</p>${mates.map(m => `<div class="bt-fix-mate" data-crit="${escapeHtml(m.id)}">${pick(m)}</div>`).join('')}</div>` : ''}
+          <details class="bt-fix-more"><summary>${ico('chevron-down')}<span>${x.fix_paste ? '바꿀 문장과 이유' : '이유 보기'}</span></summary>
+          ${why(x)}
+          ${mates.map(m => `<div class="bt-fix-matewhy"><b>${escapeHtml(m.text)}</b>${markNote(m)}${why(m)}</div>`).join('')}
+          <div class="bt-actions bt-fix-one"><button type="button" class="bt-btn bt-btn-sm bt-critapply" data-idx="${escapeHtml(x.id)}" data-group="${escapeHtml([x, ...mates].map(m => m.id).join('|'))}">${ico('file-import')}<span>${mates.length ? '이 묶음만 넣기' : '이것만 넣기'}</span></button>${x.fix_paste ? `<button type="button" class="bt-btn bt-btn-sm bt-critcopy" data-idx="${escapeHtml(x.id)}">${ico('copy')}<span>문장 복사</span></button>` : ''}${x.other ? `<button type="button" class="bt-btn bt-btn-sm bt-other-add" data-idx="${escapeHtml(x.id)}">${ico('plus')}<span>기준으로 추가</span></button>` : ''}</div>
           </details>
         </article>`;
     const groups = [...new Set(rows.map(x => x.group))];
@@ -650,9 +656,10 @@ function criteriaResultHtml(entry, prevEntry) {
             ${x.event ? `<p class="bt-crit-cause"><span>나중 일</span>${escapeHtml(x.event)}</p>` : ''}
             <blockquote class="bt-quote">${escapeHtml(x.quote)}</blockquote>${goto(x)}</article>`).join('')}</div></section>`
             : (r.spoilers ? `<p class="bt-note bt-spoiler-none">${ico('clock')} 정한 원작 시점 이후의 일을 말한 답장은 없었어요.</p>` : '')}
-        ${fixes.length + others.length ? `<section class="bt-card bt-card-accent" id="bt_fixfirst">${cardHead('Fix first', `고칠 것 ${fixes.length + others.length}개`, '넣을 것만 체크하고 아래 버튼을 눌러요. AI가 카드 전체와 로어북을 보고 바꿀 문장을 정하고, 넣기 전에 전부 보여 줘요.')}
-          <div class="bt-stack">${[...fixes, ...others].map(fixCard).join('')}</div>
-          ${others.length ? `<p class="bt-note">‘기준표 밖’ ${others.length}개는 기준표에 없는 문제라 점수에는 안 들어가요. 계속 확인하고 싶으면 “왜 그런지 보기”에서 기준으로 추가해 주세요.</p>` : ''}
+        ${fixes.length + others.length ? `<section class="bt-card bt-card-accent" id="bt_fixfirst">${cardHead('Fix first', `고칠 것 ${fixes.length + others.length}개`, '넣을 것만 체크하고 아래 버튼을 눌러요. 넣기 전에 바뀌는 문장을 전부 보여 줘요.')}
+          ${fixBarHtml(fixGroups)}
+          <div class="bt-stack">${fixGroups.map(fixCard).join('')}</div>
+          ${others.length ? `<p class="bt-note">‘기준표 밖’ ${others.length}개는 기준표에 없는 문제라 점수에는 안 들어가요. 계속 확인하고 싶으면 “이유 보기”나 “바꿀 문장과 이유”를 펼쳐서 기준으로 추가해 주세요.</p>` : ''}
           ${skipped ? `<p class="bt-note">“부분” ${skipped}개는 카드 문제가 아니라 근거가 모자란 기준이라 뺐어요. 대화가 길어지면 다시 채점돼요.</p>` : ''}
           <div class="bt-dock"><button type="button" class="bt-btn bt-btn-primary bt-btn-wide" id="bt_fix_put">${ico('file-import')}<span></span></button></div></section>`
             : `<section class="bt-card bt-summary">${ico('circle-check')}<div class="bt-prose"><p>${count('partial') ? '카드에서 고칠 문제는 없어요. “부분”은 근거가 모자란 기준이에요. 대화를 더 길게 해서 다시 평가해 보세요.' : '실패하거나 부분 통과한 기준이 없어요.'}</p></div></section>`}`;
@@ -670,7 +677,8 @@ function bindCriteriaResult(el, r, time = 0) {
     const byId = Object.fromEntries([...arr(r.criteria).map(cleanStockFix), ...arr(r.other)].map(x => [x.id, x]));
     const char = getCurrentCharacter();
     shownFixes = { avatar: char?.avatar, time };
-    el.querySelectorAll('.bt-fix-pick').forEach(x => x.addEventListener('change', countPickedFixes));
+    el.querySelectorAll('.bt-fix-mate .bt-fix-pick').forEach(x => x.addEventListener('change', countPickedFixes));
+    bindFixBar(el);
     el.querySelectorAll('.bt-other-add').forEach(b => b.addEventListener('click', async () => {
         const x = byId[b.dataset.idx];
         if (!x || b.classList.contains('disabled') || !char || getCurrentCharacter()?.avatar !== char.avatar) return;
@@ -689,8 +697,7 @@ function bindCriteriaResult(el, r, time = 0) {
     el.querySelectorAll('.bt-critcopy').forEach(b => b.addEventListener('click', (e) => { e.preventDefault(); copyText(byId[b.dataset.idx]?.fix_paste || ''); }));
     el.querySelectorAll('.bt-critapply').forEach(b => b.addEventListener('click', (e) => {
         e.preventDefault();
-        const x = byId[b.dataset.idx];
-        if (x) openFixPlan([x]);
+        openFixPlan((b.dataset.group || b.dataset.idx).split('|').map(id => byId[id]).filter(Boolean));
     }));
 }
 

@@ -9,10 +9,11 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.35.1';
+const BT_VERSION = '4.39.0';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
-const pctText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}%` : '—');
+/** A 0-100 score, written the same way everywhere (v4.36.0). */
+const scoreText = (v) => (v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Math.round(Number(v))}점` : '—');
 /** Error toast — but a stop the creator asked for is not an error. */
 function btError(msg, ...rest) {
     if (/중단됨/.test(String(msg))) return toastr.info('중단했어요', '', { timeOut: 2000 });

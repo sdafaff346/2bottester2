@@ -43,7 +43,7 @@ async function renderRescue() {
         const tok = await countTokens(meta.text || '').catch(() => 0);
         chatRows.push(`<div class="bt-rescue-row bad">
             <div><b>${ico('clock-rotate-left')} 예전 캐해 (매 턴 들어감${tok ? ` · ${tok.toLocaleString()} 토큰` : ''})</b>
-            <small>${escapeHtml(new Date(meta.versionTime || meta.at).toLocaleString())} 버전 카드를 이 채팅에 붙잡아 두고 있어요${meta.auto ? ' · 자동으로 들어감' : ''}. 지금 카드와 섞여서 캐릭터가 흔들릴 수 있어요.</small></div>
+            <small>${escapeHtml(whenText(meta.versionTime || meta.at))} 버전 카드를 이 채팅에 붙잡아 두고 있어요${meta.auto ? ' · 자동으로 들어감' : ''}. 지금 카드와 섞여서 캐릭터가 흔들릴 수 있어요.</small></div>
             <button type="button" class="bt-btn bt-btn-sm" id="bt_rescue_legacy_off">${ico('xmark')}<span>빼기</span></button>
         </div>`);
     }
@@ -70,6 +70,7 @@ async function renderRescue() {
     const versions = arr(cd.cardVersions).filter(v => versionSafeFor(v, char));
     const active = arr(cd.applyLog).filter(isApplied);
     let cardHtml = '';
+    const lore = await loreStateOf(char);
     if (!now) {
         cardHtml = '<p class="bt-note">카드를 아직 불러오지 못했어요. 캐릭터 편집 화면을 한 번 열어 주세요.</p>';
     } else if (!versions.length) {
@@ -90,12 +91,20 @@ async function renderRescue() {
                 <details class="bt-disclosure bt-disclosure-sm"><summary><span>그때 내용 보기</span>${ico('chevron-down')}</summary><pre class="bt-paste">${escapeHtml(a || '(비어 있음)')}</pre></details>
             </div>`;
         }).filter(Boolean);
-        const opts = versions.slice().reverse().map(v => `<option value="${v.id}">${escapeHtml(new Date(v.time).toLocaleString())}${v.label ? ` · ${escapeHtml(v.label)}` : ''}${v.hash === fieldsHash(now) ? ' · 지금 카드' : ''}</option>`).join('');
+        const back = loreRowsTo(cd, base, lore);
+        if (back?.rows.length) rows.push(`<div class="bt-rescue-field">
+                <div class="bt-rescue-field-head"><b>로어북</b><span class="bt-tag bt-rescue-warn">항목 ${back.rows.length}개 다름</span>
+                <button type="button" class="bt-btn bt-btn-sm bt-rescue-field-back" data-k="lorebook">${ico('rotate-left')}<span>로어북만 되돌리기</span></button></div>
+                <details class="bt-disclosure bt-disclosure-sm"><summary><span>다른 항목 보기</span>${ico('chevron-down')}</summary>${back.rows.map(r => `<p class="bt-rescue-lore"><b>${escapeHtml(r.name)}</b> <small>${loreRowWord(r)}</small></p>${r.after ? `<pre class="bt-paste">${escapeHtml(r.after.content || '(비어 있음)')}</pre>` : ''}`).join('')}</details>
+            </div>`);
+        const loreNote = !back ? '이 버전은 로어북을 기억하지 못했어요. v4.37.0 전에 저장했거나 로어북이 아주 크면 그래요.' : back.otherWorld ? `그때는 다른 로어북(${back.otherWorld})이 연결돼 있어서 로어북은 되돌리지 않아요.` : '';
+        const opts = versions.slice().reverse().map(v => `<option value="${v.id}">${escapeHtml(whenText(v.time))}${v.label ? ` · ${escapeHtml(v.label)}` : ''}${versionNowText(v, fieldsHash(now), lore?.hash || '')}</option>`).join('');
         cardHtml = `
             ${field('비교할 예전 카드', `<select id="bt_rescue_base" class="bt-input">${opts}</select>`, '봇 테스터가 기억하는 버전')}
             ${rows.length ? `<div class="bt-stack bt-rescue-fields">${rows.join('')}</div>
-            <div class="bt-actions"><button type="button" class="bt-btn bt-btn-primary bt-btn-wide" id="bt_rescue_card_back">${ico('clock-rotate-left')}<span>카드 전체를 이 버전으로 되돌리기</span></button></div>`
-            : `<p class="bt-rescue-clean">${ico('circle-check')} 이 버전과 지금 카드가 같아요.</p>`}`;
+            <div class="bt-actions"><button type="button" class="bt-btn bt-btn-primary bt-btn-wide" id="bt_rescue_card_back">${ico('clock-rotate-left')}<span>${back?.rows.length ? '카드와 로어북을' : '카드 전체를'} 이 버전으로 되돌리기</span></button></div>`
+            : `<p class="bt-rescue-clean">${ico('circle-check')} 이 버전과 지금 카드가 같아요.</p>`}
+            ${loreNote ? `<p class="bt-note">${escapeHtml(loreNote)}</p>` : ''}`;
     }
     const loreActive = active.filter(x => x.kind !== 'field');
     const undoAllHtml = active.length ? `
@@ -136,13 +145,16 @@ async function restoreCardToVersion(versionId, keys = null) {
     const cd = await loadCharData(char);
     const v = arr(cd.cardVersions).find(x => x.id === versionId);
     if (!versionSafeFor(v, char)) { btError('그 버전은 되돌릴 수 없어요'); return; }
-    if (!editorBelongsTo(char)) { toastr.warning(editorProblem()); return; }
     const now = cardFieldsNow(char);
+    if (!now) { toastr.warning(editorProblem()); return; }
     const targets = LEGACY_FIELDS.filter(([k]) => (!keys || keys.includes(k)) && (v.fields[k] || '').trim() !== (now[k] || '').trim());
-    if (!targets.length) { toastr.info('이미 그 버전과 같아요'); return; }
+    if (targets.length && !editorBelongsTo(char)) { toastr.warning(editorProblem()); return; }
+    const lore = !keys || keys.includes('lorebook') ? await loreStateOf(char) : null;
+    const rows = loreRowsTo(cd, v, lore)?.rows || [];
+    if (!targets.length && !rows.length) { toastr.info('이미 그 버전과 같아요'); return; }
     const c = ctx();
     if (c.callGenericPopup) {
-        const r = await c.callGenericPopup(`${targets.map(([, l]) => l).join(', ')} 칸을 ${new Date(v.time).toLocaleString()} 버전으로 되돌릴까요? 지금 내용은 적용 기록에 백업돼서 다시 되돌릴 수 있어요.`, c.POPUP_TYPE.CONFIRM);
+        const r = await c.callGenericPopup(`${[targets.length && `${targets.map(([, l]) => l).join(', ')} 칸`, rows.length && `로어북 항목 ${rows.length}개`].filter(Boolean).join('과 ')}${rows.length ? '를' : '을'} ${whenText(v.time)} 버전으로 되돌릴까요? 지금 내용은 적용 기록에 백업돼서 다시 되돌릴 수 있어요.${rows.length ? ' 이 로어북을 다른 캐릭터도 쓰면 그 캐릭터에도 적용돼요.' : ''}`, c.POPUP_TYPE.CONFIRM);
         if (r !== c.POPUP_RESULT.AFFIRMATIVE && r !== true && r !== 1) return;
     }
     try {
@@ -151,9 +163,16 @@ async function restoreCardToVersion(versionId, keys = null) {
             writeField(k, v.fields[k] || '');
             await logApply(char, { kind: 'field', field: k, label: `${label} (예전 버전으로)`, before, after: v.fields[k] || '', quietVersion: true });
         }
+        let left = [];
+        if (rows.length) {
+            left = await writeLoreRows(lore.world, rows, 'after');
+            const put = rows.filter(r => !left.includes(r.name));
+            if (put.length) await logApply(char, { kind: 'lore-back', world: lore.world, label: `로어북 항목 ${put.length}개 (예전 버전으로)`, rows: put, quietVersion: true });
+        }
+        await flushCardSaves();
         await recordCardVersion(char, await loadCharData(char), { label: '되돌림' });
         if (legacyMeta()?.on) await legacyOnChatChanged();
-        toastr.success(`${targets.length}개 칸을 예전 버전으로 되돌렸어요`);
+        toastr.success(`${[targets.length && `${targets.length}개 칸`, rows.length - left.length && `로어북 항목 ${rows.length - left.length}개`].filter(Boolean).join(', ')}${rows.length - left.length ? '를' : '을'} 예전 버전으로 되돌렸어요${left.length ? `. 그사이 바뀐 항목 ${left.length}개는 그대로 뒀어요` : ''}`);
     } catch (e) {
         btError(`되돌리기 실패: ${e.message}`);
     }

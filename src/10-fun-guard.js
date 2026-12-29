@@ -116,10 +116,13 @@ function cardMainLanguage() {
     const f = char ? cardFieldsNow(char) : null;
     const t = f ? [f.description, f.personality, f.scenario, f.mes_example].join('\n') : '';
     const count = (re) => (t.match(re) || []).length;
-    const ko = count(/[가-힣]/g); const ja = count(/[ぁ-ゟ゠-ヿ]/g); const en = count(/[A-Za-z]/g) / 4; // ~4 letters per word vs 1 syllable
-    const total = ko + ja + en;
+    const ko = count(/[가-힣]/g); const kana = count(/[ぁ-ゟ゠-ヿ]/g); const han = count(/[一-鿿]/g); const en = count(/[A-Za-z]/g) / 4; // ~4 letters per word vs 1 syllable
+    // v4.35.2: Chinese characters count too: with real kana around them it is Japanese, otherwise Chinese
+    const isJa = kana > han * 0.2;
+    const ja = isJa ? kana + han : kana; const zh = isJa ? 0 : han;
+    const total = ko + ja + zh + en;
     if (total < 20) return '';
-    const [name, n] = [['Korean', ko], ['Japanese', ja], ['English', en]].sort((a, b) => b[1] - a[1])[0];
+    const [name, n] = [['Korean', ko], ['Japanese', ja], ['Chinese', zh], ['English', en]].sort((a, b) => b[1] - a[1])[0];
     return n / total >= 0.6 ? name : '';
 }
 
@@ -213,7 +216,7 @@ function funGuard(charData, { style: withStyle = true } = {}) {
 const FUN_IMPACT_DOC = '"fun_impact": "+"|"0"|"-" (does this change make the roleplay MORE fun, neutral, or LESS fun?), "fun_note": "<one line: how it affects fun>", "continuity": "safe"|"risk" (risk = the character would feel noticeably different in an ongoing chat: voice, attitude or distance toward {{user}} changes)';
 
 function contBadge(c) {
-    return String(c ?? '').trim() === 'risk' ? `<span class="bt-tag bt-cont-risk" title="적용하면 하던 채팅에서 성격·말투가 달라진 게 티 날 수 있어요">${ico('link-slash')}이어하기 주의</span>` : '';
+    return String(c ?? '').trim() === 'risk' ? `<span class="bt-tag bt-cont-risk" title="적용하면 하던 채팅에서 성격·말투가 달라진 게 티 날 수 있어요">${ico('link-slash')}하던 채팅 주의</span>` : '';
 }
 
 function funBadge(impact, note = '') {

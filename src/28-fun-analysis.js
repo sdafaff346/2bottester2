@@ -164,7 +164,7 @@ async function runFunAnalysis() {
         await saveCharData(char, cd);
         if (getCurrentCharacter()?.avatar !== char.avatar) { setStatus(`✅ ${char.name} 재미 분석을 저장했어요 — 그 캐릭터를 열면 보여요`); return; }
         renderFunAnalysis(cd);
-        setStatus(`✅ 재미 분석 완료 — 재미 ${pctText(result.fun)} · 보호 항목 ${cd.funProfile.protect.length}개 저장`);
+        setStatus(`✅ 재미 분석 완료 — 재미 ${scoreText(result.fun)} · 보호 항목 ${cd.funProfile.protect.length}개 저장`);
         toastr.success('재미 분석 완료. 보호 항목은 이제 모든 제안·토큰 다이어트에서 지켜져요.');
         setMinimized(false);
         scrollPanelTo($id('doc_fun'));
@@ -281,7 +281,7 @@ function renderFunAnalysis(data) {
             ${ringHtml(fun)}
             <div class="bt-hero-meta">
                 <h3>재미 분석</h3>
-                <div class="bt-hero-sub"><span>${escapeHtml(new Date(fp.time).toLocaleString())}</span></div>
+                <div class="bt-hero-sub"><span>${escapeHtml(whenText(fp.time))}</span></div>
                 ${levels ? `<div class="bt-hero-sub"><span>${levels}</span></div>` : ''}
                 ${r.read?.all > rows.length ? `<div class="bt-hero-sub"><span>답장 ${r.read.all}개 중 처음부터 끝까지 고르게 ${rows.length}개를 읽었어요</span></div>` : ''}
                 ${r.read?.parts ? `<div class="bt-hero-sub"><span>앞부분 ${r.read.parts[0]}점 · 중간 ${r.read.parts[1]}점 · 뒷부분 ${r.read.parts[2]}점${r.read.parts[0] - r.read.parts[2] >= 12 ? ' — 뒤로 갈수록 재미가 떨어져요' : ''}</span></div>` : ''}

@@ -110,6 +110,21 @@ const STATUS_ICONS = [
     [/^(?:🧪|💬|📝|🔎|📥|🌐|🧠|🗣|✨|🧩|🤖|🧮|🩺|🎭|🔞|✂️?|🧹|📚|📋|🔗|🪄|⚖️?|🚪|🗂️?|💾|👥|✍️?|🧭|⏳)\s*/u, 'busy'],
 ];
 
+const STATUS_KEEP_MS = 20000;
+let statusTimer = null;
+
+/** A finished job's line goes away once it has been on screen for a while; problems stay until the next job. */
+function fadeStatus(text) {
+    clearTimeout(statusTimer);
+    statusTimer = setTimeout(() => {
+        if (running || statusRaw !== text) return;
+        const panel = $id('panel');
+        const seen = !document.hidden && panel && panel.style.display !== 'none' && !panel.classList.contains('bt-min');
+        if (seen) setStatus(''); else fadeStatus(text);
+    }, STATUS_KEEP_MS);
+    statusTimer?.unref?.(); // only exists in the tests
+}
+
 function setStatus(text) {
     statusRaw = String(text || '');
     let t = statusRaw;
@@ -125,5 +140,6 @@ function setStatus(text) {
     if (footer) footer.dataset.state = t ? state : 'idle';
     const h = $id('hstatus');
     if (h) h.textContent = t.split('\n')[0];
+    if (state === 'ok' || state === 'stop') fadeStatus(statusRaw);
 }
 

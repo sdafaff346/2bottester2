@@ -67,12 +67,14 @@ async function generateCriteria(char, cd, { silent = false } = {}) {
     const s = getSettings();
     const loreRef = s.loreAsReference ? await loreReferenceText(char, 8000).catch(() => '') : '';
     const creator = creatorBasisText(cd);
-    if (!String(cd.refText || '').trim() && !loreRef && !creator) throw new Error('기준으로 삼을 자료가 없어요. 원작 자료, 로어북, 캐해 방향, 제작자 메모 중 하나를 넣어 주세요');
+    if (!String(cd.refText || '').trim() && !loreRef && !creator) throw new Error('기준으로 삼을 자료가 없어요. 원작 자료, 로어북, 캐해 방향, 일부러 다르게 한 설정 중 하나를 넣어 주세요');
     if (sheetReads(cd, char.name)) { // long material: read it to the end once, 봇 만들기 uses the same readings
         await readSource(char, String(cd.refText).trim());
         cd.sourceRead = (await loadCharData(char)).sourceRead;
     }
-    const ref = gradingRef(cd, char.name);
+    // the notes are a retelling, so the criteria need the scenes' own words around them to quote from
+    const lines = splitSource(cd.refText).flatMap(p => arr(cd.sourceRead?.[readKey(char.name, p)]?.scenes)).map(x => x.line).filter(Boolean);
+    const ref = gradingRef(cd, char.name, refLimit(), { quotes: lines, text: [char.name, creator].join('\n') });
     const kind = botKind(cd);
     const system = withCustom([
         'You write the EVALUATION CRITERIA for a fan-made roleplay bot of an existing character. A reviewer will later read a chat transcript and mark each criterion pass / partial / fail.',
@@ -145,7 +147,7 @@ function criteriaCardHtml() {
           <button type="button" id="bt_crit_make" class="bt-btn bt-btn-primary bt-btn-wide">${ico('list-check')}<span>자료로 기준표 만들기</span></button>
         </div>
         <p class="bt-note" id="bt_crit_calls"></p>
-        <p class="bt-note">기준표가 없으면 처음 평가할 때 자동으로 만들어요. 기준을 바꾸면 그 뒤 평가부터 새 기준으로 채점해요(이전 결과와 점수 비교는 같은 기준끼리만 정확해요).</p>
+        <p class="bt-note">없으면 처음 평가할 때 자동으로 만들어요. 기준을 바꾸면 이전 점수와는 비교할 수 없어요.</p>
       </section>`;
 }
 

@@ -90,7 +90,7 @@ function laterChanges(log, item) {
 }
 
 const canRedo = (item) => !!item.undone && !item.undoneWith
-    && (['field', 'lore-edit', 'lore-keys', 'lore-off', 'lore-place'].includes(item.kind) || (item.kind === 'lore' && !!(item.removed || String(item.after || '').trim())));
+    && (['field', 'lore-edit', 'lore-keys', 'lore-off', 'lore-place', 'lore-back'].includes(item.kind) || (item.kind === 'lore' && !!(item.removed || String(item.after || '').trim())));
 
 async function writeLoreEntry(item, change) {
     const data = await loadWorld(item.world);
@@ -129,6 +129,8 @@ async function flipChange(cd, item, { redo = false, whole = false } = {}) {
             out.gone = !await removeLoreEntry(item.world, item.uid);
             for (const x of laterChanges(arr(cd.applyLog), item)) { x.undone = Date.now(); x.undoneWith = item.id; }
         }
+    } else if (item.kind === 'lore-back') { // the lorebook of an earlier version
+        out.left = await writeLoreRows(item.world, item.rows, redo ? 'after' : 'before');
     } else if (item.kind === 'lore-off') { // an entry switched off, not deleted
         out.gone = !await writeLoreEntry(item, (e) => { e.disable = redo; });
         if (out.gone && redo) throw new Error('그 로어북 항목이 지금은 없어요');
@@ -243,7 +245,7 @@ async function flipOne(id, { redo = false, quiet = false } = {}) {
         const name = item?.label || '수정';
         if (r.gone) say.info('그 로어북 항목은 이미 없어요. 기록에만 되돌림으로 표시했어요');
         else if (item?.keepsake && !redo) say.success('보관해 둔 글로 돌아왔어요');
-        else say.success(`${name}: ${redo ? '다시 적용했어요' : '되돌렸어요'}${also ? ` (뒤에 한 수정 ${also}개도 같이)` : ''}${r.merged ? '. 그 뒤에 고친 다른 내용은 그대로 뒀어요' : ''}`);
+        else say.success(`${name}: ${redo ? '다시 적용했어요' : '되돌렸어요'}${also ? ` (뒤에 한 수정 ${also}개도 같이)` : ''}${arr(r.left).length ? `. 그 뒤에 고친 로어북 항목 ${r.left.length}개는 그대로 뒀어요` : ''}${r.merged ? '. 그 뒤에 고친 다른 내용은 그대로 뒀어요' : ''}`);
         return true;
     } catch (e) {
         if (quiet) throw e;
@@ -314,6 +316,7 @@ function applyDiffHtml(item) {
     }
     if (item.kind === 'lore-place') return `<h5>바꾸기 전</h5><p class="del">${escapeHtml(placeText(item.before))}</p><h5>바꾼 뒤</h5><p class="add">${escapeHtml(placeText(item.after))}</p>`;
     if (item.kind === 'lore-off') return '<p class="bt-note">이 항목을 껐어요. 내용과 키워드는 로어북에 그대로 있어요.</p>';
+    if (item.kind === 'lore-back') return arr(item.rows).map(r => `<p>${escapeHtml(r.name)} <small>${!r.before ? '다시 넣음' : !r.after ? '뺌' : '예전 내용으로'}</small></p>`).join('');
     const isNew = item.kind === 'lore';
     const { del, add } = changedSentences(isNew ? '' : item.before, item.after);
     return `${isNew ? '' : `<h5>없어진 문장</h5>${lines(del, 'del')}`}<h5>${isNew ? '새 항목 내용' : '새로 들어간 문장'}</h5>${lines(add, 'add')}

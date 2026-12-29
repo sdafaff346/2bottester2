@@ -381,7 +381,7 @@ async function renderCompareAt(at, char) {
     const count = () => v.items.filter(x => x.on && !x.done).length;
     el.innerHTML = `
       <section class="bt-card">
-        ${cardHead('Result', `${A.label}: ${v.items.length ? `볼 곳 ${v.items.length}군데` : '다른 곳을 못 찾았어요'}`, at === 'lore' ? `항목 ${arr(v.seen).length}개 비교 · ${new Date(v.time).toLocaleString()}` : new Date(v.time).toLocaleString())}
+        ${cardHead('Result', `${A.label}: ${v.items.length ? `볼 곳 ${v.items.length}군데` : '다른 곳을 못 찾았어요'}`, at === 'lore' ? `항목 ${arr(v.seen).length}개 비교 · ${whenText(v.time)}` : whenText(v.time))}
         ${v.read < v.parts ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} ${at === 'lore' ? `비교 ${v.parts}번 중 ${v.read}번만 끝나서` : `자료 ${v.parts}부분 중 ${v.read}부분만 비교해서`} 놓친 곳이 있을 수 있어요. 비교 버튼을 다시 누르면 처음부터 다시 봐요.</p>` : ''}
         ${v.items.length ? '<p class="bt-lead">근거를 자료에서 찾은 것만 미리 체크해 뒀어요. 문장은 바로 고쳐도 돼요. 체크 안 한 문장은 안 바뀌어요.</p>' : ''}
         <div class="bt-cmp-list">${v.items.map(compareItemHtml).join('')}</div>

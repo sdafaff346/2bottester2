@@ -231,7 +231,7 @@ async function runWholeCheck() {
         if (!shown.length) throw new Error('검사할 카드 내용이 없어요');
         const items = critItems(cd).filter(x => x.src === 'canon' || x.src === 'custom');
         const prompt = [
-            String(cd.refText || '').trim() ? `[Reference material]\n${gradingRef(cd, char.name)}` : '[No reference material — judge canon only from the creator\'s direction; the card is not proof]',
+            String(cd.refText || '').trim() ? `[Reference material]\n${gradingRef(cd, char.name, refLimit(), gradingFocus(cd, shown.map(p => p.text).join('\n')))}` : '[No reference material — judge canon only from the creator\'s direction; the card is not proof]',
             String(cd.authorNote || '').trim() ? `[Creator's note — intentional AU changes]\n${cd.authorNote}` : '',
             items.length ? `[Criteria sheet for this character]\n${items.map(x => `- ${x.text}`).join('\n')}` : '',
             timePointBlock(cd),
@@ -240,7 +240,7 @@ async function runWholeCheck() {
             'Now output the JSON.',
         ].filter(Boolean).join('\n\n');
         const raw = await requestJsonComplete({ system: wholeCheckSystem(cd, funRules), prompt, profileId: s.evalProfile, maxTokens: evalTokens(), label: '🧩 카드 전체 검사 중…', expect: ['parts'] });
-        const result = { ...wholeResult(parts, raw, funRules), time: Date.now(), hash: wholeHash(parts), skipped: skipped.length };
+        const result = { ...wholeResult(parts, raw, funRules), time: Date.now(), hash: wholeHash(parts), skipped: skipped.length, hasRef: String(cd.refText || '').trim().length >= 100 };
         if (!result.parts.length) throw new Error('AI가 칸을 하나도 채점하지 않았어요. 다시 검사하거나 평가용 연결을 다른 모델로 바꿔 주세요.');
         const cd2 = await loadCharData(char);
         cd2.wholeCheck = result;
@@ -248,7 +248,7 @@ async function runWholeCheck() {
         if (getCurrentCharacter()?.avatar !== char.avatar) { setStatus('✅ 카드 전체 검사를 끝내고 저장했어요. 그 캐릭터를 열면 보여요'); return; }
         wholeState = { parts, check: result, fixes: null };
         renderWholeCheck();
-        setStatus(`✅ 카드 전체 검사 완료 — 카드 ${pctText(result.overall)} · 재미 ${pctText(result.funScore)}`);
+        setStatus(`✅ 카드 전체 검사 완료 — 카드 ${scoreText(result.overall)} · 재미 ${scoreText(result.funScore)}`);
         setMinimized(false);
         scrollPanelTo($id('whole_result'));
     } catch (e) {
@@ -332,7 +332,7 @@ async function runWholeFix() {
             const plan = check.plan.filter(x => inBundle.has(x.id) || x.id === 'new_lore').map(x => `- (${x.priority}) [${x.id}] ${x.what}${x.why ? ` — ${x.why}` : ''}`).join('\n');
             const others = parts.filter(p => !inBundle.has(p.id) && p.text.trim() && (p.kind !== 'lore' || p.cost === 'lorec'));
             const prompt = [
-                String(cd.refText || '').trim() ? `[Reference material]\n${gradingRef(cd, char.name)}` : '',
+                String(cd.refText || '').trim() ? `[Reference material]\n${gradingRef(cd, char.name, refLimit(), gradingFocus(cd, bundle.map(p => p.text).join('\n')))}` : '',
                 String(cd.authorNote || '').trim() ? `[Creator's note — intentional AU changes]\n${cd.authorNote}` : '',
                 `[Review of these parts]\n${review}`,
                 cross ? `[Problems between parts]\n${cross}` : '',
@@ -348,7 +348,7 @@ async function runWholeFix() {
                     if (!p || fixes.parts.some(x => x.id === p.id)) continue;
                     const text = cardMacros(String(r.text ?? ''), char, { whole: true });
                     if (!text.trim()) continue;
-                    const keys = p.kind === 'lore' ? arr(r.keys).map(k => String(k).trim()).filter(Boolean).slice(0, 12) : [];
+                    const keys = p.kind === 'lore' ? aiKeyList(r.keys).slice(0, 12) : [];
                     fixes.parts.push({
                         id: p.id, part: p, text, keys: keys.length && keys.join('\u0000') !== p.keys.join('\u0000') ? keys : [],
                         changes: arr(r.changes).map(String).filter(Boolean).slice(0, 6),
@@ -358,7 +358,7 @@ async function runWholeFix() {
                 }
                 for (const e of arr(raw?.new_lore)) {
                     const content = cardMacros(String(e?.content || ''), char).trim();
-                    const keys = arr(e?.keys).map(k => String(k).trim()).filter(Boolean).slice(0, 8);
+                    const keys = aiKeyList(e?.keys).slice(0, 8);
                     if (content && keys.length) fixes.newLore.push({ name: String(e.name || keys[0]), keys, content, why: String(e.why || '') });
                 }
                 for (const x of arr(raw?.remove)) {
@@ -475,11 +475,11 @@ async function applyWholeAll() {
 function wholeCardHtml() {
     return `
       <section class="bt-card" id="bt_whole_card">
-        ${cardHead('Whole card', '카드 전체 검사·고치기', 'Description·Personality·Scenario·첫 메시지·예시 대사·고급 정의(메인 프롬프트·Post-History·Character Note)와 이 캐릭터의 로어북을 한 번에 같이 봐요. 칸마다 정해진 체크리스트로 판정하고, 점수는 확장이 판정으로 계산해요.')}
+        ${cardHead('Whole card', '카드 전체 검사·고치기', '카드의 모든 칸과 로어북을 한 번에 보고, 고칠 곳을 알려 줘요.')}
         <div class="bt-actions">
           <button type="button" id="bt_whole_run" class="bt-btn bt-btn-primary bt-btn-wide">${ico('layer-group')}<span>카드 전체 검사</span></button>
         </div>
-        <p class="bt-note">AI 1번. 카드와 로어북을 통째로 보내서 다른 진단보다 오래 걸리고 비용이 더 들어요. 재미 점수는 재미 분석에서 저장한 <b>기준 스타일</b>이 있으면 그 규칙으로 매겨요.</p>
+        <p class="bt-note">AI를 한 번 써요. 전부 보내서 다른 진단보다 오래 걸리고 비용이 더 들어요.</p>
       </section>
       <div id="bt_whole_result" class="bt-result"></div>
       <div id="bt_whole_fixes" class="bt-result"></div>`;
@@ -514,7 +514,7 @@ function renderWholeCheck() {
           <summary>
             ${canFix ? `<label class="bt-fixcheck bt-whole-pickwrap"><input type="checkbox" class="bt-whole-pick" value="${escapeHtml(p.id)}" ${bad.length ? 'checked' : ''}><span class="bt-checkmark" aria-hidden="true"></span></label>` : `<span class="bt-tag" title="읽기 전용이라 고치지 않아요">${ico('lock')}</span>`}
             <span class="bt-whole-name">${escapeHtml(p.label)}</span>
-            <span class="bt-whole-score">${p.score === null ? '—' : `${p.score}%`}</span>
+            <span class="bt-whole-score">${scoreText(p.score)}</span>
           </summary>
           <ul class="bt-whole-checks">${p.checks.map(c => `
             <li>${wholeVerdictTag(c.v)}<span class="bt-whole-clabel">${escapeHtml(c.label)}</span>
@@ -536,20 +536,23 @@ function renderWholeCheck() {
           ${x.why ? `<div class="bt-prose bt-muted">${prose(x.why)}</div>` : ''}
           ${x.paste ? `<div class="bt-paste-wrap"><pre class="bt-paste">${escapeHtml(x.paste)}</pre><span class="bt-paste-actions"><button type="button" class="bt-btn bt-btn-sm bt-whole-plancopy" data-i="${i}">${ico('copy')}<span>복사</span></button></span></div>` : ''}
         </article>`).join('');
+    // 원작 비교 covers the Description and the lorebook, nothing else
+    const canonBad = r.hasRef && r.parts.some(p => (p.id === 'f:description' || p.kind === 'lore') && p.checks.some(c => c.id === 'canon' && (c.v === 'fail' || c.v === 'partial')));
     const fun = r.fun.map(f => `<li>${wholeVerdictTag(f.v)}<span>${escapeHtml(f.rule)}</span>${f.quote ? `<q class="bt-whole-quote">${escapeHtml(f.quote)}</q>` : ''}${f.why ? `<span class="bt-whole-why">${escapeHtml(f.why)}</span>` : ''}</li>`).join('');
     el.innerHTML = `
       <section class="bt-card">
-        ${cardHead('Result', '카드 전체 검사 결과', `${new Date(r.time).toLocaleString()}${r.skipped ? ` · 로어북 항목 ${r.skipped}개는 너무 많아서 이름만 보냈어요` : ''}`)}
+        ${cardHead('Result', '카드 전체 검사 결과', `${whenText(r.time)}${r.skipped ? ` · 로어북 항목 ${r.skipped}개는 너무 많아서 이름만 보냈어요` : ''}`)}
         <div id="bt_whole_stale"></div>
         <div class="bt-whole-hero">
-          <div><span class="bt-whole-big">${pctText(r.overall)}</span><small>카드 점수 · 매번 들어가는 칸은 2배로 셈</small></div>
-          <div><span class="bt-whole-big">${pctText(r.funScore)}</span><small>재미 · ${r.funOwn ? '내 기준 스타일 규칙' : '공통 재미 원칙'}</small></div>
+          <div><span class="bt-whole-big">${scoreText(r.overall)}</span><small>카드 점수 · 매번 들어가는 칸은 2배로 셈</small></div>
+          <div><span class="bt-whole-big">${scoreText(r.funScore)}</span><small>재미 · ${r.funOwn ? '내 기준 스타일 규칙' : '공통 재미 원칙'}</small></div>
         </div>
         ${r.summary ? `<div class="bt-prose">${prose(r.summary)}</div>` : ''}
         <h4 class="bt-whole-h">칸별 판정 <small class="bt-muted">체크한 칸을 아래에서 함께 고쳐요</small></h4>
         <div class="bt-whole-parts">${rows}</div>
         ${emptyPick}
         ${cross ? `<h4 class="bt-whole-h">칸끼리 문제</h4><ul class="bt-list bt-whole-cross">${cross}</ul>` : ''}
+        ${canonBad ? `<p class="bt-note bt-whole-tocmp">원작과 안 맞는 곳이 있어요. <button type="button" class="bt-linkbtn" id="bt_whole_tocmp">원작 비교</button>에서 한 문장씩 맞춰 보고 고칠 수 있어요.</p>` : ''}
         <details class="bt-whole-fun"><summary>재미 규칙별 판정</summary><ul class="bt-whole-checks">${fun}</ul></details>
         ${plan ? `<h4 class="bt-whole-h">고칠 목록 <small class="bt-muted">급한 순서</small></h4><div class="bt-stack">${plan}</div>` : ''}
         <div class="bt-actions">
@@ -560,6 +563,7 @@ function renderWholeCheck() {
     // ticking the box must not open or close the details row around it
     el.querySelectorAll('.bt-whole-pickwrap').forEach(l => l.addEventListener('click', (e) => e.stopPropagation()));
     el.querySelectorAll('.bt-whole-plancopy').forEach(b => b.addEventListener('click', () => copyText(r.plan[Number(b.dataset.i)]?.paste || '')));
+    $id('whole_tocmp')?.addEventListener('click', () => { openDoctorPart('bt_cmp_card'); scrollPanelTo($id('cmp_card')); });
     $id('whole_fix')?.addEventListener('click', runWholeFix);
     $id('whole_fix')?.classList.toggle('disabled', running);
     renderWholeStale();

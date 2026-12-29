@@ -205,10 +205,10 @@ const CONT_FIELDS = ['description', 'personality', 'scenario', 'mes_example', 's
 function continuityCardHtml() {
     return `
       <section class="bt-card" id="bt_cont_card">
-        ${cardHead('Continuity', '이어하기 비교', '실제로 하던 채팅을 연 상태에서 누르세요. 같은 채팅 흐름에서 수정 전 카드와 지금 카드로 다음 답장을 하나씩 만들어, 원래 하던 캐릭터처럼 이어지는지와 재미를 비교해요. 채팅에는 아무것도 남지 않아요.')}
+        ${cardHead('Continuity', '다음 답장 비교', '하던 채팅을 연 상태에서 눌러요. 고치기 전 카드와 지금 카드로 다음 답장을 하나씩 만들어 비교해요. 채팅에는 남지 않아요.')}
         <div id="bt_cont_pick" class="bt-cont-pick"></div>
         <div class="bt-actions">
-          <button type="button" id="bt_cont_run" class="bt-btn bt-btn-primary bt-btn-wide">${ico('link')}<span>이어하기 비교</span></button>
+          <button type="button" id="bt_cont_run" class="bt-btn bt-btn-primary bt-btn-wide">${ico('link')}<span>다음 답장 비교</span></button>
         </div>
       </section>
       <div id="bt_cont_result" class="bt-result"></div>`;
@@ -230,12 +230,14 @@ function renderContPick(data) {
     $id('cont_run')?.classList.toggle('disabled', running);
     const newest = items[0].time;
     el.innerHTML = `<span class="bt-field-label">비교할 수정 <span class="bt-field-hint">체크한 것만 되돌린 카드가 “수정 전”이에요</span></span>
+        ${items.length > 1 ? '<div class="bt-fixbar-all"><button type="button" class="bt-linkbtn" data-contall="1">모두 선택</button><button type="button" class="bt-linkbtn" data-contall="">모두 해제</button></div>' : ''}
         <div class="bt-stack bt-cont-list">${items.map(x => `
         <label class="bt-fixcheck bt-cont-item">
             <input type="checkbox" value="${x.id}" ${newest - x.time < 24 * 3600e3 ? 'checked' : ''}>
             <span class="bt-checkmark" aria-hidden="true">${ico('check')}</span>
-            <span class="bt-cont-text"><b>${escapeHtml(x.label || '')}</b><small>${escapeHtml(new Date(x.time).toLocaleString())}</small></span>
+            <span class="bt-cont-text"><b>${escapeHtml(x.label || '')}</b><small>${escapeHtml(whenText(x.time))}</small></span>
         </label>`).join('')}</div>`;
+    el.querySelectorAll('[data-contall]').forEach(b => b.addEventListener('click', () => el.querySelectorAll('input[type=checkbox]').forEach(x => { x.checked = !!b.dataset.contall; })));
 }
 
 function fillNames(text, userName, charName) {
@@ -369,16 +371,16 @@ async function runContinuity() {
         const fresh = await loadCharData(char);
         fresh.contLast = res;
         await saveCharData(char, fresh);
-        if (!canShow(char, '이어하기 비교')) return;
+        if (!canShow(char, '다음 답장 비교')) return;
         renderContResult(res);
         const d = (res.after.continuity + res.after.fun) - (res.before.continuity + res.before.fun);
-        setStatus(d >= 0 ? '✅ 이어하기 비교 완료 — 지금 카드가 괜찮아요' : '⚠️ 이어하기 비교 완료 — 수정 전 카드가 더 잘 이어져요');
+        setStatus(d >= 0 ? '✅ 다음 답장 비교 완료 — 지금 카드가 괜찮아요' : '⚠️ 다음 답장 비교 완료 — 수정 전 카드가 더 잘 이어져요');
         setMinimized(false);
         scrollPanelTo($id('cont_result'));
     } catch (e) {
         console.error(LOG, e);
-        setStatus(`❌ 이어하기 비교 실패: ${e.message}`);
-        btError(`이어하기 비교 실패: ${e.message}`);
+        setStatus(`❌ 다음 답장 비교 실패: ${e.message}`);
+        btError(`다음 답장 비교 실패: ${e.message}`);
     } finally {
         running = false;
         updateRunState();
@@ -398,7 +400,7 @@ function renderContResult(res) {
     const worse = res.better === 'before';
     el.innerHTML = `
         <section class="bt-card ${worse ? 'bt-card-warn' : 'bt-card-accent'}">
-            ${cardHead('Continuity', worse ? '수정 전이 더 잘 이어져요' : res.better === 'after' ? '지금 카드도 잘 이어져요' : '비슷해요', escapeHtml(new Date(res.time).toLocaleString()))}
+            ${cardHead('Continuity', worse ? '수정 전이 더 잘 이어져요' : res.better === 'after' ? '지금 카드도 잘 이어져요' : '비슷해요', escapeHtml(whenText(res.time)))}
             <div class="bt-cont-legend"><span><i></i>수정 전</span><span><i class="b"></i>지금</span></div>
             <div class="bt-cont-rows">
                 ${row('이어짐', res.before.continuity, res.after.continuity)}

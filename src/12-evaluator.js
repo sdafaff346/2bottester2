@@ -286,8 +286,10 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
 
     const voiceBlock = voiceEvalBlock(charData, chatLog, useChat ? testLang : '');
     // every step (grading, both re-checks) reads this same block
+    const cardText = collectCard(char);
+    const focusNow = () => gradingFocus(charData, useChat ? chatLog : cardText);
     const refBlockNow = () => [
-        charData.refText?.trim() ? `[Reference material: ${char.name}]\n${gradingRef(charData, char.name)}` : '[No reference material — use the lorebook below as the reference]',
+        charData.refText?.trim() ? `[Reference material: ${char.name}]\n${gradingRef(charData, char.name, refLimit(), focusNow())}` : '[No reference material — use the lorebook below as the reference]',
         loreRef ? `[Linked lorebooks — this bot\'s world settings]\n${loreRef}` : '',
     ].filter(Boolean).join('\n\n');
     let refBlock = refBlockNow();
@@ -295,7 +297,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
         refBlock,
         charData.authorNote ? `[Creator's note — intentional AU / setting changes (do not deduct)]\n${charData.authorNote}` : '',
         nsfwEvalBlock(charData),
-        `[Character card]\n${collectCard(char)}`,
+        `[Character card]\n${cardText}`,
         useChat ? `[${range ? `Chat log — messages #${range.from} to #${range.to}` : `Test chat log (last ${evalLimit} messages)`}]\n${chatLog}` : '',
         marksPromptBlock(marks),
         useChat && testLang ? langEvalBlock(testLang, charData) : '',
@@ -394,6 +396,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
             return;
         }
         result.overall = Math.max(0, Math.min(100, Math.round(Number(result.overall) || 0)));
+        result.refUse = refUseOf(charData, char.name, focusNow()) || undefined;
         const mine = funKey && arr(charData.funRatings).find(x => x.key === funKey); // the same replies graded again keep the creator's score
         if (mine) result = applyMyFun(result, mine);
         const nsfwUsed = !!(s.nsfwOn && s.nsfwUseInEval && charData?.nsfwProfile?.result);
@@ -425,11 +428,11 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
         setMinimized(false);
         if (result.criteria) {
             const n = (v) => result.criteria.filter(x => x.verdict === v).length;
-            setStatus(`✅ 평가 완료: 총점 ${result.overall}%${result.fun !== undefined ? ` · 재미 ${result.fun}%` : ''} · 통과 ${n('pass')} · 부분 ${n('partial')} · 실패 ${n('fail')}`);
-            toastr.success(`총점 ${result.overall}%${result.fun !== undefined ? ` · 재미 ${result.fun}%` : ''} · 실패 ${n('fail')}개`);
+            setStatus(`✅ 평가 완료: 총점 ${scoreText(result.overall)}${result.fun !== undefined ? ` · 재미 ${scoreText(result.fun)}` : ''} · 통과 ${n('pass')} · 부분 ${n('partial')} · 실패 ${n('fail')}`);
+            toastr.success(`총점 ${scoreText(result.overall)}${result.fun !== undefined ? ` · 재미 ${scoreText(result.fun)}` : ''} · 실패 ${n('fail')}개`);
         } else {
-            setStatus(`✅ 평가 완료: 원작 일치도 ${result.overall}%`);
-            toastr.success(`원작 일치도 ${result.overall}%`);
+            setStatus(`✅ 평가 완료: 원작 일치도 ${scoreText(result.overall)}`);
+            toastr.success(`원작 일치도 ${scoreText(result.overall)}`);
         }
         return entry;
     } catch (e) {

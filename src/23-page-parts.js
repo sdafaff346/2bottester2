@@ -6,7 +6,8 @@
 const PAGE_PARTS = {
     source: [
         ['src', '원작 자료', ['bt_guide', 'bt_src_card']],
-        ['caeh', '캐해·기준', ['bt_caeh_card', 'bt_crit_card', 'bt_kind_card', 'bt_memo_card', 'bt_legacy_card']],
+        ['caeh', '캐해', ['bt_caeh_card', 'bt_legacy_card']],
+        ['crit', '평가 기준', ['bt_crit_card', 'bt_kind_card']],
         ['build', '봇 만들기', ['bt_build_steps', 'bt_build_card', 'bt_build_facts', 'bt_build_dir', 'bt_build_picks', 'bt_build_result', 'bt_blore_card', 'bt_blore_prog', 'bt_blore_fit', 'bt_blore_result']],
     ],
     test: [
@@ -61,6 +62,7 @@ function bindPageParts() {
         $id('body').scrollTop = 0;
     }));
     $id('test_card')?.addEventListener('change', renderTestOptionSum);
+    $id('set_search')?.addEventListener('input', (e) => searchSettings(e.target.value));
     // the steps are drawn from many places; what is on screen follows what is really there
     const seen = new MutationObserver(renderBuildSteps);
     for (const id of Object.keys(BUILD_STEP_OF)) { const el = $id(id); if (el) seen.observe(el, { childList: true }); }

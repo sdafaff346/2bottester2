@@ -164,6 +164,9 @@ async function logApply(char, item) {
             await legacyOnChatChanged();
         } catch (e) { if (e.message !== 'skip') console.warn(LOG, 'version record failed', e); }
     }
+    if (item.kind !== 'field' && !item.quietVersion) {
+        try { await recordCardVersion(char, await loadCharData(char), { label: '수정 후' }); } catch (e) { console.warn(LOG, 'version record failed', e); }
+    }
     return id;
 }
 

@@ -206,7 +206,7 @@ async function restoreFromServer({ manual = false } = {}) {
         const n = await mergeServerIntoLocal(server, local);
         setBackupNote(BACKUP_SEEN, fetchedTag);
         if (n) {
-            toastr.info(`ST 서버 백업에서 캐릭터 자료 ${n}개를 가져왔어요 (${new Date(server.savedAt).toLocaleString()} 백업)`, '봇 테스터', { timeOut: 7000 });
+            toastr.info(`ST 서버 백업에서 캐릭터 자료 ${n}개를 가져왔어요 (${whenText(server.savedAt)} 백업)`, '봇 테스터', { timeOut: 7000 });
             // after this function returns: the panel reads data again, and that read may wait for restoreOnce()
             setTimeout(() => { if (isPanelOpen()) refreshPanelForChar(); refreshMarksUI(); }, 0);
         } else if (manual) toastr.info('이 기기 자료가 이미 최신이에요');
@@ -223,7 +223,7 @@ function renderBackupStatus() {
     const s = getSettings();
     const parts = [];
     if (!s.backupOn) parts.push('자동 백업이 꺼져 있어요.');
-    if (s.backupLast) parts.push(`마지막 백업: ${new Date(s.backupLast).toLocaleString()} · ${Math.round(Number(s.backupLastSize || 0) / 1024).toLocaleString()}KB`);
+    if (s.backupLast) parts.push(`마지막 백업: ${whenText(s.backupLast)} · ${Math.round(Number(s.backupLastSize || 0) / 1024).toLocaleString()}KB`);
     else parts.push('아직 백업하지 않았어요.');
     el.innerHTML = `${escapeHtml(parts.join(' '))}${s.backupLastError ? `<br><span class="bt-backup-err">${ico('triangle-exclamation')} 마지막 시도 실패: ${escapeHtml(s.backupLastError)}</span>` : ''}`;
 }
