@@ -178,7 +178,7 @@ function swipeTarget(typed) {
     if (String(typed ?? '').trim() !== '') {
         const n = Math.round(Number(typed));
         if (!Number.isInteger(n) || !chat[n]) return { error: `#${typed} 메시지가 이 채팅에 없어요` };
-        if (chat[n].is_user) return { error: `#${n}은 유저 메시지예요. 봇 답장 번호를 넣어 주세요.` };
+        if (chat[n].is_user) return { error: `#${n}${josa(n, '은/는')} 유저 메시지예요. 봇 답장 번호를 넣어 주세요.` };
         if (!ok(chat[n])) return { error: `#${n} 답장에는 스와이프가 2개 이상 없어요. 채팅에서 오른쪽 화살표로 다시 뽑은 뒤 해 주세요.` };
         return { n };
     }
@@ -349,7 +349,7 @@ ${dietCardHtml()}
 function renderDoctorLocal(stats, lint) {
     const el = $id('doc_local_view');
     if (!el) return;
-    const max = Math.max(1, ...stats.rows.map(r => r.tokens), stats.loreConstant);
+    const max = Math.max(1, ...stats.rows.map(r => r.tokens), stats.loreConstant, stats.loreTriggeredTokens);
     const row = (label, n, sub = '') => `<div class="bt-tokrow"><span class="bt-tokrow-label">${label}${sub ? `<small>${sub}</small>` : ''}</span><span class="bt-tokrow-bar"><i style="width:${Math.max(2, n / max * 100)}%"></i></span><span class="bt-tokrow-n">${n.toLocaleString()}</span></div>`;
     const rows = stats.rows.map(r => row(escapeHtml(r.label), r.tokens, r.permanent ? '' : '1회')).join('')
         + (stats.loreConstant ? row('상시 로어북', stats.loreConstant) : '')
@@ -488,6 +488,7 @@ async function runDoctorLocal(silent = false) {
     if (!char) { if (!silent) btError('1:1 캐릭터 채팅을 열어주세요'); return; }
     try {
         const stats = await analyzeTokens(char);
+        if (!isOpenChar(char)) return; // another character was opened meanwhile
         renderDoctorLocal(stats, lintCard(stats, ctx().name1));
         if (!silent) setStatus(`✅ 토큰·구조 검사 완료 — 항상 들어가는 토큰 ${stats.permanent.toLocaleString()}개`);
     } catch (e) {

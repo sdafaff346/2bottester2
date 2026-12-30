@@ -40,7 +40,7 @@ function charWorldName(char) {
     return char?.data?.extensions?.world
         || char?.extensions?.world
         || (editorBelongsTo(char) ? (document.querySelector('#character_world')?.value || '') : '')
-        || worldNameCache[char.avatar]
+        || (char.shallow || !char.data?.extensions ? worldNameCache[char.avatar] : '') // a full card knows it: no name means it was unlinked
         || '';
 }
 
@@ -72,7 +72,7 @@ async function loadWorld(name) {
         if (d) return d;
     }
     const res = await fetch('/api/worldinfo/get', { method: 'POST', headers: c.getRequestHeaders(), body: JSON.stringify({ name }) });
-    if (!res.ok) throw new Error(`로어북 “${name}”을 불러오지 못했어요 (${res.status})`);
+    if (!res.ok) throw new Error(`로어북 “${name}”${josa(name, '을/를')} 불러오지 못했어요 (${res.status})`);
     return await res.json();
 }
 

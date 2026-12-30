@@ -619,10 +619,11 @@ function renderWholeFixes() {
 
 /** Shows the last saved check of this character (the fixes are not kept: the card may have changed since). */
 async function renderWholeForChar(cd) {
-    wholeState = { parts: [], check: null, fixes: null };
+    const mine = wholeState = { parts: [], check: null, fixes: null };
     const char = getCurrentCharacter();
     if (char && cd?.wholeCheck) {
-        try { wholeState.parts = await gatherWholeParts(char); } catch { /* labels fall back to ids */ }
+        try { mine.parts = await gatherWholeParts(char); } catch { /* labels fall back to ids */ }
+        if (wholeState !== mine) return; // another character was opened, or a new check ran meanwhile
         wholeState.check = cd.wholeCheck;
     }
     renderWholeCheck();

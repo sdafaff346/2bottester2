@@ -273,6 +273,7 @@ async function runDedupFind() {
     if (side.lore) {
         let entries;
         try { entries = await dedupLoreEntries(char); } catch (e) { btError(`로어북을 불러오지 못했어요: ${e.message}`); return; }
+        if (!isOpenChar(char)) return; // another character was opened meanwhile
         if (!entries.length) { toastr.info('켜져 있는 로어북 항목이 없어요. 캐릭터에 로어북이 연결돼 있는지 확인해 주세요.'); return; }
         if (sideKey === 'lore_lore' && entries.length < 2) { toastr.info('로어북 항목이 하나뿐이라 서로 겹칠 게 없어요'); return; }
         if (side.target === 'description' && !rawCardValue(char, 'description').trim()) { toastr.info('Description 칸이 비어 있어요'); return; }
@@ -584,7 +585,7 @@ function renderDedup() {
             if (ok) { refreshDietList(); dedupState = null; renderDedup(); }
             return;
         }
-        const ok = await applyReplace({ kind: 'field', field: d.side.target, label: T }, ai.cleaned, { tag: '중복 정리', expect: d.targetText, note: `${O}와 겹치는 내용을 뺐어요.` });
+        const ok = await applyReplace({ kind: 'field', field: d.side.target, label: T }, ai.cleaned, { tag: '중복 정리', expect: d.targetText, note: `${O}${josa(O, '과/와')} 겹치는 내용을 뺐어요.` });
         if (ok) { runDoctorLocal(true); refreshDietList(); dedupState = null; renderDedup(); }
     });
 }

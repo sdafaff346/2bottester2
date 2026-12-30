@@ -356,7 +356,7 @@ function resolveEvalRange(from, to) {
     const cb = Math.max(0, Math.min(last, b));
     const { part } = evalSlice(0, { from: ca, to: cb });
     if (!part.some(x => !x.m.is_user)) return { error: `#${ca}~#${cb}에 봇 답장이 없어요. 범위를 넓혀 주세요.` };
-    const note = (ca !== a || cb !== b) ? `채팅 범위에 맞춰 #${ca}~#${cb}로 바꿨어요 (이 채팅은 #0~#${last})` : '';
+    const note = (ca !== a || cb !== b) ? `채팅 범위에 맞춰 #${ca}~#${cb}${josa(cb, '으로/로')} 바꿨어요 (이 채팅은 #0~#${last})` : '';
     return { from: ca, to: cb, note };
 }
 

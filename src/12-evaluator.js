@@ -417,7 +417,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
             nsfwConfidenceNote: nsfwUsed ? (charData.nsfwProfile.result.confidence_note || null) : null,
             nsfwRequest: nsfwUsed ? (charData.nsfwRequest || null) : null,
         };
-        charData.history = [entry, ...arr(charData.history)].slice(0, 20);
+        charData.history = trimHistory([entry, ...arr(charData.history)]);
         if (langRow && !range) Object.assign(langRow, { overall: result.overall, fun: result.fun ?? null, summary: result.summary || '', error: '' });
         await saveCharData(char, charData);
         if (!canShow(char, '평가')) return entry;

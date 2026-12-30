@@ -304,7 +304,7 @@ async function benchScriptFor(char, cd, turns) {
     const cd2 = await loadCharData(char);
     cd2.bench = { script, turns, sheet: currentSheetKey(cd2), kind: botKind(cd2), scenario: getSettings().scenario, time: Date.now(), style: getSettings().userStyle, instr: String(getSettings().customInstruction || '').trim() };
     await saveCharData(char, cd2);
-    renderBenchNote(cd2);
+    if (isOpenChar(char)) renderBenchNote(cd2);
     toastr.info('기준 대본을 만들었어요. 다음 테스트부터 같은 대본으로 해서, 고치기 전후 점수를 공정하게 비교할 수 있어요.', '봇 테스터', { timeOut: 7000 });
     return script;
 }
@@ -430,7 +430,7 @@ async function runTest(turnsOverride, opts = {}) {
         if (keepA && !cd.runs.includes(keepA)) cd.runs.push(keepA);
         if (!opts.noBaseline && (!cd.abBaselineId || !cd.runs.some(r => r.id === cd.abBaselineId))) cd.abBaselineId = run.id;
         await saveCharData(char, cd);
-        renderAbPanel(cd);
+        if (isOpenChar(char)) renderAbPanel(cd);
 
         setStatus('✅ 테스트 완료');
         toastr.success('테스트 대화 완료!');

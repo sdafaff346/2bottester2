@@ -151,6 +151,7 @@ async function verifyApply(itemId, { more = false } = {}) {
         const test = async (side) => {
             const list = side === 'before' ? a : b;
             const label = `${side === 'before' ? '수정 전' : '수정 후'} ${list.length + 1}/${n}`;
+            if (stopRequested) throw new Error('중단했어요'); // pressed between two tests: the next one would clear it
             step(label);
             const run = await runVerifyTest(label, script, side === 'before');
             if (!run?.eval) throw new Error(stopRequested ? '중단했어요' : '테스트가 중간에 멈췄어요');
@@ -262,7 +263,7 @@ function openFixReview(itemId) {
     fixReviewId = itemId;
     const ch = getCurrentCharacter();
     if (!ch) return;
-    loadCharData(ch).then(cd => { renderFixReview(cd); switchTab('result'); setMinimized(false); scrollPanelTo($id('fix_review')); });
+    loadCharData(ch).then(cd => { if (!isOpenChar(ch)) return; renderFixReview(cd); switchTab('result'); setMinimized(false); scrollPanelTo($id('fix_review')); });
 }
 
 /** "2번 중 1번 지킴 · 부분 1번" */

@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.39.0';
+const BT_VERSION = '4.40.1';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 /** A 0-100 score, written the same way everywhere (v4.36.0). */
@@ -94,7 +94,7 @@ const defaultSettings = Object.freeze({
     buildKnow: true,         // 봇 만들기 may use what the AI itself knows about the work (tagged AI 지식, v4.17.0)
     trialMode: 'short',      // 장면 시험: 'short' scenes | 'long' conversation | 'canon' lines (v4.23.0)
     trialLines: '',          // 장면 시험 lines the creator wrote (one per line, '' = built-in three, v4.18.0)
-    loreNameLang: 'ko', // titles of newly made lorebook entries and the file name (ko | en)
+    loreNameLang: 'ko', // titles of newly made lorebook entries and the file name (ko | en | ja | zh)
     loreKeyLangs: ['ko', 'en'], // languages of the trigger keywords (ko | en | ja | zh)
     // readability
     textSize: 'md',          // sm | md | lg | xl
@@ -596,6 +596,19 @@ function endProgress(text) {
     if (!running && statusRaw === text) setStatus('');
 }
 
+/** The particle that fits a word: josa('초안 2', '을/를') → '를'. The first of the pair follows a final consonant. */
+function josa(word, pair) {
+    const [closed, open] = pair.split('/');
+    const w = String(word ?? '').replace(/[”"'’)\]\s]+$/, '');
+    const c = w.slice(-1);
+    let end; // 0 = vowel, 8 = ㄹ, other = another consonant
+    if (/[가-힣]/.test(c)) end = (c.charCodeAt(0) - 0xAC00) % 28;
+    else if (/\d/.test(c)) end = [1, 8, 0, 1, 0, 0, 1, 8, 8, 0][c];
+    else if (/[a-z]/i.test(c)) end = /l$/i.test(w) ? 8 : /[mn]$|ng$/i.test(w) ? 1 : 0;
+    else return `${closed}(${open})`;
+    return end && !(closed === '으로' && end === 8) ? closed : open;
+}
+
 /** A saved time as people say it: 오늘 오후 3:05 · 어제 오전 9:10 · 12월 3일 오후 1:20 · 2025년 7월 1일 오후 1:20. No seconds. */
 function whenText(t, now = Date.now()) {
     const d = new Date(t);
@@ -707,7 +720,7 @@ const tooShortPage = (text) => String(text || '').length < 200;
 function looksBlocked(text) {
     const t = String(text || '');
     return t.length < 200
-        || /Just a moment|cf-chl|Checking your browser|Attention Required|Access denied|captcha/i.test(t.slice(0, 3000));
+        || /Just a moment|cf-chl|Checking your browser|Attention Required|Access denied|captcha|百度安全验证/i.test(t.slice(0, 3000));
 }
 
 /** A broken % in an address must not stop the whole lookup. */
@@ -748,6 +761,10 @@ const isWikiNoiseTemplate = (name) => {
 };
 const WIKI_SKIP_KEYS = /^(image\d*|images?|caption|imagewidth|imagesize|width|size|gallery|signature|bgcolor|color|colour|style|class|align|float|title-?color|header-?color|text-?color)$/i;
 
+// game wikis list hundreds of bare numbers (attack, cost, range); only the ones about the person are worth reading
+const WIKI_BARE_NUMBER = /^[+\-]?[\d.,*%\s]+$/;
+const WIKI_NUMBER_KEYS = /年|岁|歲|月|日|身高|体重|體重|编号|編號|歳|話|巻/;
+
 /** Turns one innermost {{template|…}} into readable text (infobox fields become "key: value" lines). */
 function renderWikiTemplate(inner) {
     const parts = inner.split('|');
@@ -757,10 +774,10 @@ function renderWikiTemplate(inner) {
     const pos = [];
     for (const p of parts) {
         const eq = p.indexOf('=');
-        if (eq > 0 && /^[\w\s\-]+$/.test(p.slice(0, eq))) {
+        if (eq > 0 && /^[\w\s\-\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7a3·]{1,40}$/.test(p.slice(0, eq))) {
             const key = p.slice(0, eq).trim();
             const val = p.slice(eq + 1).trim();
-            if (val && !WIKI_SKIP_KEYS.test(key)) named.push(`${key.replace(/_/g, ' ')}: ${val.replace(/\s*\n\s*/g, ' ')}`);
+            if (val && !WIKI_SKIP_KEYS.test(key) && !(/[\u4e00-\u9fff]/.test(key) && WIKI_BARE_NUMBER.test(val) && !WIKI_NUMBER_KEYS.test(key))) named.push(`${key.replace(/_/g, ' ')}: ${val.replace(/\s*\n\s*/g, ' ')}`);
         } else if (p.trim()) {
             pos.push(p.trim());
         }
@@ -790,9 +807,9 @@ function cleanWikitext(raw) {
     for (let i = 0; i < 6; i++) {
         const before = s;
         s = s
-            .replace(/\[\[(?!\s*(?:File|Image|Category|Media|파일|분류|ファイル|画像|カテゴリ)\s*:)([^\[\]|]*)\|([^\[\]]*)\]\]/gi, '$2')
-            .replace(/\[\[(?!\s*(?:File|Image|Category|Media|파일|분류|ファイル|画像|カテゴリ)\s*:)([^\[\]|]*)\]\]/gi, '$1')
-            .replace(/\[\[\s*(?:File|Image|Category|Media|파일|분류|ファイル|画像|カテゴリ)\s*:[^\[\]]*\]\]/gi, '');
+            .replace(/\[\[(?!\s*(?:File|Image|Category|Media|파일|분류|ファイル|画像|カテゴリ|文件|分类|分類|檔案)\s*:)([^\[\]|]*)\|([^\[\]]*)\]\]/gi, '$2')
+            .replace(/\[\[(?!\s*(?:File|Image|Category|Media|파일|분류|ファイル|画像|カテゴリ|文件|分类|分類|檔案)\s*:)([^\[\]|]*)\]\]/gi, '$1')
+            .replace(/\[\[\s*(?:File|Image|Category|Media|파일|분류|ファイル|画像|カテゴリ|文件|分类|分類|檔案)\s*:[^\[\]]*\]\]/gi, '');
         if (s === before) break;
     }
     // templates, innermost first
@@ -1041,6 +1058,7 @@ async function fetchReference(url) {
     if (u.hostname.endsWith('fandom.com') || u.hostname.endsWith('wikia.org')) text = await fetchFandom(u);
     else if (u.hostname.endsWith('namu.wiki')) text = await fetchNamu(u);
     else if (u.hostname.endsWith('dic.pixiv.net')) text = await fetchPixiv(u);
+    else if (zhWiki(u)) text = await fetchZhWiki(u);
     else text = htmlToText(await visit(u.href));
 
     if (looksBlocked(text)) {
@@ -1120,6 +1138,315 @@ async function callLLMRaw({ system, prompt, profileId = '', maxTokens = 600 }, s
     }
 }
 
+// ---------------------------------------------------------------------------
+// 원작 자료 파일 넣기 (v4.40.0): txt, md, html, epub, docx and pdf, read inside the browser. Nothing is uploaded.
+// ---------------------------------------------------------------------------
+
+const SOURCE_FILE_TYPES = '.txt,.md,.markdown,.html,.htm,.xhtml,.epub,.docx,.pdf';
+const SOURCE_FILE_MAX = 50 * 1024 * 1024;
+// longer than this (characters), a file asks whether only the parts about the character should go in
+const SOURCE_FILE_LONG = 60000;
+
+// the most used characters of each language: the wrong decoding gives rare ones, not these
+const COMMON_CHARS = {
+    'euc-kr': '이다는을가에의고하지은를도한서로기나사그라어리만아자있었했것게들니면수보',
+    shift_jis: 'のにはをたがでてとしれさるいなもかっらこりあうくんまだよそきすつどせおけ',
+    gb18030: '的一是了我不在人有他这个上们来到时大地为子中你说生国年着就那和要她出也得',
+    big5: '的一是了我不在人有他這個上們來到時大地為子中你說生國年著就那和要她出也得',
+};
+
+/** Text of a plain file. Old Korean, Japanese and Chinese files are not UTF-8, so the best reading is picked. */
+function decodeTextFile(bytes) {
+    const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    if (b[0] === 0xFF && b[1] === 0xFE) return new TextDecoder('utf-16le').decode(b);
+    if (b[0] === 0xFE && b[1] === 0xFF) return new TextDecoder('utf-16be').decode(b);
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { /* an older encoding */ }
+    // a UTF-8 file with a few damaged bytes is still UTF-8
+    const plain = new TextDecoder('utf-8').decode(b);
+    const odd = [...plain].filter(c => c > '\u007f');
+    if (odd.filter(c => c === '\uFFFD').length * 10 < odd.length) return plain;
+    let best = { score: 0.08, name: 'windows-1252' }; // none of the four fits: an old Western file
+    for (const [name, common] of Object.entries(COMMON_CHARS)) {
+        const letters = [...new TextDecoder(name).decode(b.subarray(0, 60000))].filter(c => c > '\u007f');
+        const set = new Set(common);
+        const broken = letters.filter(c => c === '\uFFFD').length;
+        const score = (letters.filter(c => set.has(c)).length - broken * 3) / (letters.length || 1);
+        if (score > best.score) best = { score, name };
+    }
+    return new TextDecoder(best.name).decode(b);
+}
+
+/** The files inside a zip (epub and docx are zips): name → () => Promise<Uint8Array>. */
+function readZip(buffer) {
+    const v = new DataView(buffer);
+    const bytes = new Uint8Array(buffer);
+    let end = buffer.byteLength - 22;
+    while (end >= 0 && v.getUint32(end, true) !== 0x06054b50) end--;
+    if (end < 0) throw new Error('파일이 깨졌거나 형식이 달라요');
+    const out = new Map();
+    let at = v.getUint32(end + 16, true);
+    for (let n = v.getUint16(end + 10, true); n > 0 && v.getUint32(at, true) === 0x02014b50; n--) {
+        const method = v.getUint16(at + 10, true);
+        const size = v.getUint32(at + 20, true);
+        const nameLen = v.getUint16(at + 28, true);
+        const local = v.getUint32(at + 42, true);
+        const name = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLen));
+        out.set(name, async () => {
+            const from = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
+            const data = bytes.subarray(from, from + size);
+            if (method === 0) return data;
+            if (method !== 8) throw new Error('이 방식으로 압축한 파일은 읽을 수 없어요');
+            return new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+        });
+        at += 46 + nameLen + v.getUint16(at + 30, true) + v.getUint16(at + 32, true);
+    }
+    return out;
+}
+
+/** "a/b/../c.html" → "a/c.html" */
+function zipPath(base, href) {
+    const out = [];
+    for (const p of [...base.split('/').slice(0, -1), ...decodeTitle(href.split('#')[0]).split('/')]) {
+        if (p === '..') out.pop();
+        else if (p && p !== '.') out.push(p);
+    }
+    return out.join('/');
+}
+
+/** Whole page of a book: no menu rules, and no readings printed above kanji. */
+function bookHtmlText(html) {
+    // XHTML may close an empty tag in itself (<title/>); read as HTML, that would swallow the rest of the page
+    const doc = new DOMParser().parseFromString(html.replace(/<(title|script|style|a|p|div|span|b|i|em|strong|textarea|iframe)\b([^<>]*)\/>/gi, '<$1$2></$1>'), 'text/html');
+    doc.querySelectorAll('script, style, noscript, svg, rt, rp').forEach(e => e.remove());
+    return nodeToText(doc.body || doc.documentElement);
+}
+
+async function epubText(buffer) {
+    const zip = readZip(buffer);
+    const read = async (name) => { const f = zip.get(name); return f ? new TextDecoder().decode(await f()) : ''; };
+    const attr = (tag, name) => tag.match(new RegExp('\\s' + name + '\\s*=\\s*["\']([^"\']*)["\']', 'i'))?.[1] || '';
+    const opfName = attr((await read('META-INF/container.xml')).match(/<(?:\w+:)?rootfile\b[^>]*>/i)?.[0] || '', 'full-path');
+    const opf = await read(opfName);
+    const items = new Map([...opf.matchAll(/<(?:\w+:)?item\s[^>]*>/gi)].map(m => [attr(m[0], 'id'), m[0]]));
+    const pages = [...opf.matchAll(/<(?:\w+:)?itemref\b[^>]*>/gi)].map(m => items.get(attr(m[0], 'idref'))).filter(Boolean)
+        .filter(x => !/\bnav\b/.test(attr(x, 'properties'))).map(x => zipPath(opfName, decodeEntities(attr(x, 'href'))));
+    const out = [];
+    for (const p of pages) out.push(bookHtmlText(await read(p)));
+    const text = out.filter(Boolean).join('\n\n');
+    if (text.length < 100 && zip.has('META-INF/encryption.xml')) throw new Error('복사 방지가 걸린 책이라 읽을 수 없어요');
+    return text;
+}
+
+async function docxText(buffer) {
+    const part = readZip(buffer).get('word/document.xml');
+    if (!part) throw new Error('워드 문서가 아니에요');
+    const xml = new TextDecoder().decode(await part());
+    return xml.split(/<\/w:p>/).map(p => [...p.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<w:(tab|br|cr)(?:\s[^>]*)?\/>/g)]
+        .map(m => (m[2] ? (m[2] === 'tab' ? ' ' : '\n') : decodeEntities(m[1]))).join('')).join('\n').trim();
+}
+
+/** SillyTavern carries a pdf reader. */
+async function pdfText(file) {
+    let utils = null;
+    try { utils = await import('../../../utils.js'); } catch { /* told below */ }
+    if (typeof utils?.extractTextFromPDF !== 'function') throw new Error('지금 쓰는 실리태번에서는 pdf를 읽을 수 없어요. 글을 복사해서 붙여넣어 주세요');
+    return String(await utils.extractTextFromPDF(file) || '');
+}
+
+async function readSourceFile(file) {
+    const ext = String(file.name).toLowerCase().split('.').pop();
+    if (file.size > SOURCE_FILE_MAX) throw new Error('파일이 너무 커요 (50MB까지)');
+    if (!SOURCE_FILE_TYPES.split(',').includes('.' + ext)) throw new Error('읽을 수 없는 형식이에요');
+    let text;
+    if (ext === 'pdf') text = await pdfText(file);
+    else {
+        const buf = await file.arrayBuffer();
+        if (ext === 'epub') text = await epubText(buf);
+        else if (ext === 'docx') text = await docxText(buf);
+        else { text = decodeTextFile(buf); if (/^x?html?$/.test(ext)) text = bookHtmlText(text); }
+    }
+    text = String(text).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\u0000/g, '').replace(/[ \t\u3000]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
+    if (!text) throw new Error(ext === 'pdf' ? '글자가 없어요. 그림으로 된 pdf는 읽을 수 없어요' : '읽은 글이 없어요');
+    return text;
+}
+
+/** Only the paragraphs that name the character, each with one before and two after it. Cuts are marked with "…". */
+function aroundNames(text, names, before = 1, after = 2) {
+    const want = names.map(n => n.trim().toLowerCase()).filter(Boolean);
+    const lines = text.split('\n').filter(l => l.trim()).flatMap(l => (l.length > 3000 ? l.match(/[\s\S]{1,800}(?:[.!?。！？…]["'”’」』)]*\s*|$)|[\s\S]{1,800}/g) : [l]));
+    const keep = new Set();
+    lines.forEach((l, i) => {
+        const low = l.toLowerCase();
+        if (want.some(n => low.includes(n))) for (let k = Math.max(0, i - before); k <= Math.min(lines.length - 1, i + after); k++) keep.add(k);
+    });
+    const out = [];
+    let last = -1;
+    for (const i of [...keep].sort((a, b) => a - b)) {
+        if (i > last + 1) out.push('…');
+        out.push(lines[i]);
+        last = i;
+    }
+    if (out.length && last < lines.length - 1) out.push('…');
+    return out.join('\n');
+}
+
+/** A whole novel is mostly about other people. Returns the text to use, or null when the creator cancels. */
+async function pickFromLongFile(name, text, names) {
+    const c = ctx();
+    if (text.length <= SOURCE_FILE_LONG || !c.callGenericPopup) return text;
+    let guess = names.join(', ');
+    let warn = '';
+    for (;;) {
+        const typed = await c.callGenericPopup(`<h3 class="bt-long-name">${escapeHtml(name)}</h3><p>${text.length.toLocaleString()}자로 길어요. 아래 이름이 나오는 부분만 앞뒤 문단과 함께 넣을게요. 별명이나 성만 부르는 이름도 쉼표로 적어 주세요.</p><p>비워 두면 전부 넣어요. 길수록 AI가 자세한 장면을 놓치기 쉬워요.</p>${warn ? `<p><b>${escapeHtml(warn)}</b></p>` : ''}`, c.POPUP_TYPE.INPUT, guess, { okButton: '넣기', cancelButton: '취소' });
+        if (typeof typed !== 'string') return null;
+        const list = typed.split(/[,，、\n]/).map(x => x.trim()).filter(Boolean);
+        if (!list.length) return text;
+        const part = aroundNames(text, list);
+        if (part) return part;
+        guess = typed;
+        warn = '이 이름은 파일에 안 나와요. 다르게 적거나 비워 주세요.';
+    }
+}
+
+async function onSourceFiles(files) {
+    if (!files.length) return;
+    if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
+    const char = getCurrentCharacter();
+    if (!char) { btError('캐릭터 채팅을 먼저 열어주세요'); return; }
+    running = true;
+    updateRunState();
+    const chunks = [];
+    const failed = [];
+    const notes = [];
+    try {
+        const cd = await loadCharData(char);
+        const names = [...new Set([cd.names?.ko, cd.names?.ja, cd.names?.zh, cd.names?.en, char.name].map(x => String(x || '').trim()).filter(Boolean))];
+        const have = String(isOpenChar(char) ? $id('reftext').value : cd.refText || '');
+        for (const file of files) {
+            setStatus(`📥 ${file.name} 읽는 중…`);
+            try {
+                const all = await readSourceFile(file);
+                const text = await pickFromLongFile(file.name, all, names);
+                if (text === null) { notes.push(`${file.name}: 넣지 않았어요`); continue; }
+                const chunk = `===== 출처: ${file.name} =====\n${text}`;
+                if (have.includes(chunk) || chunks.includes(chunk)) { notes.push(`${file.name}: 이미 들어 있어요`); continue; }
+                chunks.push(chunk);
+                notes.push(`${file.name}: ${text.length.toLocaleString()}자${text.length < all.length ? ` (전체 ${all.length.toLocaleString()}자 중 이름이 나오는 부분)` : ''}`);
+            } catch (e) {
+                console.warn(LOG, 'file failed', file.name, e);
+                failed.push(`${file.name}: ${/[가-힣]/.test(e?.message) ? e.message : '파일이 깨졌거나 읽을 수 없는 형식이에요'}`);
+            }
+        }
+        await putReference(char, chunks, true);
+    } finally {
+        running = false;
+        updateRunState();
+    }
+    setStatus([`${failed.length ? '⚠️' : '✅'} 파일 ${chunks.length}개를 원작 자료에 붙였어요`, ...notes, ...failed.map(x => `못 읽음 · ${x}`)].join('\n'));
+    if (failed.length) toastr.warning(`${failed.length}개 파일을 읽지 못했어요. 아래 상태창을 확인해 주세요.`);
+    else if (chunks.length) toastr.success('파일을 원작 자료에 넣었어요');
+}
+// ---------------------------------------------------------------------------
+// 중국 위키 읽기 (v4.40.0): 萌娘百科, 百度百科, BWIKI, 灰机wiki, PRTS and Chinese Wikipedia.
+// Sites that give out the page source are read directly. The others refuse the SillyTavern server, so like pixiv
+// they go through the reader r.jina.ai, called from the browser.
+// ---------------------------------------------------------------------------
+
+// host → where index.php lives on that site ('' = no page source, reader only)
+const ZH_WIKIS = [
+    [/(^|\.)moegirl\.org(\.cn)?$/, () => ''],
+    [/^baike\.baidu\.com$/, () => ''],
+    [/^wiki\.biligame\.com$/, (u) => `/${u.pathname.split('/')[1]}/index.php`],
+    [/(^|\.)huijiwiki\.com$/, () => '/index.php'],
+    [/(^|\.)prts\.wiki$/, () => '/index.php'],
+    [/^zh(\.m)?\.wikipedia\.org$/, () => '/w/index.php'],
+];
+const zhWiki = (u) => ZH_WIKIS.find(([re]) => re.test(u.hostname)) || null;
+
+/** Page name out of the address, decoded. */
+function zhTitle(u) {
+    const t = u.searchParams.get('title');
+    if (t) return t.replace(/_/g, ' ');
+    const p = u.pathname.split('/').filter(Boolean);
+    if (u.hostname === 'baike.baidu.com') return decodeTitle(p[1] || '');
+    if (u.hostname === 'wiki.biligame.com' || /^(wiki|w|zh(-[a-z]+)?|index\.php)$/i.test(p[0] || '')) p.shift();
+    return decodeTitle(p.join('/')).replace(/_/g, ' ');
+}
+
+/** -{zh-hans:简;zh-hant:繁}- → the simplified one; -{text}- → text */
+const zhVariant = (s) => String(s).replace(/-\{([^{}]*?)\}-/g, (_, inner) => {
+    const body = inner.replace(/^[A-Z|]*\|/, '');
+    const pick = body.match(/zh-(?:hans|cn)\s*:\s*([^;]*)/i) || body.match(/zh(?:-[a-z]+)?\s*:\s*([^;]*)/i);
+    return pick ? pick[1].trim() : body;
+});
+
+async function fetchZhRaw(u, index, title, depth = 0) {
+    const raw = await visit(`${u.origin}${index}?title=${encodeURIComponent(title)}&action=raw`, false);
+    const to = raw.match(/^\s*#(?:REDIRECT|重定向)\s*:?\s*\[\[([^\]|#]+)/i);
+    if (to && depth < 1) return fetchZhRaw(u, index, to[1].trim(), depth + 1);
+    if (looksBlocked(raw) || /^\s*<(!doctype|html)/i.test(raw)) throw new Error('raw not available');
+    const text = cleanWikitext(zhVariant(raw));
+    if (text.length < 200) throw new Error('raw too short');
+    return `# ${title}\n\n${text}`;
+}
+
+const ZH_TAIL = /^##?\s*(?:注释|註釋|注释与外部链接|注释及外部链接|注释和外部链接|注释与引用|参考资料|參考資料|参考文献|參考文獻|外部链接|外部連結|外部链接与注释|延伸阅读|延伸閱讀|脚注|腳註)[^\n]*$/m;
+const ZH_JUNK = /^(?:播报|编辑|收藏|查看|讨论|上传视频|展开|折叠|.{0,20}图册|.{0,20}(?:概述图|词条图片)(?:（\d+张）)?|[|\s]*\||.*(?:欢迎您?参与完善本条目|协助编辑本条目|编辑前请阅读|萌娘百科祝您|请不要在人物历程等相关内容中悬挂此模板|存在需要长期更新的内容).*)$/;
+
+/** Markdown of a Chinese wiki page from the reader → plain text without notes, links, pictures and site notices. */
+function cleanZhArticle(md) {
+    let s = jinaBody(md).replace(/\r/g, '');
+    s = s
+        .replace(/!\[[^\]]*\]\((?:[^()]|\([^)]*\))*\)/g, '')
+        .replace(/\[\\\[[^\]]*\\\]\]\((?:[^()]|\([^)]*\))*\)/g, '')   // [\[2\]](…#cite_note)
+        .replace(/\[([^\[\]]*)\]\((?:[^()]|\([^)]*\))*\)/g, '$1')
+        .replace(/\[([^\[\]]*)\]\((?:[^()]|\([^)]*\))*\)/g, '$1')         // a link inside a link
+        .replace(/^(?![|\s])(.{1,60})\n(?:=+|-{3,})\s*$/gm, '## $1')
+        .replace(/\\\[(?:\d+(?:[-,，]\d+)*|注\s*\d+)\\\]/g, '')
+        .replace(/\*\*/g, '')
+        .replace(/\\([\[\]*_#|~\\])/g, '$1');
+    const box = s.search(/^基本资料\s*$/m); // menus and notices stand above the profile box, the article starts with it
+    if (box > 0 && box < 6000) s = s.slice(box);
+    const cut = s.search(ZH_TAIL);
+    if (cut > 0) s = s.slice(0, cut);
+    s = s.replace(/\|(?:\s*:?-{3,}:?\s*\|)+/g, '|');
+    const lines = s.split('\n').map(l => l.replace(/[ \t\u00a0]+/g, ' ').trim()).filter(l => !ZH_JUNK.test(l));
+    return zhProfileLines(lines)
+        .filter((l, i, a) => l || (a[i - 1] ?? '') !== '')
+        .join('\n').trim();
+}
+
+const ZH_PROFILE = new Set('本名 别号 別號 发色 髮色 瞳色 身高 体重 體重 年龄 年齡 生日 星座 血型 声优 聲優 配音 萌点 萌點 出身地区 出身地區 活动范围 活動範圍 画师 畫師 代表色 物种 生肖 所属团体 所屬團體 个人状态 相关人士 亲属或相关人 亲属 种族 三围 性别 职业 能力 武器 爱好 喜欢 讨厌 出生 国籍 阵营 称号 中文名 外文名 别名 登场作品 饰演'.split(' '));
+
+/** The profile box comes as one word per line ("身高", blank, "158cm"): put each pair on one line, drop empty ones. */
+function zhProfileLines(lines) {
+    const out = [];
+    for (let i = 0; i < lines.length; i++) {
+        if (!ZH_PROFILE.has(lines[i])) { out.push(lines[i]); continue; }
+        const val = [];
+        let k = i + 1;
+        while (k < lines.length && !lines[k]) k++;
+        while (k < lines.length && lines[k] && !ZH_PROFILE.has(lines[k]) && lines[k].length < 120 && !lines[k].startsWith('#')) val.push(lines[k++]);
+        if (val.length) { out.push(`${lines[i]}: ${val.join(' ')}`); i = k - 1; }
+    }
+    return out;
+}
+
+async function fetchZhReader(u, title) {
+    const text = cleanZhArticle(await jinaRead(u.href));
+    if (text.length < 200) throw new Error('article too short');
+    return text.startsWith('# ') ? text : `# ${title}\n\n${text}`;
+}
+
+async function fetchZhWiki(u) {
+    const index = zhWiki(u)[1](u);
+    const title = zhTitle(u);
+    for (const [label, run] of [['raw', index && title ? () => fetchZhRaw(u, index, title) : null], ['reader', () => fetchZhReader(u, title)]]) {
+        if (!run) continue;
+        try { return await run(); } catch (e) { console.warn(LOG, `zh wiki ${label} failed`, e); }
+    }
+    return htmlToText(await visit(u.href), ['.mw-parser-output', '.J-lemma-content', '.main-content']);
+}
 // ---------------------------------------------------------------------------
 // AI request log (v4.5): the last few requests exactly as sent, so the creator can check
 // what the grader actually read. Kept in memory only (gone after a reload); API keys are
@@ -1380,7 +1707,7 @@ async function selectPresetByName(name) {
     } catch (e) { console.warn(LOG, '/preset failed, trying the preset manager', e); }
     const pm = await presetManager();
     const v = pm?.findPreset?.(name);
-    if (v === undefined || v === null || v === -1) throw new Error(`프리셋 “${name}”을 찾지 못했어요`);
+    if (v === undefined || v === null || v === -1) throw new Error(`프리셋 “${name}”${josa(name, '을/를')} 찾지 못했어요`);
     pm.selectPreset(v);
 }
 
@@ -1949,7 +2276,7 @@ function resolveEvalRange(from, to) {
     const cb = Math.max(0, Math.min(last, b));
     const { part } = evalSlice(0, { from: ca, to: cb });
     if (!part.some(x => !x.m.is_user)) return { error: `#${ca}~#${cb}에 봇 답장이 없어요. 범위를 넓혀 주세요.` };
-    const note = (ca !== a || cb !== b) ? `채팅 범위에 맞춰 #${ca}~#${cb}로 바꿨어요 (이 채팅은 #0~#${last})` : '';
+    const note = (ca !== a || cb !== b) ? `채팅 범위에 맞춰 #${ca}~#${cb}${josa(cb, '으로/로')} 바꿨어요 (이 채팅은 #0~#${last})` : '';
     return { from: ca, to: cb, note };
 }
 
@@ -2259,7 +2586,7 @@ async function benchScriptFor(char, cd, turns) {
     const cd2 = await loadCharData(char);
     cd2.bench = { script, turns, sheet: currentSheetKey(cd2), kind: botKind(cd2), scenario: getSettings().scenario, time: Date.now(), style: getSettings().userStyle, instr: String(getSettings().customInstruction || '').trim() };
     await saveCharData(char, cd2);
-    renderBenchNote(cd2);
+    if (isOpenChar(char)) renderBenchNote(cd2);
     toastr.info('기준 대본을 만들었어요. 다음 테스트부터 같은 대본으로 해서, 고치기 전후 점수를 공정하게 비교할 수 있어요.', '봇 테스터', { timeOut: 7000 });
     return script;
 }
@@ -2385,7 +2712,7 @@ async function runTest(turnsOverride, opts = {}) {
         if (keepA && !cd.runs.includes(keepA)) cd.runs.push(keepA);
         if (!opts.noBaseline && (!cd.abBaselineId || !cd.runs.some(r => r.id === cd.abBaselineId))) cd.abBaselineId = run.id;
         await saveCharData(char, cd);
-        renderAbPanel(cd);
+        if (isOpenChar(char)) renderAbPanel(cd);
 
         setStatus('✅ 테스트 완료');
         toastr.success('테스트 대화 완료!');
@@ -3191,7 +3518,7 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
             nsfwConfidenceNote: nsfwUsed ? (charData.nsfwProfile.result.confidence_note || null) : null,
             nsfwRequest: nsfwUsed ? (charData.nsfwRequest || null) : null,
         };
-        charData.history = [entry, ...arr(charData.history)].slice(0, 20);
+        charData.history = trimHistory([entry, ...arr(charData.history)]);
         if (langRow && !range) Object.assign(langRow, { overall: result.overall, fun: result.fun ?? null, summary: result.summary || '', error: '' });
         await saveCharData(char, charData);
         if (!canShow(char, '평가')) return entry;
@@ -3296,12 +3623,31 @@ function evalUserLines(n, range = null) {
     return evalSlice(n, range).part.filter(x => x.m.is_user).map(x => x.m.mes.replace(/\s+/g, ' ').trim());
 }
 
+// v4.40.0: 20 results were kept and the rest was lost. Now the newest keep everything and older ones keep their scores.
+const HIST_FULL = 30;
+const HIST_ALL = 300;
+
+/** An old result without its long texts: about 0.5 KB instead of 30. */
+function slimHistory(h) {
+    if (h.slim) return h;
+    const r = h.result || {};
+    const count = (v) => arr(r.criteria).filter(x => x.verdict === v).length;
+    return {
+        time: h.time, mode: h.mode, chatId: h.chatId, lang: h.lang, scriptKey: h.scriptKey, range: h.range, sheet: h.sheet, cardHash: h.cardHash, slim: true,
+        old: !!r.criteria && !isStrictMethod(r.method),
+        ...(Array.isArray(r.criteria) ? { n: { pass: count('pass'), partial: count('partial'), fail: count('fail') } } : {}),
+        result: { overall: r.overall, fun: r.fun ?? null, method: r.method, summary: truncate(String(r.summary || ''), 300) },
+    };
+}
+
+const trimHistory = (list) => arr(list).slice(0, HIST_ALL).map((h, i) => (i < HIST_FULL ? h : slimHistory(h)));
+
 /**
  * The latest earlier result that was measured the same way (same mode, sheet and test messages).
  * Returns [prevEntry, note] — note says why there is nothing to compare with.
  */
 function comparablePrev(history, entry) {
-    const list = arr(history).filter(h => h !== entry && h.time < entry.time);
+    const list = arr(history).filter(h => h !== entry && !h.slim && h.time < entry.time);
     if (!list.length) return [null, ''];
     const sheetOf = (h) => h.sheet || h.result?.sheet || (h.result?.criteria ? '?' : 'classic');
     const rangeOf = (h) => (h.range ? `${h.range.from}-${h.range.to}` : '');
@@ -3413,8 +3759,11 @@ ${guideCardHtml()}
         <textarea id="bt_urls" class="bt-input bt-mono" rows="3" aria-label="위키 링크" placeholder="https://namu.wiki/w/…&#10;https://dic.pixiv.net/a/…&#10;https://xxx.fandom.com/wiki/…"></textarea>
         <div class="bt-actions">
           <button type="button" id="bt_fetch" class="bt-btn bt-btn-primary">${ico('download')}<span>링크 불러오기</span></button>
+          <button type="button" id="bt_filepick" class="bt-btn">${ico('file-arrow-up')}<span>파일 넣기</span></button>
+          <input type="file" id="bt_srcfile" accept="${SOURCE_FILE_TYPES}" multiple hidden>
           ${toggle('append', '기존 자료에 이어붙이기')}
         </div>
+        <p class="bt-note">파일은 txt, md, html, epub, docx, pdf를 읽어요. 이 브라우저 안에서만 읽고, 늘 지금 자료 뒤에 붙여요.</p>
         <div class="bt-field-meta bt-src-meta"><span id="bt_refcount"></span></div>
         <textarea id="bt_reftext" class="bt-input bt-reftext" rows="6" aria-label="원작 자료" placeholder="불러온 위키 내용이 여기에 들어와요.&#10;수집이 막힌 사이트는 직접 복사해서 붙여넣어도 돼요."></textarea>
         <div class="bt-actions bt-actions-end">
@@ -3880,6 +4229,8 @@ function bindPanel() {
 
     // Source page
     $id('reftext').addEventListener('input', updateRefCount);
+    $id('filepick').addEventListener('click', () => $id('srcfile').click());
+    $id('srcfile').addEventListener('change', (ev) => { const files = [...ev.target.files]; ev.target.value = ''; onSourceFiles(files); });
     for (const id of ['urls', 'reftext', 'authornote', 'timepoint', 'timepast']) $id(id).addEventListener('change', () => saveSourceFromUI(false));
     $id('savesrc').addEventListener('click', () => saveSourceFromUI(true));
     bindCaehUI();
@@ -4456,7 +4807,7 @@ function updateRunState() {
     const run = $id('run');
     if (!run) return;
     updateStopUI();
-    for (const id of ['run', 'ask_send', 'evalchat', 'evalcard', 'fetch', 'buildprofile', 'autonames', 'diet_run', 'ref_diet', 'anchor_grab', 'anchor_pin', 'cont_run', 'nsfw_run', 'build_run', 'build_write', 'build_review', 'build_again', 'fact_redo']) {
+    for (const id of ['run', 'ask_send', 'evalchat', 'evalcard', 'fetch', 'filepick', 'build_drop', 'buildprofile', 'autonames', 'diet_run', 'ref_diet', 'anchor_grab', 'anchor_pin', 'cont_run', 'nsfw_run', 'build_run', 'build_write', 'build_review', 'build_again', 'fact_redo']) {
         $id(id)?.classList.toggle('disabled', running);
     }
     renderBuildProgress(); // v4.26.0: every 봇 만들기 button (lorebook, directions, replies, review, trial) follows the same lock
@@ -4577,6 +4928,23 @@ async function saveSourceFromUI(notify, who = null) {
     return data;
 }
 
+/** Puts fetched pages or files into the character's source text. */
+async function putReference(char, chunks, append) {
+    if (!chunks.length) return;
+    const joined = chunks.join('\n\n');
+    if (!isOpenChar(char)) { // another character was opened meanwhile
+        const data = await loadCharData(char);
+        const prev = String(data.refText || '').trim();
+        data.refText = append && prev ? `${prev}\n\n${joined}` : joined;
+        await saveCharData(char, data, { hand: ['refText'] });
+        return;
+    }
+    const prev = $id('reftext').value.trim();
+    $id('reftext').value = append && prev ? `${prev}\n\n${joined}` : joined;
+    updateRefCount();
+    await saveSourceFromUI(false);
+}
+
 async function onFetchClick() {
     if (running) return;
     const char = getCurrentCharacter();
@@ -4602,18 +4970,7 @@ async function onFetchClick() {
     running = false;
     updateRunState();
 
-    const joined = chunks.join('\n\n');
-    if (chunks.length && !isOpenChar(char)) { // another character was opened meanwhile
-        const data = await loadCharData(char);
-        const prev = String(data.refText || '').trim();
-        data.refText = $id('append').checked && prev ? `${prev}\n\n${joined}` : joined;
-        await saveCharData(char, data, { hand: ['refText'] });
-    } else if (chunks.length) {
-        const prev = $id('reftext').value.trim();
-        $id('reftext').value = $id('append').checked && prev ? `${prev}\n\n${joined}` : joined;
-        updateRefCount();
-        await saveSourceFromUI(false);
-    }
+    await putReference(char, chunks, $id('append').checked);
     if (failed.length) {
         setStatus(`⚠️ ${chunks.length}개 성공, ${failed.length}개 실패:\n${failed.join('\n')}`);
         toastr.warning(`일부 링크를 불러오지 못했어요 (${failed.length}개). 아래 상태창을 확인해 주세요.`);
@@ -4832,24 +5189,41 @@ async function copyText(text) {
     }
 }
 
-function renderHistory(history) {
+const HIST_PAGE = 20;
+
+/** What is left of an old result: scores and the summary. */
+function renderSlimResult(h) {
+    const r = h.result || {};
+    $id('result').innerHTML = `<section class="bt-card bt-report">
+        <p class="bt-report-when">${h.mode === 'card' ? '카드만 평가' : '대화 평가'}, ${escapeHtml(whenText(h.time))}</p>
+        <h3>예전 평가 기록</h3>
+        <div class="bt-report-scores">${scoreLineHtml(h.n ? '총점' : '원작 일치도', Math.max(0, Math.min(100, Number(r.overall) || 0)), '')}${r.fun !== null && r.fun !== undefined && r.fun !== '' ? scoreLineHtml('재미', Math.max(0, Math.min(100, Number(r.fun) || 0)), '', '') : ''}</div>
+        ${h.n ? `<p class="bt-note">통과 ${h.n.pass}개 · 부분 ${h.n.partial}개 · 실패 ${h.n.fail}개</p>` : ''}
+        ${r.summary ? `<div class="bt-prose">${prose(r.summary)}</div>` : ''}
+        <p class="bt-note">최근 ${HIST_FULL}개보다 오래된 기록은 점수와 요약만 남아요.</p>
+      </section>`;
+}
+
+function renderHistory(history, shown = HIST_PAGE) {
     const el = $id('history');
     if (!el) return;
     if (!history.length) { el.innerHTML = `<p class="bt-note">기록이 없어요.</p>`; return; }
     // results measured with the same test messages get the same 대본 number — only those compare fairly
     const keys = [...new Set([...history].reverse().filter(h => h.mode === 'chat' && h.scriptKey).map(h => h.scriptKey))];
-    el.innerHTML = `<p class="bt-note">같은 <b>대본</b> 번호끼리만 점수를 비교할 수 있어요. 대화가 다르면 같은 카드도 점수가 10점 넘게 흔들려요.</p>` + history.map((h, i) => {
+    el.innerHTML = `<p class="bt-note">같은 <b>대본</b> 번호끼리만 점수를 비교할 수 있어요. 대화가 다르면 같은 카드도 점수가 10점 넘게 흔들려요.</p>` + history.slice(0, shown).map((h, i) => {
         const sc = Number(h.result?.overall) || 0;
         const k = h.mode === 'chat' && h.scriptKey ? keys.indexOf(h.scriptKey) + 1 : 0;
         return `<button type="button" class="bt-hist-item" data-idx="${i}">
             <span class="bt-hist-score" style="color:${scoreColor(sc)}">${sc}<small>점</small></span>
             <span class="bt-hist-date">${escapeHtml(whenText(h.time))}</span>
-            <span class="bt-tag bt-tag-ghost">${h.mode === 'card' ? '카드' : k ? `대본 ${k}` : '대화'}</span>${h.lang && TEST_LANGS[h.lang] ? `<span class="bt-tag bt-tag-ghost">${TEST_LANGS[h.lang].label}</span>` : ''}${h.result?.criteria && !isStrictMethod(h.result.method) ? '<span class="bt-tag bt-tag-ghost">예전 채점</span>' : ''}
+            <span class="bt-tag bt-tag-ghost">${h.mode === 'card' ? '카드' : k ? `대본 ${k}` : '대화'}</span>${h.lang && TEST_LANGS[h.lang] ? `<span class="bt-tag bt-tag-ghost">${TEST_LANGS[h.lang].label}</span>` : ''}${h.old || (h.result?.criteria && !isStrictMethod(h.result.method)) ? '<span class="bt-tag bt-tag-ghost">예전 채점</span>' : ''}
         </button>`;
-    }).join('');
+    }).join('') + (history.length > shown ? `<div class="bt-actions"><button type="button" class="bt-btn bt-btn-sm" id="bt_hist_more">${ico('clock-rotate-left')}<span>예전 기록 ${history.length - shown}개 더 보기</span></button></div>` : '');
+    $id('hist_more')?.addEventListener('click', () => renderHistory(history, history.length));
     el.querySelectorAll('.bt-hist-item').forEach(item => item.addEventListener('click', () => {
         const i = Number(item.dataset.idx);
-        renderResult(history[i], ...comparablePrev(history, history[i]));
+        if (history[i].slim) renderSlimResult(history[i]);
+        else renderResult(history[i], ...comparablePrev(history, history[i]));
         scrollPanelTo($id('result'));
     }));
 }
@@ -5462,7 +5836,7 @@ function sanitizeProfile(p) {
     const c = p.personality?.canon;
     if (c) {
         // relationships stay (canon bonds like 선후배/라이벌) but romantic-shipping wording is removed
-        c.relationships = arr(c.relationships).filter(r => !hasShip(`${r?.name} ${r?.dynamic}`));
+        c.relationships = arr(c.relationships).filter(r => r && typeof r === 'object' && !hasShip(`${r?.name} ${r?.dynamic}`));
         c.behaviors = noShipList(c.behaviors);
     }
     if (p.notes) p.notes = stripShipping(p.notes);
@@ -5696,11 +6070,11 @@ function sanitizeVoiceResult(r) {
     if (p) {
         p.fanon_comment = stripShipping(p.fanon_comment);
         p.canon_comment = stripShipping(p.canon_comment);
-        p.ooc_moments = arr(p.ooc_moments).filter(o => !hasShip(`${o.problem} ${o.fix}`));
+        p.ooc_moments = arr(p.ooc_moments).filter(o => o && typeof o === 'object' && !hasShip(`${o.problem} ${o.fix}`));
     }
     r.summary = stripShipping(r.summary);
     r.compare_ko = stripShipping(r.compare_ko);
-    r.card_suggestions = arr(r.card_suggestions).filter(sg => !hasShip(`${sg.text} ${sg.reason}`));
+    r.card_suggestions = arr(r.card_suggestions).filter(sg => sg && typeof sg === 'object' && !hasShip(`${sg.text} ${sg.reason}`));
     // v4.9.2: text meant for the card never names the persona, also in results saved earlier
     const char = getCurrentCharacter();
     for (const sg of r.card_suggestions) if (typeof sg.text === 'string') sg.text = cardMacros(sg.text, char);
@@ -5782,7 +6156,8 @@ async function runVoiceCheck(setKey = 'ja_ko') {
         const samples = s.voiceSamples ? await generateVoiceSamples(versions, charData.__member) : {};
         const chatLog = s.voiceUseChat ? collectChatLog(Number(s.evalMessages) || 20) : '';
         const chatOpening = chatLog.trim() ? chatOpeningBlock(Number(s.evalMessages) || 20) : '';
-        if (!chatLog.trim() && !Object.keys(samples).length) {
+        const lines = Object.fromEntries(Object.entries(samples).filter(([, t]) => t && !t.startsWith('(생성 실패'))); // an error message is not something the bot said
+        if (!chatLog.trim() && !Object.keys(lines).length) {
             throw new Error('검증할 대사가 없어요. “샘플 대사 생성”을 켜거나 채팅을 먼저 진행해 주세요.');
         }
 
@@ -5792,7 +6167,7 @@ async function runVoiceCheck(setKey = 'ja_ko') {
         const fanon = prof.personality?.fanon || {};
         const card = truncate(collectCard(char), 6000);
         const note = charData.authorNote ? `[Creator's note — intentional AU / setting changes (do not deduct)]\n${charData.authorNote}` : '';
-        const sampleOf = (v) => samples[v] ? `[${v} sample lines (${VOICE_VERSIONS[v].lang}) — generated by the bot with its real settings]\n${samples[v]}` : '';
+        const sampleOf = (v) => lines[v] ? `[${v} sample lines (${VOICE_VERSIONS[v].lang}) — generated by the bot with its real settings]\n${lines[v]}` : '';
         const common = [
             'Every explanation must be in natural Korean that a Korean reader who is not fluent in the other language can understand. When you mention an English/Japanese word, add its Korean meaning in parentheses.',
             'Differences the creator marked as intentional (AU / 설정 변경) must not reduce scores.',
@@ -5893,7 +6268,7 @@ async function runVoiceCheck(setKey = 'ja_ko') {
             card_suggestions: overview.card_suggestions || [],
         });
         if (traits.length) {
-            const ts = scoreTraits(traits, overview.traits, [chatLog, ...Object.values(samples)].join('\n'));
+            const ts = scoreTraits(traits, overview.traits, [chatLog, ...Object.values(lines)].join('\n'));
             result.traits = ts.rows;
             result.trait_score = ts.score;
         }
@@ -6371,7 +6746,7 @@ function charWorldName(char) {
     return char?.data?.extensions?.world
         || char?.extensions?.world
         || (editorBelongsTo(char) ? (document.querySelector('#character_world')?.value || '') : '')
-        || worldNameCache[char.avatar]
+        || (char.shallow || !char.data?.extensions ? worldNameCache[char.avatar] : '') // a full card knows it: no name means it was unlinked
         || '';
 }
 
@@ -6403,7 +6778,7 @@ async function loadWorld(name) {
         if (d) return d;
     }
     const res = await fetch('/api/worldinfo/get', { method: 'POST', headers: c.getRequestHeaders(), body: JSON.stringify({ name }) });
-    if (!res.ok) throw new Error(`로어북 “${name}”을 불러오지 못했어요 (${res.status})`);
+    if (!res.ok) throw new Error(`로어북 “${name}”${josa(name, '을/를')} 불러오지 못했어요 (${res.status})`);
     return await res.json();
 }
 
@@ -7233,7 +7608,7 @@ function swipeTarget(typed) {
     if (String(typed ?? '').trim() !== '') {
         const n = Math.round(Number(typed));
         if (!Number.isInteger(n) || !chat[n]) return { error: `#${typed} 메시지가 이 채팅에 없어요` };
-        if (chat[n].is_user) return { error: `#${n}은 유저 메시지예요. 봇 답장 번호를 넣어 주세요.` };
+        if (chat[n].is_user) return { error: `#${n}${josa(n, '은/는')} 유저 메시지예요. 봇 답장 번호를 넣어 주세요.` };
         if (!ok(chat[n])) return { error: `#${n} 답장에는 스와이프가 2개 이상 없어요. 채팅에서 오른쪽 화살표로 다시 뽑은 뒤 해 주세요.` };
         return { n };
     }
@@ -7404,7 +7779,7 @@ ${dietCardHtml()}
 function renderDoctorLocal(stats, lint) {
     const el = $id('doc_local_view');
     if (!el) return;
-    const max = Math.max(1, ...stats.rows.map(r => r.tokens), stats.loreConstant);
+    const max = Math.max(1, ...stats.rows.map(r => r.tokens), stats.loreConstant, stats.loreTriggeredTokens);
     const row = (label, n, sub = '') => `<div class="bt-tokrow"><span class="bt-tokrow-label">${label}${sub ? `<small>${sub}</small>` : ''}</span><span class="bt-tokrow-bar"><i style="width:${Math.max(2, n / max * 100)}%"></i></span><span class="bt-tokrow-n">${n.toLocaleString()}</span></div>`;
     const rows = stats.rows.map(r => row(escapeHtml(r.label), r.tokens, r.permanent ? '' : '1회')).join('')
         + (stats.loreConstant ? row('상시 로어북', stats.loreConstant) : '')
@@ -7543,6 +7918,7 @@ async function runDoctorLocal(silent = false) {
     if (!char) { if (!silent) btError('1:1 캐릭터 채팅을 열어주세요'); return; }
     try {
         const stats = await analyzeTokens(char);
+        if (!isOpenChar(char)) return; // another character was opened meanwhile
         renderDoctorLocal(stats, lintCard(stats, ctx().name1));
         if (!silent) setStatus(`✅ 토큰·구조 검사 완료 — 항상 들어가는 토큰 ${stats.permanent.toLocaleString()}개`);
     } catch (e) {
@@ -8087,6 +8463,7 @@ async function renderCriteriaCard(cdIn) {
     if (!el) return;
     const char = getCurrentCharacter();
     const cd = cdIn || (char ? await loadCharData(char) : emptyCharData());
+    if (char && !isOpenChar(char)) return; // another character was opened meanwhile
     const items = arr(cd.criteria?.items).filter(x => !CRIT_DROPPED.includes(x.id));
     $id('crit_make').querySelector('span').textContent = items.some(x => x.src === 'canon') ? '자료로 기준표 다시 만들기' : '자료로 기준표 만들기';
     const reads = char ? sheetReads(cd, char.name) : 0;
@@ -9452,7 +9829,10 @@ const BUILD_LENS = { ref: '틀과 비슷하게', short: '더 짧게 (약 0.6배)
 const BUILD_SOURCES = [
     ['ref', '원작 자료'], ['know', 'AI가 아는 원작'], ['memo', '일부러 다르게 한 설정'], ['caeh', '캐해 방향'], ['voice', '말투 프로필'], ['cur', '지금 Description 살리기'],
 ];
-let buildResult = null;
+let buildResult = null; // the draft on screen, one of buildDrafts
+// v4.40.0: writing again adds a draft beside the others instead of replacing the only one
+const DRAFTS_MAX = 5;
+let buildDrafts = [];
 let buildProgress = null; // { title, steps, step, start, btn, timer } while a 봇 만들기 job runs (v4.14.1, v4.15.0)
 
 /** Full character object (SillyTavern may only hold a shallow copy until the character is opened). */
@@ -9652,6 +10032,17 @@ function fillBuildMust() {
     cb.checked = buildNsfwOn();
 }
 
+/** Saved drafts → [all, the one shown]. Before v4.40.0 a single draft was saved. */
+function openDrafts(saved, avatar) {
+    const list = (Array.isArray(saved?.list) ? saved.list : [saved]).filter(d => d?.text && d.avatar === avatar);
+    return [list, list[saved?.pick] || list[list.length - 1] || null];
+}
+
+/** What the writer is told about drafts that exist, so that another one is worth comparing. */
+function otherDraftsText(list) {
+    return list.slice(-3).map((d, i) => `Draft ${i + 1}${arr(d.engine).length ? `\nwhat drives the character: ${d.engine.join(' / ')}` : ''}\n${truncate(d.text, 1500)}`).join('\n\n');
+}
+
 async function fillBuildUI() {
     if (!$id('build_ref')) return;
     const s = getSettings();
@@ -9668,7 +10059,7 @@ async function fillBuildUI() {
     if (buildResult?.avatar !== char?.avatar) {
         const draft = char ? (await loadCharData(char)).buildDraft : null; // v4.18.0: an unused draft survives a switch or refresh
         if (getCurrentCharacter()?.avatar !== char?.avatar) return;
-        buildResult = draft?.text && draft.avatar === char.avatar ? draft : null;
+        [buildDrafts, buildResult] = openDrafts(draft, char?.avatar);
     }
     if (buildFactsView?.avatar !== char?.avatar) {
         if (factSaveTimer) await saveFactsNow();
@@ -10107,6 +10498,7 @@ async function runWrite() {
             : Math.round(tplTok * ({ ref: 1, short: 0.6, long: 1.5 }[len] || 1)) + (must.length + (nsfw ? 1 : 0)) * 120;
         const lostNsfw = !nsfw && m.useCur && hasNsfwPaste(m.cur, cd);
         const nsfwProfiles = nsfw ? buildNsfwProfiles(cd) : [];
+        const others = buildDrafts.filter(d => d.avatar === char.avatar);
         const asked = userAsked(cd, req);
         const userOff = !nsfw && !asked;
         const system = withCustom(userRules(userOff, [
@@ -10118,6 +10510,7 @@ async function runWrite() {
             nsfw ? buildNsfwRule() : BUILD_NO_NSFW_RULE,
             'CONTENT: ONLY from the [Fact sheet] — the creator checked every line in it. Lines marked (inferred) or (recalled by the AI) may be used; list each (inferred) one you used in <guessed>, and also each fan-interpretation line. Do not add facts that are not in the sheet, not even canon you know; if the format needs something the sheet lacks, list it in <missing> instead. Showing a pattern from the sheet in a new everyday moment, gesture or sample line is not a new fact: do that freely. The creator\'s own lines and notes override canon.',
             BUILD_WRITE_RULES,
+            others.length ? 'ANOTHER DRAFT: the creator already has the drafts under [Drafts already written] and wants a different one to choose from. Same facts, same chosen direction, same format; but come at the character from another true side: other facts first, other everyday moments, other sentences and sample lines. Never bend a fact or the personality only to be different, and never mention the other drafts.' : '',
             chosenDirectionBlock(cd),
             pickedRepliesBlock(cd),
             funStyleBlock({ samples: true }), // v4.17.0: the saved reference style now guides new bots too
@@ -10137,6 +10530,7 @@ async function runWrite() {
             '<description>', 'the full Description text', '</description>',
         ].filter(Boolean).join('\n'), { asked }), 'diet');
         const prompt = [
+            others.length ? `[Drafts already written — do not repeat their moments, sample lines or wording]\n${otherDraftsText(others)}` : '',
             fmtText ? `[Reference description — FORMAT ONLY, do not use its content]\n${truncate(fmtText, 9000)}` : '',
             `[Character to write: ${char.name}]`,
             timePointBlock(cd),
@@ -10165,15 +10559,16 @@ async function runWrite() {
             engine: tagLines(raw, 'engine'), splitLore: lore, dir: pickedDirTitle(cd),
             before: m.cur.trim() ? await countTokens(m.cur).catch(() => 0) : 0, after,
             checks: buildChecks(text, { ...checkOpts, userName: ctx().name1, tok: after }),
-            review: null, view: 'orig',
+            review: null, view: 'orig', no: Math.max(0, ...others.map(d => d.no || 1)) + 1,
         };
+        buildDrafts = [...others, buildResult].slice(-DRAFTS_MAX);
         await saveBuildDraft(buildResult);
         endBuildProgress();
         setBuildFold('build_facts', true);
         setBuildFold('build_dir', true);
         renderBuildResult();
         setStatus('✅ Description을 만들었어요 — 확인 후 넣어 주세요');
-        toastr.success('Description을 만들었어요. 확인한 뒤 넣어 주세요.');
+        toastr.success(others.length ? `초안 ${buildResult.no}${josa(buildResult.no, '을/를')} 만들었어요. 먼저 쓴 초안도 그대로 있어요.` : 'Description을 만들었어요. 확인한 뒤 넣어 주세요.');
         scrollPanelTo($id('build_result'));
     } catch (e) {
         buildFail(e, 'Description 쓰기 실패', runWrite);
@@ -10235,15 +10630,42 @@ async function runReview() {
     }
 }
 
-/** Keeps the written draft with the character until it is put into the card (v4.18.0). null clears it. */
+/** Keeps the written drafts with the character until one is put into the card (v4.18.0, several since v4.40.0). null clears them. */
 async function saveBuildDraft(r, avatar = r?.avatar) {
     const char = { avatar };
+    const list = buildDrafts.filter(d => d.avatar === avatar); // before waiting: opening another character replaces buildDrafts
     const cd = await loadCharData(char);
-    cd.buildDraft = r ? structuredClone(r) : null;
+    cd.buildDraft = r ? structuredClone({ list: list.includes(r) ? list : [r], pick: Math.max(0, list.indexOf(r)) }) : null;
     await saveCharData(char, cd, { hand: ['buildDraft'] });
 }
 
 // --- result ---
+
+const draftText = (d) => (d.view === 'fixed' && d.review?.fixed) || d.text;
+const draftName = (d) => `초안 ${d.no || 1}`;
+
+/** Buttons to switch between drafts, and what sets them apart. Nothing while there is only one. */
+function draftsHtml(r) {
+    if (buildDrafts.length < 2) return '';
+    const tokOf = (d) => (d.view === 'fixed' && d.review?.fixed ? d.review.tok : d.after) || 0;
+    const badOf = (d) => arr(d.view === 'fixed' && d.review?.fixed ? d.review.checks : d.checks).filter(c => !c.ok).length;
+    return `<div class="bt-seg bt-out-seg" role="group" aria-label="초안 고르기">${buildDrafts.map((d, i) => `<button type="button" class="bt-seg-item${d === r ? ' active' : ''}" data-draft="${i}" aria-pressed="${d === r}">${draftName(d)}${d.applied ? '<small>넣음</small>' : ''}</button>`).join('')}</div>
+        <details class="bt-disclosure bt-disclosure-sm"${draftsOpen ? ' open' : ''} id="bt_build_cmp"><summary><span>초안 ${buildDrafts.length}개 한눈에 비교</span>${ico('chevron-down')}</summary><div class="bt-out-notes">${buildDrafts.map(d => `<h5>${draftName(d)} · ${tokOf(d).toLocaleString()} 토큰${badOf(d) ? ` · 확인할 것 ${badOf(d)}개` : ''}</h5>
+          <p class="bt-note">${escapeHtml([d.dir ? `캐해: ${d.dir}` : '', d.refName].filter(Boolean).join(' · '))}</p>${arr(d.engine).length ? renderList(d.engine) : ''}`).join('')}</div></details>`;
+}
+let draftsOpen = false;
+
+async function removeDraft(r) {
+    if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
+    const c = ctx();
+    if (c.callGenericPopup && !saidYes(await c.callGenericPopup(`${draftName(r)}${josa(draftName(r), '을/를')} 지울까요? 되돌릴 수 없어요.`, c.POPUP_TYPE.CONFIRM))) return;
+    if (running || !buildDrafts.includes(r)) return;
+    const at = buildDrafts.indexOf(r);
+    buildDrafts = buildDrafts.filter(d => d !== r);
+    buildResult = buildDrafts[Math.min(at, buildDrafts.length - 1)] || null;
+    await saveBuildDraft(buildResult, r.avatar);
+    renderBuildResult();
+}
 
 function renderBuildResult() {
     const el = $id('build_result');
@@ -10253,7 +10675,7 @@ function renderBuildResult() {
     if (!r) { el.innerHTML = ''; return; }
     const rv = r.review;
     const useFixed = !!(rv?.fixed && r.view === 'fixed');
-    const text = useFixed ? rv.fixed : r.text;
+    const text = draftText(r);
     const tok = useFixed ? rv.tok : r.after;
     const checks = arr(useFixed ? rv.checks : r.checks);
     const bad = checks.filter(c => !c.ok).length;
@@ -10261,16 +10683,19 @@ function renderBuildResult() {
     const otherDir = r.dir !== undefined && r.dir !== nowDir;
     el.innerHTML = `
       <section class="bt-card bt-build-out">
-        <div class="bt-out-head"><h4>새 Description</h4><span class="bt-step-meta">${r.before ? `${r.before.toLocaleString()} → ` : ''}<b>${(tok || 0).toLocaleString()}</b> 토큰</span></div>
+        <div class="bt-out-head"><h4>${buildDrafts.length > 1 ? draftName(r) : '새 Description'}</h4><span class="bt-step-meta">${r.before ? `${r.before.toLocaleString()} → ` : ''}<b>${(tok || 0).toLocaleString()}</b> 토큰</span></div>
+        ${draftsHtml(r)}
         <dl class="bt-made">${r.dir !== undefined ? `<dt>캐해</dt><dd>${r.dir ? escapeHtml(r.dir) : '고르지 않음'}</dd>` : ''}<dt>틀</dt><dd>${escapeHtml(r.refName)}${r.refTok ? ` <small>${r.refTok.toLocaleString()} 토큰</small>` : ''}</dd></dl>
-        ${otherDir ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} 지금 고른 캐해는 <b>${escapeHtml(nowDir || '없음')}</b>이에요. 그걸로 바꾸려면 <b>다시 쓰기</b>를 눌러 주세요.</p>` : ''}
+        ${otherDir ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} 지금 고른 캐해는 <b>${escapeHtml(nowDir || '없음')}</b>${josa(nowDir || '없음', '이에요/예요')}. 그걸로 보려면 <b>다른 초안 쓰기</b>를 눌러 주세요.</p>` : ''}
         ${rv?.fixed ? `<div class="bt-seg bt-out-seg" role="group" aria-label="볼 글 고르기"><button type="button" class="bt-seg-item${useFixed ? '' : ' active'}" data-view="orig" aria-pressed="${!useFixed}">처음 쓴 글</button><button type="button" class="bt-seg-item${useFixed ? ' active' : ''}" data-view="fixed" aria-pressed="${useFixed}">고친 글</button></div>` : ''}
         <pre class="bt-paste bt-diet-out bt-out-text" tabindex="0">${escapeHtml(text)}</pre>
         <div class="bt-actions bt-out-tools">
           <button type="button" class="bt-btn bt-btn-sm" id="bt_build_copy">${ico('copy')}<span>복사</span></button>
-          <button type="button" class="bt-btn bt-btn-sm" id="bt_build_again">${ico('rotate-right')}<span>다시 쓰기</span></button>
+          <button type="button" class="bt-btn bt-btn-sm" id="bt_build_again">${ico('plus')}<span>다른 초안 쓰기</span></button>
           <button type="button" class="bt-btn bt-btn-sm" id="bt_build_review">${ico('magnifying-glass-chart')}<span>${rv ? '다시 검수' : '검수하기'}</span></button>
+          ${buildDrafts.length > 1 ? `<button type="button" class="bt-btn bt-btn-sm" id="bt_build_drop">${ico('trash')}<span>이 초안 지우기</span></button>` : ''}
         </div>
+        <p class="bt-note"><b>다른 초안 쓰기</b>는 AI를 1번 불러서 다른 장면과 문장으로 하나 더 써요. ${buildDrafts.length >= DRAFTS_MAX ? `초안은 ${DRAFTS_MAX}개까지라 더 쓰면 <b>${draftName(buildDrafts[0])}</b>${josa(draftName(buildDrafts[0]), '이/가')} 지워져요.` : '지금 초안은 그대로 남아요.'}</p>
         ${r.guessed.length ? `<div class="bt-build-flag warn"><b>${ico('circle-exclamation')} 추측·팬덤 해석으로 쓴 것</b>${renderList(r.guessed)}<small>원작과 맞는지 꼭 확인해 주세요.</small></div>` : ''}
         ${rv ? `<div class="bt-build-review${rv.issues.length ? ' warn' : ''}"><b>${ico(rv.issues.length ? 'magnifying-glass-chart' : 'circle-check')} ${rv.from === 'trial' ? '장면 시험' : '검수'} ${rv.issues.length ? `· 고친 곳 ${rv.issues.length}개` : '· 고칠 곳 없음'}</b>${rv.issues.length && rv.from !== 'trial' ? renderList(rv.issues) : ''}</div>` : ''}
         ${trialHtml(r.trial)}
@@ -10291,7 +10716,15 @@ function renderBuildResult() {
     bindTrialIntro(el, 'build');
     el.querySelector('[data-act="replay"]')?.addEventListener('click', () => runTrial('build', { replay: true }));
     $id('build_again').addEventListener('click', runWrite);
-    el.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => { r.view = b.dataset.view; renderBuildResult(); }));
+    $id('build_drop')?.addEventListener('click', () => removeDraft(r));
+    $id('build_cmp')?.addEventListener('toggle', (e) => { draftsOpen = e.target.open; });
+    el.querySelectorAll('[data-draft]').forEach(b => b.addEventListener('click', () => {
+        if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; } // the job belongs to the draft on screen
+        buildResult = buildDrafts[Number(b.dataset.draft)] || r;
+        renderBuildResult();
+        saveBuildDraft(buildResult);
+    }));
+    el.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => { r.view = b.dataset.view; renderBuildResult(); if (!running) saveBuildDraft(r); }));
     $id('build_apply').addEventListener('click', async () => {
         if (r.lostNsfw) {
             const c = ctx();
@@ -10303,7 +10736,7 @@ function renderBuildResult() {
         const ok = await applyReplace({ kind: 'field', field: 'description', label: 'Description' }, text, { tag: '새로 쓴', noun: '새 Description', note: `틀: ${r.refName} (형식만)${useFixed ? ' · 고친 판' : ''}` });
         if (ok) {
             const b = $id('build_apply');
-            await saveBuildDraft(null, r.avatar);
+            if (buildDrafts.length > 1) { for (const d of buildDrafts) d.applied = d === r; await saveBuildDraft(r); } else await saveBuildDraft(null, r.avatar);
             if (b) { b.classList.add('disabled'); b.querySelector('span').textContent = '넣었어요'; }
             refreshBuildSources();
             runDoctorLocal(true);
@@ -11134,6 +11567,12 @@ const canonAllFine = (verdicts) => verdicts.length > 0 && verdicts.every(v => v 
 
 const LORE_LANGS = { ko: '한국어', en: '영어', ja: '일본어', zh: '중국어(간체)' };
 const LORE_LANG_EN = { ko: 'Korean', en: 'English', ja: 'Japanese', zh: 'Simplified Chinese' };
+// title of a new entry (v4.40.0: Japanese and Chinese too), and the word the saved file ends with
+const LORE_NAME_RULE = {
+    ko: 'KOREAN, short', en: 'ENGLISH, short, proper nouns romanized',
+    ja: 'JAPANESE, short, proper nouns as the Japanese edition writes them', zh: 'SIMPLIFIED CHINESE, short, proper nouns as the Chinese edition writes them',
+};
+const LORE_FILE_WORD = { ko: '로어북', en: 'Lorebook', ja: 'ロアブック', zh: '世界书' };
 const LORE_SOURCES = [['sheet', '사실표·원작 자료'], ['desc', '지금 Description'], ['ai', 'AI가 아는 원작']];
 const LORE_SRC_LABEL = { sheet: '자료', desc: 'Description', ai: 'AI 지식' };
 const LORE_MAX = 10;
@@ -11174,7 +11613,7 @@ function checkLoreKey(key, { charName = '', userName = '' } = {}) {
         if (!m) return { why: '정규식 끝의 / 가 없어요' };
         const body = m[1];
         if (/(^|[^\\])\//.test(body)) return { why: '정규식 안의 / 앞에 \\ 가 없어서 실리태번이 못 읽어요' };
-        if (/[^gimsuy]/.test(m[2])) return { why: `정규식 옵션 "${m[2]}"은 실리태번이 못 읽어요` };
+        if (/[^gimsuy]/.test(m[2])) return { why: `정규식 옵션 "${m[2]}"${josa(m[2], '은/는')} 실리태번이 못 읽어요` };
         if (k.length > 600) return { why: '정규식이 너무 길어요' };
         if (/\((?:[^()\\]|\\.)*(?:[+*}]|\|)(?:[^()\\]|\\.)*\)(?:[+*]|\{\d+,)/.test(body) || (body.match(/(?:\.|\\[wsdWSD]|\])[+*]/g) || []).length > 2) return { why: '채팅이 길면 느려질 수 있는 정규식이에요' };
         if (/\\b(?=[^\x00-\x7f])|[^\x00-\x7f]\\b/.test(body)) return { why: '\\b는 영어에만 통해요. 한글·일본어·중국어 옆에서는 안 켜져요' };
@@ -11310,7 +11749,7 @@ function loreMakerHtml() {
         ${cardHead('Lorebook', '로어북 만들기', '새 항목을 만들거나, 이미 있는 로어북을 Description에 맞춰 고쳐요. <b>상시</b>(늘 켜짐)와 <b>키워드</b>(그 말이 나올 때만)는 AI가 나누고, 직접 바꿀 수 있어요.')}
         <div class="bt-field"><span class="bt-field-label">무엇으로 만들까요</span><div class="bt-build-sources" id="bt_blore_src">${LORE_SOURCES.map(([k, l]) => box(k, l, '')).join('')}</div></div>
         <div class="bt-field"><span class="bt-field-label">키워드 언어 <span class="bt-field-hint">여러 개 골라도 돼요</span></span><div class="bt-build-sources" id="bt_blore_langs">${Object.entries(LORE_LANGS).map(([k, l]) => box(k, l, '')).join('')}</div></div>
-        ${field('새 로어북 이름 언어', `<select id="bt_blore_name" class="bt-input"><option value="ko">한국어</option><option value="en">영어</option></select>`)}
+        ${field('새 로어북 이름 언어', `<select id="bt_blore_name" class="bt-input">${Object.entries(LORE_LANGS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>`)}
         <p class="bt-note">“로어북 만들기”로 만드는 항목 이름과 저장 파일 이름에 써요. 내용은 이름·고유명사만 빼고 항상 영어로 써서 토큰을 아껴요.</p>
         <div class="bt-actions"><button type="button" id="bt_blore_run" class="bt-btn bt-btn-primary bt-btn-wide">${ico('book-atlas')}<span>로어북 만들기</span></button><button type="button" id="bt_blore_fitrun" class="bt-btn bt-btn-wide">${ico('arrows-rotate')}<span>기존 로어북 맞추기</span></button></div>
         <p class="bt-note"><b>로어북 만들기</b>는 새 항목을 최대 ${LORE_MAX}개 써요(AI 1번). <b>기존 로어북 맞추기</b>는 연결된 로어북 항목을 새 Description과 비교해서 부딪히는 내용, 겹치는 문장, 키워드, 위치·상시·순서·깊이를 고치자고 제안해요(항목 ${LORE_FIT_BATCH}개마다 AI 1번). 둘 다 고른 언어 전부로 키워드를 만들고, 빠진 언어나 시험 문장에서 안 켜지는 항목이 있을 때만 AI를 1번 더 불러요. 내용은 영어로 쓰고, 버튼을 누르기 전에는 로어북을 바꾸지 않아요.</p>
@@ -11321,7 +11760,7 @@ function loreMakerHtml() {
 }
 
 const loreChecked = (id) => [...document.querySelectorAll(`#bt_${id} input:checked`)].map(x => x.value);
-const loreNameLang = () => (getSettings().loreNameLang === 'en' ? 'en' : 'ko');
+const loreNameLang = () => (LORE_NAME_RULE[getSettings().loreNameLang] ? getSettings().loreNameLang : 'ko');
 const loreNames = () => ({ charName: String(getCurrentCharacter()?.name || ''), userName: String(ctx().name1 || '') });
 
 async function fillLoreMaker(char) {
@@ -11567,7 +12006,7 @@ function loreSystem({ langs, useAi, char, cd, nameLang = 'ko', userOff = false }
         'If a story timepoint is given, nothing after it has happened.',
         caehGuide(cd), chosenDirectionBlock(cd), botTypeGuide(cd), NO_SHIP_RULE,
         englishTextRule(cd, '<content>', { strict: true }),
-        `<name> is the entry's title, seen only by the creator: write it in ${nameLang === 'en' ? 'ENGLISH, short, proper nouns romanized' : 'KOREAN, short'}. <why> and <ask> are in Korean.`,
+        `<name> is the entry's title, seen only by the creator: write it in ${LORE_NAME_RULE[nameLang] || LORE_NAME_RULE.ko}. <why> and <ask> are in Korean.`,
         'Output format (no markdown fences, no JSON):',
         useAi ? '<familiar>high | medium | low — how well you really know this character</familiar>\n<version>the work and version you followed (Korean, one line)</version>' : '',
         `<lore>\n<entry>\n<name></name>\n<type>keyword | constant</type>\n<kind></kind>\n<why></why>\n<src></src>\n${langs.map(l => `<keys_${l}>\none per line\n</keys_${l}>`).join('\n')}\n<fire>\none per line\n</fire>\n<nofire>\none per line\n</nofire>\n${useAi ? '<ask>\none per line\n</ask>\n' : ''}<content>\n</content>\n</entry>\n</lore>`,
@@ -11732,7 +12171,7 @@ function saveLoreFile() {
     const url = URL.createObjectURL(new Blob([JSON.stringify(loreFile(list), null, 4)], { type: 'application/json' }));
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${name}_${(loreView.set.nameLang || loreNameLang()) === 'en' ? 'Lorebook' : '로어북'}.json`;
+    a.download = `${name}_${LORE_FILE_WORD[loreView.set.nameLang || loreNameLang()] || LORE_FILE_WORD.ko}.json`;
     document.body.append(a);
     a.click();
     a.remove();
@@ -13173,6 +13612,7 @@ async function renderGuide(data = null) {
     box.style.display = '';
     const char = getCurrentCharacter();
     const cd = char ? data || await loadCharData(char) : null;
+    if (char && !isOpenChar(char)) return; // another character was opened meanwhile
     const hasRef = !!(cd && (String(cd.refText || '').trim() || arr(cd.urls).length));
     const hasRun = !!(cd && (arr(cd.runs).length || arr(cd.history).length));
     const hasResult = !!(cd && arr(cd.history).length);
@@ -13181,7 +13621,7 @@ async function renderGuide(data = null) {
         [hasRef && !emptyDesc, hasRef && emptyDesc ? 'Description 만들기' : '원작 자료 넣기',
             hasRef && emptyDesc
                 ? '자료는 있는데 카드의 Description이 비어 있어요. <b>봇 만들기</b>에서 마음에 드는 봇을 골라 그 형식으로 써 넣을 수 있어요.'
-                : '아래에 위키 링크를 넣고 <b>링크 불러오기</b>를 눌러요. 원작과 비교할 때 써요.',
+                : '아래에 위키 링크를 넣고 <b>링크 불러오기</b>를 눌러요. 글 파일이 있으면 <b>파일 넣기</b>로 넣어도 돼요. 원작과 비교할 때 써요.',
             hasRef && emptyDesc ? `<button type="button" class="bt-btn bt-btn-sm bt-btn-primary" data-bt-go="el:bt_build_run">${ico('pen-nib')}<span>봇 만들기로</span></button>`
                 : ''],
         [hasRun, '테스트 돌리기', 'AI가 유저 역할로 몇 턴 대화하고, 끝나면 자동으로 평가해요. 기존 채팅은 건드리지 않아요.', `<button type="button" class="bt-btn bt-btn-sm ${hasRef && !hasRun ? 'bt-btn-primary' : ''}" data-bt-go="tab:test">${ico('flask')}<span>테스트 탭으로</span></button>`],
@@ -14008,7 +14448,7 @@ async function settleOpenChange(char) {
     const cd = await loadCharData(char);
     const open = openUnverified(cd);
     if (!open) return true;
-    const ok = saidYes(await c.callGenericPopup(`앞에 적용한 “${escapeHtml(open.verify.label || open.label || '')}” 수정이 아직 확정되지 않았어요. 확정하지 않고 또 고치면 어떤 게 효과 있었는지 알 수 없어요.<br><br><b>확정하고 계속</b>: 앞 수정을 그대로 두고 계속 · <b>취소</b>: 돌아가기 (도구 → 적용 기록에서 비교하고 고를 수 있어요)`, c.POPUP_TYPE.CONFIRM, '', { okButton: '확정하고 계속', cancelButton: '취소' }));
+    const ok = saidYes(await c.callGenericPopup(`앞에 적용한 “<span class="bt-long-name">${escapeHtml(open.verify.label || open.label || '')}</span>” 수정이 아직 확정되지 않았어요. 확정하지 않고 또 고치면 어떤 게 효과 있었는지 알 수 없어요.<br><br><b>확정하고 계속</b>: 앞 수정을 그대로 두고 계속 · <b>취소</b>: 돌아가기 (도구 → 적용 기록에서 비교하고 고를 수 있어요)`, c.POPUP_TYPE.CONFIRM, '', { okButton: '확정하고 계속', cancelButton: '취소' }));
     if (!ok) return false;
     // a comparison cut off halfway may have left the old text in the card
     try { await restoreAfterSide(groupOf(cd, open)); } catch (e) { btError(`앞 수정을 확정하지 못했어요: ${e.message}`); return false; }
@@ -14529,6 +14969,8 @@ async function openApplyDialog({ field, text, reason = '', target = null }) {
         const seq = ++fillSeq;
         key = sel.value;
         preview.innerHTML = '';
+        ta.disabled = false; // an unfinished merge locked it, and its result is not wanted any more
+        const show = (html) => { if (seq === fillSeq) preview.innerHTML = html; };
         if (key === 'lorebook') {
             loreBox.style.display = ''; modes.style.display = 'none';
             wrap.querySelector('.bt-apply-world').textContent = worldName
@@ -14544,7 +14986,7 @@ async function openApplyDialog({ field, text, reason = '', target = null }) {
         if (mode === 'append' || !cur.trim()) {
             ta.value = cur.trim() ? `${cur.replace(/\s+$/, '')}\n\n${text}` : text;
             hint.textContent = cur.trim() ? '현재 내용 끝에 제안을 붙였어요' : '비어 있던 칸이라 제안만 넣었어요';
-            preview.innerHTML = await applyPreviewHtml(cur, ta.value, null);
+            show(await applyPreviewHtml(cur, ta.value, null));
             return;
         }
         ta.value = cur; ta.disabled = true;
@@ -14556,14 +14998,14 @@ async function openApplyDialog({ field, text, reason = '', target = null }) {
             if (seq !== fillSeq) return;
             ta.value = m.text;
             hint.textContent = '고쳐 넣은 결과예요. 직접 고쳐도 돼요';
-            preview.innerHTML = await applyPreviewHtml(cur, m.text, m);
+            show(await applyPreviewHtml(cur, m.text, m));
         } catch (e) {
             if (seq !== fillSeq) return;
             delete mergeCache[key];
             console.warn(LOG, 'merge failed', e);
             ta.value = `${cur.replace(/\s+$/, '')}\n\n${text}`;
             hint.textContent = '고쳐 넣기에 실패해서 끝에 붙였어요';
-            preview.innerHTML = `<p class="bt-apply-warn">${ico('triangle-exclamation')} 고쳐 넣기 실패: ${escapeHtml(e.message)} — 끝에 붙인 결과를 보여줘요.</p>${await applyPreviewHtml(cur, ta.value, null)}`;
+            show(`<p class="bt-apply-warn">${ico('triangle-exclamation')} 고쳐 넣기 실패: ${escapeHtml(e.message)} — 끝에 붙인 결과를 보여줘요.</p>${await applyPreviewHtml(cur, ta.value, null)}`);
         } finally {
             busy(-1);
             if (seq === fillSeq) ta.disabled = false;
@@ -14633,6 +15075,7 @@ async function renderActiveStrip(data = null) {
     if (!el) return;
     const char = getCurrentCharacter();
     const cd = char ? data || await loadCharData(char) : emptyCharData();
+    if (char && !isOpenChar(char)) return; // another character was opened meanwhile
     refreshCollapsibles(cd).catch(() => {});
     renderGuide(cd).catch(() => {});
     const s = getSettings();
@@ -14816,6 +15259,7 @@ async function verifyApply(itemId, { more = false } = {}) {
         const test = async (side) => {
             const list = side === 'before' ? a : b;
             const label = `${side === 'before' ? '수정 전' : '수정 후'} ${list.length + 1}/${n}`;
+            if (stopRequested) throw new Error('중단했어요'); // pressed between two tests: the next one would clear it
             step(label);
             const run = await runVerifyTest(label, script, side === 'before');
             if (!run?.eval) throw new Error(stopRequested ? '중단했어요' : '테스트가 중간에 멈췄어요');
@@ -14927,7 +15371,7 @@ function openFixReview(itemId) {
     fixReviewId = itemId;
     const ch = getCurrentCharacter();
     if (!ch) return;
-    loadCharData(ch).then(cd => { renderFixReview(cd); switchTab('result'); setMinimized(false); scrollPanelTo($id('fix_review')); });
+    loadCharData(ch).then(cd => { if (!isOpenChar(ch)) return; renderFixReview(cd); switchTab('result'); setMinimized(false); scrollPanelTo($id('fix_review')); });
 }
 
 /** "2번 중 1번 지킴 · 부분 1번" */
@@ -15885,7 +16329,7 @@ function dietKeywordNote(keys, { msgs = null, first = '', quietOk = false } = {}
     const ks = arr(keys).map(k => String(k).trim()).filter(k => k && !/^\/.+\/[a-z]*$/i.test(k));
     if (!ks.length) return '';
     const short = ks.find(k => [...k].length < 2);
-    if (short) return `키워드 “${short}”는 너무 짧아서 엉뚱한 말에도 켜질 수 있어요`;
+    if (short) return `키워드 “${short}”${josa(short, '은/는')} 너무 짧아서 엉뚱한 말에도 켜질 수 있어요`;
     const list = msgs ?? recentChatTexts(20);
     if (list.length < 6) return '';
     const low = ks.map(k => k.toLowerCase());
@@ -16077,7 +16521,9 @@ async function refreshDietList() {
     const char = getCurrentCharacter();
     if (!list) return;
     if (!char) { list.innerHTML = '<p class="bt-note">캐릭터 채팅을 열어주세요.</p>'; return; }
-    dietCache = await dietTargets(char);
+    const targets = await dietTargets(char);
+    if (!isOpenChar(char)) return; // another character was opened meanwhile
+    dietCache = targets;
     const permEl = $id('diet_perm');
     const permTok = dietCache.filter(t => t.cost === 'perm' || t.cost === 'lorec').reduce((a, t) => a + t.tokens, 0);
     if (permEl) {
@@ -17174,6 +17620,7 @@ async function renderAnchorNote() {
     const m = note ? note.match(chatNoteBlockRe()) : null;
     if (!m) { el.innerHTML = ''; return; }
     const tok = await countTokens(m[0]).catch(() => 0);
+    if (currentChatNote() !== note) return; // another chat was opened, or the note changed
     el.innerHTML = `<div class="bt-anchor-pinned">${ico('thumbtack')}<span>이 채팅 작가 노트에 들어가 있어요${tok ? ` · ${tok.toLocaleString()} 토큰` : ''}</span>
         <button type="button" id="bt_anchor_unpin" class="bt-btn bt-btn-sm">${ico('xmark')}<span>빼기</span></button></div>`;
     $id('anchor_unpin').addEventListener('click', unpinAnchorFromChatNote);
@@ -17184,6 +17631,7 @@ async function pinAnchorToChatNote() {
     const c = ctx();
     const char = getCurrentCharacter();
     if (!char || !c.chatMetadata) { btError('하던 채팅을 먼저 열어주세요'); return; }
+    const here = chatHere();
     let text = $id('anchor').value.trim();
     if (!text) {
         toastr.info('먼저 이 채팅의 캐릭터를 정리할게요');
@@ -17204,6 +17652,7 @@ async function pinAnchorToChatNote() {
             if (en) body = en;
         } catch (e) { console.warn(LOG, 'note translation failed, keeping Korean', e); }
     }
+    if (chatHere() !== here) { toastr.warning('그사이 다른 채팅을 열어서 작가 노트에 넣지 않았어요'); return; }
     const block = `${NOTE_START}\n${body}\n${NOTE_END}`;
     const md = c.chatMetadata;
     const old = String(md.note_prompt || '');
@@ -17713,6 +18162,7 @@ async function runLoreCheck() {
         const wi = await worldInfoModule();
         const g = wiGlobals(wi);
         const data = await collectLoreForCheck(char);
+        if (!isOpenChar(char)) return; // another character was opened meanwhile
         const msgs = ctx().chat.filter(m => m && !m.is_system && typeof m.mes === 'string');
         const chatText = msgs.map(m => m.mes).join('\n');
         const hangul = (chatText.match(/[가-힯]/g) || []).length;
@@ -19156,6 +19606,7 @@ async function runDedupFind() {
     if (side.lore) {
         let entries;
         try { entries = await dedupLoreEntries(char); } catch (e) { btError(`로어북을 불러오지 못했어요: ${e.message}`); return; }
+        if (!isOpenChar(char)) return; // another character was opened meanwhile
         if (!entries.length) { toastr.info('켜져 있는 로어북 항목이 없어요. 캐릭터에 로어북이 연결돼 있는지 확인해 주세요.'); return; }
         if (sideKey === 'lore_lore' && entries.length < 2) { toastr.info('로어북 항목이 하나뿐이라 서로 겹칠 게 없어요'); return; }
         if (side.target === 'description' && !rawCardValue(char, 'description').trim()) { toastr.info('Description 칸이 비어 있어요'); return; }
@@ -19467,7 +19918,7 @@ function renderDedup() {
             if (ok) { refreshDietList(); dedupState = null; renderDedup(); }
             return;
         }
-        const ok = await applyReplace({ kind: 'field', field: d.side.target, label: T }, ai.cleaned, { tag: '중복 정리', expect: d.targetText, note: `${O}와 겹치는 내용을 뺐어요.` });
+        const ok = await applyReplace({ kind: 'field', field: d.side.target, label: T }, ai.cleaned, { tag: '중복 정리', expect: d.targetText, note: `${O}${josa(O, '과/와')} 겹치는 내용을 뺐어요.` });
         if (ok) { runDoctorLocal(true); refreshDietList(); dedupState = null; renderDedup(); }
     });
 }
@@ -19934,7 +20385,7 @@ function legacyCardHtml() {
         <div class="bt-actions">
           <button type="button" id="bt_legacy_snap" class="bt-btn bt-btn-sm">${ico('camera')}<span>지금 카드를 버전으로 저장</span></button>
         </div>
-        <p class="bt-note">카드를 직접 고칠 때는 먼저 눌러 두세요. 로어북은 버전을 기억하지 않아서, 고치면 예전 채팅에도 바뀐 내용이 들어가요.</p>
+        <p class="bt-note">카드를 직접 고칠 때는 먼저 눌러 두세요. 로어북은 모든 채팅이 같이 써서, 고치면 예전 채팅에도 바뀐 내용이 들어가요.</p>
         <details class="bt-disclosure bt-disclosure-sm" id="bt_legacy_preview_box"><summary><span>이 채팅에 들어간 내용 보기</span>${ico('chevron-down')}</summary><pre class="bt-paste" id="bt_legacy_preview"></pre></details>
         <details class="bt-disclosure" id="bt_anchor_box"><summary><span>말투만 작가 노트로 지키기</span><small>선택</small>${ico('chevron-down')}</summary>
         ${field('이 채팅의 말투와 태도', '<textarea id="bt_anchor" class="bt-input" rows="5" placeholder="하던 채팅을 연 상태에서 아래 버튼을 누르면, 그 채팅에서 캐릭터가 실제로 어떤 말투·태도·거리감으로 굴러가는지 정리해 넣어요. 직접 적어도 돼요."></textarea>', '<span id="bt_anchor_meta"></span>')}
@@ -19959,7 +20410,10 @@ async function renderLegacyCard() {
     if (!el) return;
     const char = getCurrentCharacter();
     if (!char) { el.innerHTML = '<p class="bt-note">캐릭터 채팅을 열어주세요.</p>'; return; }
+    const here = chatHere();
     const cd = await loadCharData(char);
+    const nowLore = (await loreStateOf(char))?.hash || '';
+    if (chatHere() !== here) return; // another chat was opened meanwhile; it draws its own
     const vs = cd.cardVersions || [];
     const meta = legacyMeta();
     const start = chatStartTime();
@@ -19967,7 +20421,6 @@ async function renderLegacyCard() {
     const sel = $id('legacy_ver');
     if (sel) {
         const nowHash = now ? fieldsHash(now) : '';
-        const nowLore = (await loreStateOf(char))?.hash || '';
         // the version this chat uses may have been trimmed from the list; the chat keeps its own copy
         const own = meta?.on && meta.fields && !vs.some(v => v.id === meta.versionId) ? [{ id: meta.versionId, time: meta.versionTime, hash: '', label: '이 채팅에 보관된 버전' }] : [];
         sel.innerHTML = vs.length + own.length ? [...own, ...vs].reverse().map(v => `<option value="${v.id}">${escapeHtml(whenText(v.time))}${versionNowText(v, nowHash, nowLore)}${v.label ? ` · ${escapeHtml(v.label)}` : ''}</option>`).join('') : '<option value="">저장된 버전 없음</option>';
@@ -19988,6 +20441,7 @@ async function renderLegacyCard() {
         const older = v && now && v.hash !== fieldsHash(now);
         html = `<div class="bt-legacy-pill">${ico('arrow-right')}<span>이 채팅은 지금 카드로 진행 중 · 시작 ${escapeHtml(startTxt)}${older ? ' · <b>카드 수정 전에 시작한 채팅</b>' : ''}</span></div>`;
     }
+    if (chatHere() !== here) return;
     el.innerHTML = html;
     const pv = $id('legacy_preview');
     const box = $id('legacy_preview_box');
@@ -20147,6 +20601,7 @@ async function renderRescue() {
             <button type="button" class="bt-btn bt-btn-sm" id="bt_rescue_undo_all">${ico('rotate-left')}<span>전부 되돌리기</span></button>
         </div>` : '';
 
+    if (!isOpenChar(char)) return; // a slower drawing for the character that was open before
     el.innerHTML = `
         <h4 class="bt-subhead">이 채팅에 들어간 것</h4>
         ${chatHtml}
@@ -20402,8 +20857,8 @@ const TESS_CARD = [
 
 const TESS_MAP = [
     'WHERE THINGS ARE IN 봇 테스터 (name screens exactly like this):',
-    '- 준비 tab: "원작 자료" (wiki links, pasted source, timepoint), "캐해" (원하는 캐해, 하지 말 것, 원작과 일부러 다르게 한 설정, and 하던 채팅 지키기 which keeps an old chat on the old card), "평가 기준" (평가 기준표, 봇 종류), "봇 만들기" (캐릭터 언어 is here) in five steps: 재료, 사실표, 캐해, Description, 로어북 (makes new entries, or fits an existing lorebook to the Description with recommended position, order and depth).',
-    '- 테스트 tab: "자동 테스트" (AI plays {{user}}, then grades), "내 채팅 평가", "전후 비교" (직접 고친 뒤 비교 tests the card before and after a hand edit, each at least twice; 다음 답장 비교). 결과 tab: scores, what to fix (filter, 모두 선택), 카드에 넣기, 이전 기록.',
+    '- 준비 tab: "원작 자료" (wiki links including Chinese wikis, 파일 넣기 for txt, md, html, epub, docx and pdf files, pasted source, timepoint), "캐해" (원하는 캐해, 하지 말 것, 원작과 일부러 다르게 한 설정, and 하던 채팅 지키기 which keeps an old chat on the old card), "평가 기준" (평가 기준표, 봇 종류), "봇 만들기" (캐릭터 언어 is here) in five steps: 재료, 사실표, 캐해, Description, 로어북 (makes new entries, or fits an existing lorebook to the Description with recommended position, order and depth).',
+    '- 테스트 tab: "자동 테스트" (AI plays {{user}}, then grades), "내 채팅 평가", "전후 비교" (직접 고친 뒤 비교 tests the card before and after a hand edit, each at least twice; 다음 답장 비교). 결과 tab: scores, what to fix (filter, 모두 선택), 카드에 넣기, 이전 기록 (up to 300; the newest 30 keep every detail). In 봇 만들기, "다른 초안 쓰기" writes another Description draft beside the first, up to 5.',
     '- 도구 tab: "말투·성격", and "카드 진단·고치기" (전체 검사 is the place to start: canon, contradictions, overlap and fun devices of the whole card and lorebook at once; 하나씩 진단 looks at one thing more closely: 첫 메시지 진단, 토큰·구조 검사, 로어북 검사, 모델별 적합도 for how GPT, Claude and Gemini read the card, and for the open chat 재미 분석 and 롤플 채팅 아쉬운 점; "원작 비교" which checks the Description or the lorebook entries against the source material and fixes it, restyle, long chat, duplicates, token diet, lorebook check, 적용 기록 for undo).',
     '- 설정 (gear button): 모델 연결, 평가, 제안 적용, screen, sound and backup. The model used by you is chosen under 답하는 모델 at the top of the 질문 tab; settings can be searched; models come from SillyTavern\'s Connection Profiles.',
     '- Recommended order: 원작 자료 → 캐해 방향 → make or check the Description and lorebook → 자동 테스트 → fix from 결과 → test again.',
@@ -22049,10 +22504,11 @@ function renderWholeFixes() {
 
 /** Shows the last saved check of this character (the fixes are not kept: the card may have changed since). */
 async function renderWholeForChar(cd) {
-    wholeState = { parts: [], check: null, fixes: null };
+    const mine = wholeState = { parts: [], check: null, fixes: null };
     const char = getCurrentCharacter();
     if (char && cd?.wholeCheck) {
-        try { wholeState.parts = await gatherWholeParts(char); } catch { /* labels fall back to ids */ }
+        try { mine.parts = await gatherWholeParts(char); } catch { /* labels fall back to ids */ }
+        if (wholeState !== mine) return; // another character was opened, or a new check ran meanwhile
         wholeState.check = cd.wholeCheck;
     }
     renderWholeCheck();

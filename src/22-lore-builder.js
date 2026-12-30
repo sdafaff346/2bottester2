@@ -6,6 +6,12 @@
 
 const LORE_LANGS = { ko: '한국어', en: '영어', ja: '일본어', zh: '중국어(간체)' };
 const LORE_LANG_EN = { ko: 'Korean', en: 'English', ja: 'Japanese', zh: 'Simplified Chinese' };
+// title of a new entry (v4.40.0: Japanese and Chinese too), and the word the saved file ends with
+const LORE_NAME_RULE = {
+    ko: 'KOREAN, short', en: 'ENGLISH, short, proper nouns romanized',
+    ja: 'JAPANESE, short, proper nouns as the Japanese edition writes them', zh: 'SIMPLIFIED CHINESE, short, proper nouns as the Chinese edition writes them',
+};
+const LORE_FILE_WORD = { ko: '로어북', en: 'Lorebook', ja: 'ロアブック', zh: '世界书' };
 const LORE_SOURCES = [['sheet', '사실표·원작 자료'], ['desc', '지금 Description'], ['ai', 'AI가 아는 원작']];
 const LORE_SRC_LABEL = { sheet: '자료', desc: 'Description', ai: 'AI 지식' };
 const LORE_MAX = 10;
@@ -46,7 +52,7 @@ function checkLoreKey(key, { charName = '', userName = '' } = {}) {
         if (!m) return { why: '정규식 끝의 / 가 없어요' };
         const body = m[1];
         if (/(^|[^\\])\//.test(body)) return { why: '정규식 안의 / 앞에 \\ 가 없어서 실리태번이 못 읽어요' };
-        if (/[^gimsuy]/.test(m[2])) return { why: `정규식 옵션 "${m[2]}"은 실리태번이 못 읽어요` };
+        if (/[^gimsuy]/.test(m[2])) return { why: `정규식 옵션 "${m[2]}"${josa(m[2], '은/는')} 실리태번이 못 읽어요` };
         if (k.length > 600) return { why: '정규식이 너무 길어요' };
         if (/\((?:[^()\\]|\\.)*(?:[+*}]|\|)(?:[^()\\]|\\.)*\)(?:[+*]|\{\d+,)/.test(body) || (body.match(/(?:\.|\\[wsdWSD]|\])[+*]/g) || []).length > 2) return { why: '채팅이 길면 느려질 수 있는 정규식이에요' };
         if (/\\b(?=[^\x00-\x7f])|[^\x00-\x7f]\\b/.test(body)) return { why: '\\b는 영어에만 통해요. 한글·일본어·중국어 옆에서는 안 켜져요' };
@@ -182,7 +188,7 @@ function loreMakerHtml() {
         ${cardHead('Lorebook', '로어북 만들기', '새 항목을 만들거나, 이미 있는 로어북을 Description에 맞춰 고쳐요. <b>상시</b>(늘 켜짐)와 <b>키워드</b>(그 말이 나올 때만)는 AI가 나누고, 직접 바꿀 수 있어요.')}
         <div class="bt-field"><span class="bt-field-label">무엇으로 만들까요</span><div class="bt-build-sources" id="bt_blore_src">${LORE_SOURCES.map(([k, l]) => box(k, l, '')).join('')}</div></div>
         <div class="bt-field"><span class="bt-field-label">키워드 언어 <span class="bt-field-hint">여러 개 골라도 돼요</span></span><div class="bt-build-sources" id="bt_blore_langs">${Object.entries(LORE_LANGS).map(([k, l]) => box(k, l, '')).join('')}</div></div>
-        ${field('새 로어북 이름 언어', `<select id="bt_blore_name" class="bt-input"><option value="ko">한국어</option><option value="en">영어</option></select>`)}
+        ${field('새 로어북 이름 언어', `<select id="bt_blore_name" class="bt-input">${Object.entries(LORE_LANGS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>`)}
         <p class="bt-note">“로어북 만들기”로 만드는 항목 이름과 저장 파일 이름에 써요. 내용은 이름·고유명사만 빼고 항상 영어로 써서 토큰을 아껴요.</p>
         <div class="bt-actions"><button type="button" id="bt_blore_run" class="bt-btn bt-btn-primary bt-btn-wide">${ico('book-atlas')}<span>로어북 만들기</span></button><button type="button" id="bt_blore_fitrun" class="bt-btn bt-btn-wide">${ico('arrows-rotate')}<span>기존 로어북 맞추기</span></button></div>
         <p class="bt-note"><b>로어북 만들기</b>는 새 항목을 최대 ${LORE_MAX}개 써요(AI 1번). <b>기존 로어북 맞추기</b>는 연결된 로어북 항목을 새 Description과 비교해서 부딪히는 내용, 겹치는 문장, 키워드, 위치·상시·순서·깊이를 고치자고 제안해요(항목 ${LORE_FIT_BATCH}개마다 AI 1번). 둘 다 고른 언어 전부로 키워드를 만들고, 빠진 언어나 시험 문장에서 안 켜지는 항목이 있을 때만 AI를 1번 더 불러요. 내용은 영어로 쓰고, 버튼을 누르기 전에는 로어북을 바꾸지 않아요.</p>
@@ -193,7 +199,7 @@ function loreMakerHtml() {
 }
 
 const loreChecked = (id) => [...document.querySelectorAll(`#bt_${id} input:checked`)].map(x => x.value);
-const loreNameLang = () => (getSettings().loreNameLang === 'en' ? 'en' : 'ko');
+const loreNameLang = () => (LORE_NAME_RULE[getSettings().loreNameLang] ? getSettings().loreNameLang : 'ko');
 const loreNames = () => ({ charName: String(getCurrentCharacter()?.name || ''), userName: String(ctx().name1 || '') });
 
 async function fillLoreMaker(char) {
@@ -439,7 +445,7 @@ function loreSystem({ langs, useAi, char, cd, nameLang = 'ko', userOff = false }
         'If a story timepoint is given, nothing after it has happened.',
         caehGuide(cd), chosenDirectionBlock(cd), botTypeGuide(cd), NO_SHIP_RULE,
         englishTextRule(cd, '<content>', { strict: true }),
-        `<name> is the entry's title, seen only by the creator: write it in ${nameLang === 'en' ? 'ENGLISH, short, proper nouns romanized' : 'KOREAN, short'}. <why> and <ask> are in Korean.`,
+        `<name> is the entry's title, seen only by the creator: write it in ${LORE_NAME_RULE[nameLang] || LORE_NAME_RULE.ko}. <why> and <ask> are in Korean.`,
         'Output format (no markdown fences, no JSON):',
         useAi ? '<familiar>high | medium | low — how well you really know this character</familiar>\n<version>the work and version you followed (Korean, one line)</version>' : '',
         `<lore>\n<entry>\n<name></name>\n<type>keyword | constant</type>\n<kind></kind>\n<why></why>\n<src></src>\n${langs.map(l => `<keys_${l}>\none per line\n</keys_${l}>`).join('\n')}\n<fire>\none per line\n</fire>\n<nofire>\none per line\n</nofire>\n${useAi ? '<ask>\none per line\n</ask>\n' : ''}<content>\n</content>\n</entry>\n</lore>`,
@@ -604,7 +610,7 @@ function saveLoreFile() {
     const url = URL.createObjectURL(new Blob([JSON.stringify(loreFile(list), null, 4)], { type: 'application/json' }));
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${name}_${(loreView.set.nameLang || loreNameLang()) === 'en' ? 'Lorebook' : '로어북'}.json`;
+    a.download = `${name}_${LORE_FILE_WORD[loreView.set.nameLang || loreNameLang()] || LORE_FILE_WORD.ko}.json`;
     document.body.append(a);
     a.click();
     a.remove();

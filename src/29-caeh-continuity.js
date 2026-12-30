@@ -136,6 +136,7 @@ async function renderAnchorNote() {
     const m = note ? note.match(chatNoteBlockRe()) : null;
     if (!m) { el.innerHTML = ''; return; }
     const tok = await countTokens(m[0]).catch(() => 0);
+    if (currentChatNote() !== note) return; // another chat was opened, or the note changed
     el.innerHTML = `<div class="bt-anchor-pinned">${ico('thumbtack')}<span>이 채팅 작가 노트에 들어가 있어요${tok ? ` · ${tok.toLocaleString()} 토큰` : ''}</span>
         <button type="button" id="bt_anchor_unpin" class="bt-btn bt-btn-sm">${ico('xmark')}<span>빼기</span></button></div>`;
     $id('anchor_unpin').addEventListener('click', unpinAnchorFromChatNote);
@@ -146,6 +147,7 @@ async function pinAnchorToChatNote() {
     const c = ctx();
     const char = getCurrentCharacter();
     if (!char || !c.chatMetadata) { btError('하던 채팅을 먼저 열어주세요'); return; }
+    const here = chatHere();
     let text = $id('anchor').value.trim();
     if (!text) {
         toastr.info('먼저 이 채팅의 캐릭터를 정리할게요');
@@ -166,6 +168,7 @@ async function pinAnchorToChatNote() {
             if (en) body = en;
         } catch (e) { console.warn(LOG, 'note translation failed, keeping Korean', e); }
     }
+    if (chatHere() !== here) { toastr.warning('그사이 다른 채팅을 열어서 작가 노트에 넣지 않았어요'); return; }
     const block = `${NOTE_START}\n${body}\n${NOTE_END}`;
     const md = c.chatMetadata;
     const old = String(md.note_prompt || '');

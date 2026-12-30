@@ -152,7 +152,7 @@ async function settleOpenChange(char) {
     const cd = await loadCharData(char);
     const open = openUnverified(cd);
     if (!open) return true;
-    const ok = saidYes(await c.callGenericPopup(`앞에 적용한 “${escapeHtml(open.verify.label || open.label || '')}” 수정이 아직 확정되지 않았어요. 확정하지 않고 또 고치면 어떤 게 효과 있었는지 알 수 없어요.<br><br><b>확정하고 계속</b>: 앞 수정을 그대로 두고 계속 · <b>취소</b>: 돌아가기 (도구 → 적용 기록에서 비교하고 고를 수 있어요)`, c.POPUP_TYPE.CONFIRM, '', { okButton: '확정하고 계속', cancelButton: '취소' }));
+    const ok = saidYes(await c.callGenericPopup(`앞에 적용한 “<span class="bt-long-name">${escapeHtml(open.verify.label || open.label || '')}</span>” 수정이 아직 확정되지 않았어요. 확정하지 않고 또 고치면 어떤 게 효과 있었는지 알 수 없어요.<br><br><b>확정하고 계속</b>: 앞 수정을 그대로 두고 계속 · <b>취소</b>: 돌아가기 (도구 → 적용 기록에서 비교하고 고를 수 있어요)`, c.POPUP_TYPE.CONFIRM, '', { okButton: '확정하고 계속', cancelButton: '취소' }));
     if (!ok) return false;
     // a comparison cut off halfway may have left the old text in the card
     try { await restoreAfterSide(groupOf(cd, open)); } catch (e) { btError(`앞 수정을 확정하지 못했어요: ${e.message}`); return false; }

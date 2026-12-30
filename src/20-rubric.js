@@ -156,6 +156,7 @@ async function renderCriteriaCard(cdIn) {
     if (!el) return;
     const char = getCurrentCharacter();
     const cd = cdIn || (char ? await loadCharData(char) : emptyCharData());
+    if (char && !isOpenChar(char)) return; // another character was opened meanwhile
     const items = arr(cd.criteria?.items).filter(x => !CRIT_DROPPED.includes(x.id));
     $id('crit_make').querySelector('span').textContent = items.some(x => x.src === 'canon') ? '자료로 기준표 다시 만들기' : '자료로 기준표 만들기';
     const reads = char ? sheetReads(cd, char.name) : 0;

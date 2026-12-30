@@ -240,6 +240,7 @@ async function runLoreCheck() {
         const wi = await worldInfoModule();
         const g = wiGlobals(wi);
         const data = await collectLoreForCheck(char);
+        if (!isOpenChar(char)) return; // another character was opened meanwhile
         const msgs = ctx().chat.filter(m => m && !m.is_system && typeof m.mes === 'string');
         const chatText = msgs.map(m => m.mes).join('\n');
         const hangul = (chatText.match(/[가-힯]/g) || []).length;

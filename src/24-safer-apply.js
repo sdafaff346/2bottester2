@@ -307,6 +307,8 @@ async function openApplyDialog({ field, text, reason = '', target = null }) {
         const seq = ++fillSeq;
         key = sel.value;
         preview.innerHTML = '';
+        ta.disabled = false; // an unfinished merge locked it, and its result is not wanted any more
+        const show = (html) => { if (seq === fillSeq) preview.innerHTML = html; };
         if (key === 'lorebook') {
             loreBox.style.display = ''; modes.style.display = 'none';
             wrap.querySelector('.bt-apply-world').textContent = worldName
@@ -322,7 +324,7 @@ async function openApplyDialog({ field, text, reason = '', target = null }) {
         if (mode === 'append' || !cur.trim()) {
             ta.value = cur.trim() ? `${cur.replace(/\s+$/, '')}\n\n${text}` : text;
             hint.textContent = cur.trim() ? '현재 내용 끝에 제안을 붙였어요' : '비어 있던 칸이라 제안만 넣었어요';
-            preview.innerHTML = await applyPreviewHtml(cur, ta.value, null);
+            show(await applyPreviewHtml(cur, ta.value, null));
             return;
         }
         ta.value = cur; ta.disabled = true;
@@ -334,14 +336,14 @@ async function openApplyDialog({ field, text, reason = '', target = null }) {
             if (seq !== fillSeq) return;
             ta.value = m.text;
             hint.textContent = '고쳐 넣은 결과예요. 직접 고쳐도 돼요';
-            preview.innerHTML = await applyPreviewHtml(cur, m.text, m);
+            show(await applyPreviewHtml(cur, m.text, m));
         } catch (e) {
             if (seq !== fillSeq) return;
             delete mergeCache[key];
             console.warn(LOG, 'merge failed', e);
             ta.value = `${cur.replace(/\s+$/, '')}\n\n${text}`;
             hint.textContent = '고쳐 넣기에 실패해서 끝에 붙였어요';
-            preview.innerHTML = `<p class="bt-apply-warn">${ico('triangle-exclamation')} 고쳐 넣기 실패: ${escapeHtml(e.message)} — 끝에 붙인 결과를 보여줘요.</p>${await applyPreviewHtml(cur, ta.value, null)}`;
+            show(`<p class="bt-apply-warn">${ico('triangle-exclamation')} 고쳐 넣기 실패: ${escapeHtml(e.message)} — 끝에 붙인 결과를 보여줘요.</p>${await applyPreviewHtml(cur, ta.value, null)}`);
         } finally {
             busy(-1);
             if (seq === fillSeq) ta.disabled = false;
@@ -411,6 +413,7 @@ async function renderActiveStrip(data = null) {
     if (!el) return;
     const char = getCurrentCharacter();
     const cd = char ? data || await loadCharData(char) : emptyCharData();
+    if (char && !isOpenChar(char)) return; // another character was opened meanwhile
     refreshCollapsibles(cd).catch(() => {});
     renderGuide(cd).catch(() => {});
     const s = getSettings();

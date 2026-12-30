@@ -252,7 +252,7 @@ function updateRunState() {
     const run = $id('run');
     if (!run) return;
     updateStopUI();
-    for (const id of ['run', 'ask_send', 'evalchat', 'evalcard', 'fetch', 'buildprofile', 'autonames', 'diet_run', 'ref_diet', 'anchor_grab', 'anchor_pin', 'cont_run', 'nsfw_run', 'build_run', 'build_write', 'build_review', 'build_again', 'fact_redo']) {
+    for (const id of ['run', 'ask_send', 'evalchat', 'evalcard', 'fetch', 'filepick', 'build_drop', 'buildprofile', 'autonames', 'diet_run', 'ref_diet', 'anchor_grab', 'anchor_pin', 'cont_run', 'nsfw_run', 'build_run', 'build_write', 'build_review', 'build_again', 'fact_redo']) {
         $id(id)?.classList.toggle('disabled', running);
     }
     renderBuildProgress(); // v4.26.0: every 봇 만들기 button (lorebook, directions, replies, review, trial) follows the same lock
@@ -373,6 +373,23 @@ async function saveSourceFromUI(notify, who = null) {
     return data;
 }
 
+/** Puts fetched pages or files into the character's source text. */
+async function putReference(char, chunks, append) {
+    if (!chunks.length) return;
+    const joined = chunks.join('\n\n');
+    if (!isOpenChar(char)) { // another character was opened meanwhile
+        const data = await loadCharData(char);
+        const prev = String(data.refText || '').trim();
+        data.refText = append && prev ? `${prev}\n\n${joined}` : joined;
+        await saveCharData(char, data, { hand: ['refText'] });
+        return;
+    }
+    const prev = $id('reftext').value.trim();
+    $id('reftext').value = append && prev ? `${prev}\n\n${joined}` : joined;
+    updateRefCount();
+    await saveSourceFromUI(false);
+}
+
 async function onFetchClick() {
     if (running) return;
     const char = getCurrentCharacter();
@@ -398,18 +415,7 @@ async function onFetchClick() {
     running = false;
     updateRunState();
 
-    const joined = chunks.join('\n\n');
-    if (chunks.length && !isOpenChar(char)) { // another character was opened meanwhile
-        const data = await loadCharData(char);
-        const prev = String(data.refText || '').trim();
-        data.refText = $id('append').checked && prev ? `${prev}\n\n${joined}` : joined;
-        await saveCharData(char, data, { hand: ['refText'] });
-    } else if (chunks.length) {
-        const prev = $id('reftext').value.trim();
-        $id('reftext').value = $id('append').checked && prev ? `${prev}\n\n${joined}` : joined;
-        updateRefCount();
-        await saveSourceFromUI(false);
-    }
+    await putReference(char, chunks, $id('append').checked);
     if (failed.length) {
         setStatus(`⚠️ ${chunks.length}개 성공, ${failed.length}개 실패:\n${failed.join('\n')}`);
         toastr.warning(`일부 링크를 불러오지 못했어요 (${failed.length}개). 아래 상태창을 확인해 주세요.`);
@@ -628,24 +634,41 @@ async function copyText(text) {
     }
 }
 
-function renderHistory(history) {
+const HIST_PAGE = 20;
+
+/** What is left of an old result: scores and the summary. */
+function renderSlimResult(h) {
+    const r = h.result || {};
+    $id('result').innerHTML = `<section class="bt-card bt-report">
+        <p class="bt-report-when">${h.mode === 'card' ? '카드만 평가' : '대화 평가'}, ${escapeHtml(whenText(h.time))}</p>
+        <h3>예전 평가 기록</h3>
+        <div class="bt-report-scores">${scoreLineHtml(h.n ? '총점' : '원작 일치도', Math.max(0, Math.min(100, Number(r.overall) || 0)), '')}${r.fun !== null && r.fun !== undefined && r.fun !== '' ? scoreLineHtml('재미', Math.max(0, Math.min(100, Number(r.fun) || 0)), '', '') : ''}</div>
+        ${h.n ? `<p class="bt-note">통과 ${h.n.pass}개 · 부분 ${h.n.partial}개 · 실패 ${h.n.fail}개</p>` : ''}
+        ${r.summary ? `<div class="bt-prose">${prose(r.summary)}</div>` : ''}
+        <p class="bt-note">최근 ${HIST_FULL}개보다 오래된 기록은 점수와 요약만 남아요.</p>
+      </section>`;
+}
+
+function renderHistory(history, shown = HIST_PAGE) {
     const el = $id('history');
     if (!el) return;
     if (!history.length) { el.innerHTML = `<p class="bt-note">기록이 없어요.</p>`; return; }
     // results measured with the same test messages get the same 대본 number — only those compare fairly
     const keys = [...new Set([...history].reverse().filter(h => h.mode === 'chat' && h.scriptKey).map(h => h.scriptKey))];
-    el.innerHTML = `<p class="bt-note">같은 <b>대본</b> 번호끼리만 점수를 비교할 수 있어요. 대화가 다르면 같은 카드도 점수가 10점 넘게 흔들려요.</p>` + history.map((h, i) => {
+    el.innerHTML = `<p class="bt-note">같은 <b>대본</b> 번호끼리만 점수를 비교할 수 있어요. 대화가 다르면 같은 카드도 점수가 10점 넘게 흔들려요.</p>` + history.slice(0, shown).map((h, i) => {
         const sc = Number(h.result?.overall) || 0;
         const k = h.mode === 'chat' && h.scriptKey ? keys.indexOf(h.scriptKey) + 1 : 0;
         return `<button type="button" class="bt-hist-item" data-idx="${i}">
             <span class="bt-hist-score" style="color:${scoreColor(sc)}">${sc}<small>점</small></span>
             <span class="bt-hist-date">${escapeHtml(whenText(h.time))}</span>
-            <span class="bt-tag bt-tag-ghost">${h.mode === 'card' ? '카드' : k ? `대본 ${k}` : '대화'}</span>${h.lang && TEST_LANGS[h.lang] ? `<span class="bt-tag bt-tag-ghost">${TEST_LANGS[h.lang].label}</span>` : ''}${h.result?.criteria && !isStrictMethod(h.result.method) ? '<span class="bt-tag bt-tag-ghost">예전 채점</span>' : ''}
+            <span class="bt-tag bt-tag-ghost">${h.mode === 'card' ? '카드' : k ? `대본 ${k}` : '대화'}</span>${h.lang && TEST_LANGS[h.lang] ? `<span class="bt-tag bt-tag-ghost">${TEST_LANGS[h.lang].label}</span>` : ''}${h.old || (h.result?.criteria && !isStrictMethod(h.result.method)) ? '<span class="bt-tag bt-tag-ghost">예전 채점</span>' : ''}
         </button>`;
-    }).join('');
+    }).join('') + (history.length > shown ? `<div class="bt-actions"><button type="button" class="bt-btn bt-btn-sm" id="bt_hist_more">${ico('clock-rotate-left')}<span>예전 기록 ${history.length - shown}개 더 보기</span></button></div>` : '');
+    $id('hist_more')?.addEventListener('click', () => renderHistory(history, history.length));
     el.querySelectorAll('.bt-hist-item').forEach(item => item.addEventListener('click', () => {
         const i = Number(item.dataset.idx);
-        renderResult(history[i], ...comparablePrev(history, history[i]));
+        if (history[i].slim) renderSlimResult(history[i]);
+        else renderResult(history[i], ...comparablePrev(history, history[i]));
         scrollPanelTo($id('result'));
     }));
 }

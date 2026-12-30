@@ -38,6 +38,7 @@ async function renderGuide(data = null) {
     box.style.display = '';
     const char = getCurrentCharacter();
     const cd = char ? data || await loadCharData(char) : null;
+    if (char && !isOpenChar(char)) return; // another character was opened meanwhile
     const hasRef = !!(cd && (String(cd.refText || '').trim() || arr(cd.urls).length));
     const hasRun = !!(cd && (arr(cd.runs).length || arr(cd.history).length));
     const hasResult = !!(cd && arr(cd.history).length);
@@ -46,7 +47,7 @@ async function renderGuide(data = null) {
         [hasRef && !emptyDesc, hasRef && emptyDesc ? 'Description 만들기' : '원작 자료 넣기',
             hasRef && emptyDesc
                 ? '자료는 있는데 카드의 Description이 비어 있어요. <b>봇 만들기</b>에서 마음에 드는 봇을 골라 그 형식으로 써 넣을 수 있어요.'
-                : '아래에 위키 링크를 넣고 <b>링크 불러오기</b>를 눌러요. 원작과 비교할 때 써요.',
+                : '아래에 위키 링크를 넣고 <b>링크 불러오기</b>를 눌러요. 글 파일이 있으면 <b>파일 넣기</b>로 넣어도 돼요. 원작과 비교할 때 써요.',
             hasRef && emptyDesc ? `<button type="button" class="bt-btn bt-btn-sm bt-btn-primary" data-bt-go="el:bt_build_run">${ico('pen-nib')}<span>봇 만들기로</span></button>`
                 : ''],
         [hasRun, '테스트 돌리기', 'AI가 유저 역할로 몇 턴 대화하고, 끝나면 자동으로 평가해요. 기존 채팅은 건드리지 않아요.', `<button type="button" class="bt-btn bt-btn-sm ${hasRef && !hasRun ? 'bt-btn-primary' : ''}" data-bt-go="tab:test">${ico('flask')}<span>테스트 탭으로</span></button>`],

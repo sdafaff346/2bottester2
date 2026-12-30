@@ -93,6 +93,19 @@ function endProgress(text) {
     if (!running && statusRaw === text) setStatus('');
 }
 
+/** The particle that fits a word: josa('초안 2', '을/를') → '를'. The first of the pair follows a final consonant. */
+function josa(word, pair) {
+    const [closed, open] = pair.split('/');
+    const w = String(word ?? '').replace(/[”"'’)\]\s]+$/, '');
+    const c = w.slice(-1);
+    let end; // 0 = vowel, 8 = ㄹ, other = another consonant
+    if (/[가-힣]/.test(c)) end = (c.charCodeAt(0) - 0xAC00) % 28;
+    else if (/\d/.test(c)) end = [1, 8, 0, 1, 0, 0, 1, 8, 8, 0][c];
+    else if (/[a-z]/i.test(c)) end = /l$/i.test(w) ? 8 : /[mn]$|ng$/i.test(w) ? 1 : 0;
+    else return `${closed}(${open})`;
+    return end && !(closed === '으로' && end === 8) ? closed : open;
+}
+
 /** A saved time as people say it: 오늘 오후 3:05 · 어제 오전 9:10 · 12월 3일 오후 1:20 · 2025년 7월 1일 오후 1:20. No seconds. */
 function whenText(t, now = Date.now()) {
     const d = new Date(t);

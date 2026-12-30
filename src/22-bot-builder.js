@@ -12,7 +12,10 @@ const BUILD_LENS = { ref: '틀과 비슷하게', short: '더 짧게 (약 0.6배)
 const BUILD_SOURCES = [
     ['ref', '원작 자료'], ['know', 'AI가 아는 원작'], ['memo', '일부러 다르게 한 설정'], ['caeh', '캐해 방향'], ['voice', '말투 프로필'], ['cur', '지금 Description 살리기'],
 ];
-let buildResult = null;
+let buildResult = null; // the draft on screen, one of buildDrafts
+// v4.40.0: writing again adds a draft beside the others instead of replacing the only one
+const DRAFTS_MAX = 5;
+let buildDrafts = [];
 let buildProgress = null; // { title, steps, step, start, btn, timer } while a 봇 만들기 job runs (v4.14.1, v4.15.0)
 
 /** Full character object (SillyTavern may only hold a shallow copy until the character is opened). */
@@ -212,6 +215,17 @@ function fillBuildMust() {
     cb.checked = buildNsfwOn();
 }
 
+/** Saved drafts → [all, the one shown]. Before v4.40.0 a single draft was saved. */
+function openDrafts(saved, avatar) {
+    const list = (Array.isArray(saved?.list) ? saved.list : [saved]).filter(d => d?.text && d.avatar === avatar);
+    return [list, list[saved?.pick] || list[list.length - 1] || null];
+}
+
+/** What the writer is told about drafts that exist, so that another one is worth comparing. */
+function otherDraftsText(list) {
+    return list.slice(-3).map((d, i) => `Draft ${i + 1}${arr(d.engine).length ? `\nwhat drives the character: ${d.engine.join(' / ')}` : ''}\n${truncate(d.text, 1500)}`).join('\n\n');
+}
+
 async function fillBuildUI() {
     if (!$id('build_ref')) return;
     const s = getSettings();
@@ -228,7 +242,7 @@ async function fillBuildUI() {
     if (buildResult?.avatar !== char?.avatar) {
         const draft = char ? (await loadCharData(char)).buildDraft : null; // v4.18.0: an unused draft survives a switch or refresh
         if (getCurrentCharacter()?.avatar !== char?.avatar) return;
-        buildResult = draft?.text && draft.avatar === char.avatar ? draft : null;
+        [buildDrafts, buildResult] = openDrafts(draft, char?.avatar);
     }
     if (buildFactsView?.avatar !== char?.avatar) {
         if (factSaveTimer) await saveFactsNow();
@@ -667,6 +681,7 @@ async function runWrite() {
             : Math.round(tplTok * ({ ref: 1, short: 0.6, long: 1.5 }[len] || 1)) + (must.length + (nsfw ? 1 : 0)) * 120;
         const lostNsfw = !nsfw && m.useCur && hasNsfwPaste(m.cur, cd);
         const nsfwProfiles = nsfw ? buildNsfwProfiles(cd) : [];
+        const others = buildDrafts.filter(d => d.avatar === char.avatar);
         const asked = userAsked(cd, req);
         const userOff = !nsfw && !asked;
         const system = withCustom(userRules(userOff, [
@@ -678,6 +693,7 @@ async function runWrite() {
             nsfw ? buildNsfwRule() : BUILD_NO_NSFW_RULE,
             'CONTENT: ONLY from the [Fact sheet] — the creator checked every line in it. Lines marked (inferred) or (recalled by the AI) may be used; list each (inferred) one you used in <guessed>, and also each fan-interpretation line. Do not add facts that are not in the sheet, not even canon you know; if the format needs something the sheet lacks, list it in <missing> instead. Showing a pattern from the sheet in a new everyday moment, gesture or sample line is not a new fact: do that freely. The creator\'s own lines and notes override canon.',
             BUILD_WRITE_RULES,
+            others.length ? 'ANOTHER DRAFT: the creator already has the drafts under [Drafts already written] and wants a different one to choose from. Same facts, same chosen direction, same format; but come at the character from another true side: other facts first, other everyday moments, other sentences and sample lines. Never bend a fact or the personality only to be different, and never mention the other drafts.' : '',
             chosenDirectionBlock(cd),
             pickedRepliesBlock(cd),
             funStyleBlock({ samples: true }), // v4.17.0: the saved reference style now guides new bots too
@@ -697,6 +713,7 @@ async function runWrite() {
             '<description>', 'the full Description text', '</description>',
         ].filter(Boolean).join('\n'), { asked }), 'diet');
         const prompt = [
+            others.length ? `[Drafts already written — do not repeat their moments, sample lines or wording]\n${otherDraftsText(others)}` : '',
             fmtText ? `[Reference description — FORMAT ONLY, do not use its content]\n${truncate(fmtText, 9000)}` : '',
             `[Character to write: ${char.name}]`,
             timePointBlock(cd),
@@ -725,15 +742,16 @@ async function runWrite() {
             engine: tagLines(raw, 'engine'), splitLore: lore, dir: pickedDirTitle(cd),
             before: m.cur.trim() ? await countTokens(m.cur).catch(() => 0) : 0, after,
             checks: buildChecks(text, { ...checkOpts, userName: ctx().name1, tok: after }),
-            review: null, view: 'orig',
+            review: null, view: 'orig', no: Math.max(0, ...others.map(d => d.no || 1)) + 1,
         };
+        buildDrafts = [...others, buildResult].slice(-DRAFTS_MAX);
         await saveBuildDraft(buildResult);
         endBuildProgress();
         setBuildFold('build_facts', true);
         setBuildFold('build_dir', true);
         renderBuildResult();
         setStatus('✅ Description을 만들었어요 — 확인 후 넣어 주세요');
-        toastr.success('Description을 만들었어요. 확인한 뒤 넣어 주세요.');
+        toastr.success(others.length ? `초안 ${buildResult.no}${josa(buildResult.no, '을/를')} 만들었어요. 먼저 쓴 초안도 그대로 있어요.` : 'Description을 만들었어요. 확인한 뒤 넣어 주세요.');
         scrollPanelTo($id('build_result'));
     } catch (e) {
         buildFail(e, 'Description 쓰기 실패', runWrite);
@@ -795,15 +813,42 @@ async function runReview() {
     }
 }
 
-/** Keeps the written draft with the character until it is put into the card (v4.18.0). null clears it. */
+/** Keeps the written drafts with the character until one is put into the card (v4.18.0, several since v4.40.0). null clears them. */
 async function saveBuildDraft(r, avatar = r?.avatar) {
     const char = { avatar };
+    const list = buildDrafts.filter(d => d.avatar === avatar); // before waiting: opening another character replaces buildDrafts
     const cd = await loadCharData(char);
-    cd.buildDraft = r ? structuredClone(r) : null;
+    cd.buildDraft = r ? structuredClone({ list: list.includes(r) ? list : [r], pick: Math.max(0, list.indexOf(r)) }) : null;
     await saveCharData(char, cd, { hand: ['buildDraft'] });
 }
 
 // --- result ---
+
+const draftText = (d) => (d.view === 'fixed' && d.review?.fixed) || d.text;
+const draftName = (d) => `초안 ${d.no || 1}`;
+
+/** Buttons to switch between drafts, and what sets them apart. Nothing while there is only one. */
+function draftsHtml(r) {
+    if (buildDrafts.length < 2) return '';
+    const tokOf = (d) => (d.view === 'fixed' && d.review?.fixed ? d.review.tok : d.after) || 0;
+    const badOf = (d) => arr(d.view === 'fixed' && d.review?.fixed ? d.review.checks : d.checks).filter(c => !c.ok).length;
+    return `<div class="bt-seg bt-out-seg" role="group" aria-label="초안 고르기">${buildDrafts.map((d, i) => `<button type="button" class="bt-seg-item${d === r ? ' active' : ''}" data-draft="${i}" aria-pressed="${d === r}">${draftName(d)}${d.applied ? '<small>넣음</small>' : ''}</button>`).join('')}</div>
+        <details class="bt-disclosure bt-disclosure-sm"${draftsOpen ? ' open' : ''} id="bt_build_cmp"><summary><span>초안 ${buildDrafts.length}개 한눈에 비교</span>${ico('chevron-down')}</summary><div class="bt-out-notes">${buildDrafts.map(d => `<h5>${draftName(d)} · ${tokOf(d).toLocaleString()} 토큰${badOf(d) ? ` · 확인할 것 ${badOf(d)}개` : ''}</h5>
+          <p class="bt-note">${escapeHtml([d.dir ? `캐해: ${d.dir}` : '', d.refName].filter(Boolean).join(' · '))}</p>${arr(d.engine).length ? renderList(d.engine) : ''}`).join('')}</div></details>`;
+}
+let draftsOpen = false;
+
+async function removeDraft(r) {
+    if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
+    const c = ctx();
+    if (c.callGenericPopup && !saidYes(await c.callGenericPopup(`${draftName(r)}${josa(draftName(r), '을/를')} 지울까요? 되돌릴 수 없어요.`, c.POPUP_TYPE.CONFIRM))) return;
+    if (running || !buildDrafts.includes(r)) return;
+    const at = buildDrafts.indexOf(r);
+    buildDrafts = buildDrafts.filter(d => d !== r);
+    buildResult = buildDrafts[Math.min(at, buildDrafts.length - 1)] || null;
+    await saveBuildDraft(buildResult, r.avatar);
+    renderBuildResult();
+}
 
 function renderBuildResult() {
     const el = $id('build_result');
@@ -813,7 +858,7 @@ function renderBuildResult() {
     if (!r) { el.innerHTML = ''; return; }
     const rv = r.review;
     const useFixed = !!(rv?.fixed && r.view === 'fixed');
-    const text = useFixed ? rv.fixed : r.text;
+    const text = draftText(r);
     const tok = useFixed ? rv.tok : r.after;
     const checks = arr(useFixed ? rv.checks : r.checks);
     const bad = checks.filter(c => !c.ok).length;
@@ -821,16 +866,19 @@ function renderBuildResult() {
     const otherDir = r.dir !== undefined && r.dir !== nowDir;
     el.innerHTML = `
       <section class="bt-card bt-build-out">
-        <div class="bt-out-head"><h4>새 Description</h4><span class="bt-step-meta">${r.before ? `${r.before.toLocaleString()} → ` : ''}<b>${(tok || 0).toLocaleString()}</b> 토큰</span></div>
+        <div class="bt-out-head"><h4>${buildDrafts.length > 1 ? draftName(r) : '새 Description'}</h4><span class="bt-step-meta">${r.before ? `${r.before.toLocaleString()} → ` : ''}<b>${(tok || 0).toLocaleString()}</b> 토큰</span></div>
+        ${draftsHtml(r)}
         <dl class="bt-made">${r.dir !== undefined ? `<dt>캐해</dt><dd>${r.dir ? escapeHtml(r.dir) : '고르지 않음'}</dd>` : ''}<dt>틀</dt><dd>${escapeHtml(r.refName)}${r.refTok ? ` <small>${r.refTok.toLocaleString()} 토큰</small>` : ''}</dd></dl>
-        ${otherDir ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} 지금 고른 캐해는 <b>${escapeHtml(nowDir || '없음')}</b>이에요. 그걸로 바꾸려면 <b>다시 쓰기</b>를 눌러 주세요.</p>` : ''}
+        ${otherDir ? `<p class="bt-apply-warn">${ico('triangle-exclamation')} 지금 고른 캐해는 <b>${escapeHtml(nowDir || '없음')}</b>${josa(nowDir || '없음', '이에요/예요')}. 그걸로 보려면 <b>다른 초안 쓰기</b>를 눌러 주세요.</p>` : ''}
         ${rv?.fixed ? `<div class="bt-seg bt-out-seg" role="group" aria-label="볼 글 고르기"><button type="button" class="bt-seg-item${useFixed ? '' : ' active'}" data-view="orig" aria-pressed="${!useFixed}">처음 쓴 글</button><button type="button" class="bt-seg-item${useFixed ? ' active' : ''}" data-view="fixed" aria-pressed="${useFixed}">고친 글</button></div>` : ''}
         <pre class="bt-paste bt-diet-out bt-out-text" tabindex="0">${escapeHtml(text)}</pre>
         <div class="bt-actions bt-out-tools">
           <button type="button" class="bt-btn bt-btn-sm" id="bt_build_copy">${ico('copy')}<span>복사</span></button>
-          <button type="button" class="bt-btn bt-btn-sm" id="bt_build_again">${ico('rotate-right')}<span>다시 쓰기</span></button>
+          <button type="button" class="bt-btn bt-btn-sm" id="bt_build_again">${ico('plus')}<span>다른 초안 쓰기</span></button>
           <button type="button" class="bt-btn bt-btn-sm" id="bt_build_review">${ico('magnifying-glass-chart')}<span>${rv ? '다시 검수' : '검수하기'}</span></button>
+          ${buildDrafts.length > 1 ? `<button type="button" class="bt-btn bt-btn-sm" id="bt_build_drop">${ico('trash')}<span>이 초안 지우기</span></button>` : ''}
         </div>
+        <p class="bt-note"><b>다른 초안 쓰기</b>는 AI를 1번 불러서 다른 장면과 문장으로 하나 더 써요. ${buildDrafts.length >= DRAFTS_MAX ? `초안은 ${DRAFTS_MAX}개까지라 더 쓰면 <b>${draftName(buildDrafts[0])}</b>${josa(draftName(buildDrafts[0]), '이/가')} 지워져요.` : '지금 초안은 그대로 남아요.'}</p>
         ${r.guessed.length ? `<div class="bt-build-flag warn"><b>${ico('circle-exclamation')} 추측·팬덤 해석으로 쓴 것</b>${renderList(r.guessed)}<small>원작과 맞는지 꼭 확인해 주세요.</small></div>` : ''}
         ${rv ? `<div class="bt-build-review${rv.issues.length ? ' warn' : ''}"><b>${ico(rv.issues.length ? 'magnifying-glass-chart' : 'circle-check')} ${rv.from === 'trial' ? '장면 시험' : '검수'} ${rv.issues.length ? `· 고친 곳 ${rv.issues.length}개` : '· 고칠 곳 없음'}</b>${rv.issues.length && rv.from !== 'trial' ? renderList(rv.issues) : ''}</div>` : ''}
         ${trialHtml(r.trial)}
@@ -851,7 +899,15 @@ function renderBuildResult() {
     bindTrialIntro(el, 'build');
     el.querySelector('[data-act="replay"]')?.addEventListener('click', () => runTrial('build', { replay: true }));
     $id('build_again').addEventListener('click', runWrite);
-    el.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => { r.view = b.dataset.view; renderBuildResult(); }));
+    $id('build_drop')?.addEventListener('click', () => removeDraft(r));
+    $id('build_cmp')?.addEventListener('toggle', (e) => { draftsOpen = e.target.open; });
+    el.querySelectorAll('[data-draft]').forEach(b => b.addEventListener('click', () => {
+        if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; } // the job belongs to the draft on screen
+        buildResult = buildDrafts[Number(b.dataset.draft)] || r;
+        renderBuildResult();
+        saveBuildDraft(buildResult);
+    }));
+    el.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => { r.view = b.dataset.view; renderBuildResult(); if (!running) saveBuildDraft(r); }));
     $id('build_apply').addEventListener('click', async () => {
         if (r.lostNsfw) {
             const c = ctx();
@@ -863,7 +919,7 @@ function renderBuildResult() {
         const ok = await applyReplace({ kind: 'field', field: 'description', label: 'Description' }, text, { tag: '새로 쓴', noun: '새 Description', note: `틀: ${r.refName} (형식만)${useFixed ? ' · 고친 판' : ''}` });
         if (ok) {
             const b = $id('build_apply');
-            await saveBuildDraft(null, r.avatar);
+            if (buildDrafts.length > 1) { for (const d of buildDrafts) d.applied = d === r; await saveBuildDraft(r); } else await saveBuildDraft(null, r.avatar);
             if (b) { b.classList.add('disabled'); b.querySelector('span').textContent = '넣었어요'; }
             refreshBuildSources();
             runDoctorLocal(true);

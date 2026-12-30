@@ -448,7 +448,7 @@ function dietKeywordNote(keys, { msgs = null, first = '', quietOk = false } = {}
     const ks = arr(keys).map(k => String(k).trim()).filter(k => k && !/^\/.+\/[a-z]*$/i.test(k));
     if (!ks.length) return '';
     const short = ks.find(k => [...k].length < 2);
-    if (short) return `키워드 “${short}”는 너무 짧아서 엉뚱한 말에도 켜질 수 있어요`;
+    if (short) return `키워드 “${short}”${josa(short, '은/는')} 너무 짧아서 엉뚱한 말에도 켜질 수 있어요`;
     const list = msgs ?? recentChatTexts(20);
     if (list.length < 6) return '';
     const low = ks.map(k => k.toLowerCase());
@@ -640,7 +640,9 @@ async function refreshDietList() {
     const char = getCurrentCharacter();
     if (!list) return;
     if (!char) { list.innerHTML = '<p class="bt-note">캐릭터 채팅을 열어주세요.</p>'; return; }
-    dietCache = await dietTargets(char);
+    const targets = await dietTargets(char);
+    if (!isOpenChar(char)) return; // another character was opened meanwhile
+    dietCache = targets;
     const permEl = $id('diet_perm');
     const permTok = dietCache.filter(t => t.cost === 'perm' || t.cost === 'lorec').reduce((a, t) => a + t.tokens, 0);
     if (permEl) {

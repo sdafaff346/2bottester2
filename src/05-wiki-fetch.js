@@ -72,7 +72,7 @@ const tooShortPage = (text) => String(text || '').length < 200;
 function looksBlocked(text) {
     const t = String(text || '');
     return t.length < 200
-        || /Just a moment|cf-chl|Checking your browser|Attention Required|Access denied|captcha/i.test(t.slice(0, 3000));
+        || /Just a moment|cf-chl|Checking your browser|Attention Required|Access denied|captcha|百度安全验证/i.test(t.slice(0, 3000));
 }
 
 /** A broken % in an address must not stop the whole lookup. */
@@ -113,6 +113,10 @@ const isWikiNoiseTemplate = (name) => {
 };
 const WIKI_SKIP_KEYS = /^(image\d*|images?|caption|imagewidth|imagesize|width|size|gallery|signature|bgcolor|color|colour|style|class|align|float|title-?color|header-?color|text-?color)$/i;
 
+// game wikis list hundreds of bare numbers (attack, cost, range); only the ones about the person are worth reading
+const WIKI_BARE_NUMBER = /^[+\-]?[\d.,*%\s]+$/;
+const WIKI_NUMBER_KEYS = /年|岁|歲|月|日|身高|体重|體重|编号|編號|歳|話|巻/;
+
 /** Turns one innermost {{template|…}} into readable text (infobox fields become "key: value" lines). */
 function renderWikiTemplate(inner) {
     const parts = inner.split('|');
@@ -122,10 +126,10 @@ function renderWikiTemplate(inner) {
     const pos = [];
     for (const p of parts) {
         const eq = p.indexOf('=');
-        if (eq > 0 && /^[\w\s\-]+$/.test(p.slice(0, eq))) {
+        if (eq > 0 && /^[\w\s\-\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7a3·]{1,40}$/.test(p.slice(0, eq))) {
             const key = p.slice(0, eq).trim();
             const val = p.slice(eq + 1).trim();
-            if (val && !WIKI_SKIP_KEYS.test(key)) named.push(`${key.replace(/_/g, ' ')}: ${val.replace(/\s*\n\s*/g, ' ')}`);
+            if (val && !WIKI_SKIP_KEYS.test(key) && !(/[\u4e00-\u9fff]/.test(key) && WIKI_BARE_NUMBER.test(val) && !WIKI_NUMBER_KEYS.test(key))) named.push(`${key.replace(/_/g, ' ')}: ${val.replace(/\s*\n\s*/g, ' ')}`);
         } else if (p.trim()) {
             pos.push(p.trim());
         }
@@ -155,9 +159,9 @@ function cleanWikitext(raw) {
     for (let i = 0; i < 6; i++) {
         const before = s;
         s = s
-            .replace(/\[\[(?!\s*(?:File|Image|Category|Media|파일|분류|ファイル|画像|カテゴリ)\s*:)([^\[\]|]*)\|([^\[\]]*)\]\]/gi, '$2')
-            .replace(/\[\[(?!\s*(?:File|Image|Category|Media|파일|분류|ファイル|画像|カテゴリ)\s*:)([^\[\]|]*)\]\]/gi, '$1')
-            .replace(/\[\[\s*(?:File|Image|Category|Media|파일|분류|ファイル|画像|カテゴリ)\s*:[^\[\]]*\]\]/gi, '');
+            .replace(/\[\[(?!\s*(?:File|Image|Category|Media|파일|분류|ファイル|画像|カテゴリ|文件|分类|分類|檔案)\s*:)([^\[\]|]*)\|([^\[\]]*)\]\]/gi, '$2')
+            .replace(/\[\[(?!\s*(?:File|Image|Category|Media|파일|분류|ファイル|画像|カテゴリ|文件|分类|分類|檔案)\s*:)([^\[\]|]*)\]\]/gi, '$1')
+            .replace(/\[\[\s*(?:File|Image|Category|Media|파일|분류|ファイル|画像|カテゴリ|文件|分类|分類|檔案)\s*:[^\[\]]*\]\]/gi, '');
         if (s === before) break;
     }
     // templates, innermost first
@@ -406,6 +410,7 @@ async function fetchReference(url) {
     if (u.hostname.endsWith('fandom.com') || u.hostname.endsWith('wikia.org')) text = await fetchFandom(u);
     else if (u.hostname.endsWith('namu.wiki')) text = await fetchNamu(u);
     else if (u.hostname.endsWith('dic.pixiv.net')) text = await fetchPixiv(u);
+    else if (zhWiki(u)) text = await fetchZhWiki(u);
     else text = htmlToText(await visit(u.href));
 
     if (looksBlocked(text)) {

@@ -4,7 +4,7 @@ const assert = require('assert');
 const { load } = require('./harness');
 
 const NAMES = ['stripReasoning', 'truncate', 'pickTag', 'tagLines', 'escapeHtml', 'parseRegexKey', 'keyMatches', 'LORE_LANGS', 'readLangKeys', 'LORE_MAX', 'LORE_MAX_CONSTANT', 'LORE_KEYS_PER_LANG',
-    'LORE_SCRIPT', 'LORE_COMMON', 'splitLoreKeys', 'checkLoreKey', 'loreKeyFires', 'loreScripts', 'testLoreKeys', 'parseLoreDraft', 'loreEntryNotes',
+    'LORE_SCRIPT', 'LORE_COMMON', 'splitLoreKeys', 'checkLoreKey', 'josa', 'loreKeyFires', 'loreScripts', 'testLoreKeys', 'parseLoreDraft', 'loreEntryNotes',
     'koSplit', 'koJoin', 'KO_FUSE', 'KO_REGULAR_B', 'KO_REGULAR_H', 'koVerbForms', 'koTrim', 'KO_NEXT', 'koVerbKey', 'JA_GODAN', 'JA_ICHIDAN_END', 'JA_ICHIDAN_ONE', 'jaVerbForms', 'zhVerbForms', 'KO_TAIL', 'expandLoreKey', 'loreLineLang', 'silentLines', 'guardLoreKey', 'regexWords', 'trimRegexKey', 'dropCrossKeys', 'noisyKeys',
     'LORE_POS', 'LORE_AT_DEPTH', 'LORE_KINDS', 'LORE_KIND_RULE', 'loreKindOf', 'placeNow', 'placeFor', 'samePlace', 'placeText', 'wholeWordsHurt', 'placeWrite', 'placeFlip', 'placeEdit',
     'loreEntryOptions', 'loreFile', 'parseLoreVerify', 'usableLore'];

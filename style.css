@@ -531,9 +531,9 @@
 
 #bt_panel .bt-meters { display: grid; gap: 16px; }
 #bt_panel .bt-meter-top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
-#bt_panel .bt-meter-label { font-size: 13px; font-weight: 600; }
+#bt_panel .bt-meter-label { min-width: 0; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 #bt_panel .bt-meter-label small { font-weight: 500; font-size: 12px; }
-#bt_panel .bt-meter-val { display: inline-flex; align-items: baseline; gap: 8px; font-variant-numeric: tabular-nums; }
+#bt_panel .bt-meter-val { flex: none; display: inline-flex; align-items: baseline; gap: 8px; font-variant-numeric: tabular-nums; }
 #bt_panel .bt-meter-val b { font-size: 16px; font-weight: 700; }
 #bt_panel .bt-meter-val small { margin-left: -6px; font-size: 12px; color: var(--bt-muted); }
 #bt_panel .bt-meter-val.muted { color: var(--bt-faint); }
@@ -3589,6 +3589,11 @@
 #bt_panel .bt-range { filter: none; box-shadow: none; }
 #bt_panel #bt_result > .bt-actions { padding-bottom: 20px; }
 .bt-apply-dialog, .bt-apply-dialog :where(*) { text-shadow: none; }
+/* a long file or lorebook name breaks instead of pushing the window's text out */
+.bt-apply-dialog, .bt-ailog, .bt-mark-dialog, .bt-apply-list, .bt-long-name { overflow-wrap: anywhere; }
+:is(.bt-apply-dialog, .bt-ailog, .bt-mark-dialog) > * { min-width: 0; }
+.bt-ailog-body > *, .bt-ailog-head > span { min-width: 0; }
+.bt-ailog-head .menu_button { flex: none; }
 #bt_panel .bt-hist-item { display: flex; flex-wrap: wrap; gap: 4px 10px; }
 #bt_panel .bt-hist-score { flex: none; min-width: 54px; }
 #bt_panel .bt-hist-date { flex: 1 1 120px; min-width: 0; }

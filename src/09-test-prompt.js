@@ -20,7 +20,7 @@ async function selectPresetByName(name) {
     } catch (e) { console.warn(LOG, '/preset failed, trying the preset manager', e); }
     const pm = await presetManager();
     const v = pm?.findPreset?.(name);
-    if (v === undefined || v === null || v === -1) throw new Error(`프리셋 “${name}”을 찾지 못했어요`);
+    if (v === undefined || v === null || v === -1) throw new Error(`프리셋 “${name}”${josa(name, '을/를')} 찾지 못했어요`);
     pm.selectPreset(v);
 }
 

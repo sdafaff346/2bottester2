@@ -73,12 +73,31 @@ function evalUserLines(n, range = null) {
     return evalSlice(n, range).part.filter(x => x.m.is_user).map(x => x.m.mes.replace(/\s+/g, ' ').trim());
 }
 
+// v4.40.0: 20 results were kept and the rest was lost. Now the newest keep everything and older ones keep their scores.
+const HIST_FULL = 30;
+const HIST_ALL = 300;
+
+/** An old result without its long texts: about 0.5 KB instead of 30. */
+function slimHistory(h) {
+    if (h.slim) return h;
+    const r = h.result || {};
+    const count = (v) => arr(r.criteria).filter(x => x.verdict === v).length;
+    return {
+        time: h.time, mode: h.mode, chatId: h.chatId, lang: h.lang, scriptKey: h.scriptKey, range: h.range, sheet: h.sheet, cardHash: h.cardHash, slim: true,
+        old: !!r.criteria && !isStrictMethod(r.method),
+        ...(Array.isArray(r.criteria) ? { n: { pass: count('pass'), partial: count('partial'), fail: count('fail') } } : {}),
+        result: { overall: r.overall, fun: r.fun ?? null, method: r.method, summary: truncate(String(r.summary || ''), 300) },
+    };
+}
+
+const trimHistory = (list) => arr(list).slice(0, HIST_ALL).map((h, i) => (i < HIST_FULL ? h : slimHistory(h)));
+
 /**
  * The latest earlier result that was measured the same way (same mode, sheet and test messages).
  * Returns [prevEntry, note] — note says why there is nothing to compare with.
  */
 function comparablePrev(history, entry) {
-    const list = arr(history).filter(h => h !== entry && h.time < entry.time);
+    const list = arr(history).filter(h => h !== entry && !h.slim && h.time < entry.time);
     if (!list.length) return [null, ''];
     const sheetOf = (h) => h.sheet || h.result?.sheet || (h.result?.criteria ? '?' : 'classic');
     const rangeOf = (h) => (h.range ? `${h.range.from}-${h.range.to}` : '');
@@ -190,8 +209,11 @@ ${guideCardHtml()}
         <textarea id="bt_urls" class="bt-input bt-mono" rows="3" aria-label="위키 링크" placeholder="https://namu.wiki/w/…&#10;https://dic.pixiv.net/a/…&#10;https://xxx.fandom.com/wiki/…"></textarea>
         <div class="bt-actions">
           <button type="button" id="bt_fetch" class="bt-btn bt-btn-primary">${ico('download')}<span>링크 불러오기</span></button>
+          <button type="button" id="bt_filepick" class="bt-btn">${ico('file-arrow-up')}<span>파일 넣기</span></button>
+          <input type="file" id="bt_srcfile" accept="${SOURCE_FILE_TYPES}" multiple hidden>
           ${toggle('append', '기존 자료에 이어붙이기')}
         </div>
+        <p class="bt-note">파일은 txt, md, html, epub, docx, pdf를 읽어요. 이 브라우저 안에서만 읽고, 늘 지금 자료 뒤에 붙여요.</p>
         <div class="bt-field-meta bt-src-meta"><span id="bt_refcount"></span></div>
         <textarea id="bt_reftext" class="bt-input bt-reftext" rows="6" aria-label="원작 자료" placeholder="불러온 위키 내용이 여기에 들어와요.&#10;수집이 막힌 사이트는 직접 복사해서 붙여넣어도 돼요."></textarea>
         <div class="bt-actions bt-actions-end">
@@ -657,6 +679,8 @@ function bindPanel() {
 
     // Source page
     $id('reftext').addEventListener('input', updateRefCount);
+    $id('filepick').addEventListener('click', () => $id('srcfile').click());
+    $id('srcfile').addEventListener('change', (ev) => { const files = [...ev.target.files]; ev.target.value = ''; onSourceFiles(files); });
     for (const id of ['urls', 'reftext', 'authornote', 'timepoint', 'timepast']) $id(id).addEventListener('change', () => saveSourceFromUI(false));
     $id('savesrc').addEventListener('click', () => saveSourceFromUI(true));
     bindCaehUI();

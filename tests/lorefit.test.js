@@ -4,7 +4,7 @@ const assert = require('assert');
 const { load } = require('./harness');
 
 const KEYS = ['stripReasoning', 'truncate', 'pickTag', 'tagLines', 'escapeHtml', 'parseRegexKey', 'keyMatches', 'LORE_LANGS', 'LORE_LANG_EN', 'LORE_KEYS_PER_LANG', 'LORE_SCRIPT', 'LORE_COMMON',
-    'splitLoreKeys', 'checkLoreKey', 'loreKeyFires', 'loreScripts', 'testLoreKeys', 'readLangKeys', 'loreKeywordRules', 'koreanLines', 'dedupUnits', 'removeSpans', 'LORE_MAX_CONSTANT',
+    'splitLoreKeys', 'checkLoreKey', 'josa', 'loreKeyFires', 'loreScripts', 'testLoreKeys', 'readLangKeys', 'loreKeywordRules', 'koreanLines', 'dedupUnits', 'removeSpans', 'LORE_MAX_CONSTANT',
     'koSplit', 'koJoin', 'KO_FUSE', 'KO_REGULAR_B', 'KO_REGULAR_H', 'koVerbForms', 'koTrim', 'KO_NEXT', 'koVerbKey', 'JA_GODAN', 'JA_ICHIDAN_END', 'JA_ICHIDAN_ONE', 'jaVerbForms', 'zhVerbForms', 'KO_TAIL', 'expandLoreKey', 'loreLineLang', 'silentLines', 'guardLoreKey', 'regexWords', 'trimRegexKey', 'dropCrossKeys', 'noisyKeys',
     'LORE_POS', 'LORE_AT_DEPTH', 'LORE_KINDS', 'LORE_KIND_RULE', 'loreKindOf', 'placeNow', 'placeFor', 'samePlace', 'placeText', 'wholeWordsHurt', 'placeWrite', 'placeFlip', 'placeEdit'];
 const FIT = ['LORE_FIT_BATCH', 'LORE_FIT_CHARS', 'fitBatches', 'fitKeys', 'lostMacros', 'parseLoreFit', 'fitChanged', 'deadKeys', 'capConstants', 'fillLoreKeys', 'fitWrite'];
@@ -129,9 +129,11 @@ test('v4.33.0 상시 제안은 3개까지, 키워드 없는 항목을 키워드�
 
 test('v4.33.0 이름 언어: 내용은 이름·고유명사 빼고 영어, 항목 이름만 고른 언어', async () => {
     const stub = "const withCustom = (t) => t; const properNounRule = () => ''; const macroNameRule = () => ''; const getSettings = () => ({}); const caehGuide = () => ''; const chosenDirectionBlock = () => ''; const botTypeGuide = () => ''; const NO_SHIP_RULE = '';";
-    const f = await load(['LORE_LANG_EN', 'LORE_MAX', 'LORE_MAX_CONSTANT', 'LORE_KIND_RULE', 'loreKeywordRules', 'englishTextRule', 'USER_OFF_RULE', 'USER_ON_RULE', 'withoutUser', 'userRules', 'loreSystem'], stub);
+    const f = await load(['LORE_LANG_EN', 'LORE_NAME_RULE', 'LORE_MAX', 'LORE_MAX_CONSTANT', 'LORE_KIND_RULE', 'loreKeywordRules', 'englishTextRule', 'USER_OFF_RULE', 'USER_ON_RULE', 'withoutUser', 'userRules', 'loreSystem'], stub);
     const ask = (nameLang) => f.loreSystem({ langs: ['ko'], useAi: false, char: { name: '봇' }, cd: {}, nameLang });
     assert.match(ask('en'), /write it in ENGLISH, short/);
     assert.match(ask('ko'), /write it in KOREAN, short/);
-    for (const l of ['ko', 'en']) assert.match(ask(l), /<content> is written in ENGLISH to save tokens/);
+    assert.match(ask('ja'), /write it in JAPANESE, short/);
+    assert.match(ask('zh'), /write it in SIMPLIFIED CHINESE, short/);
+    for (const l of ['ko', 'en', 'ja', 'zh']) assert.match(ask(l), /<content> is written in ENGLISH to save tokens/);
 });

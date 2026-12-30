@@ -113,6 +113,7 @@ async function renderRescue() {
             <button type="button" class="bt-btn bt-btn-sm" id="bt_rescue_undo_all">${ico('rotate-left')}<span>전부 되돌리기</span></button>
         </div>` : '';
 
+    if (!isOpenChar(char)) return; // a slower drawing for the character that was open before
     el.innerHTML = `
         <h4 class="bt-subhead">이 채팅에 들어간 것</h4>
         ${chatHtml}
