@@ -202,9 +202,14 @@ async function requestJsonOnce({ system, prompt, profileId = '', maxTokens = 400
 /** Why the last evaluation gave no score ('' = it did); shown in the language table. */
 let lastEvalError = '';
 
-async function runEvaluation({ useChat = true, messages = 0, twice = false, range = null, testLang = '' } = {}) {
+async function runEvaluation({ useChat = true, messages = 0, twice = false, range = null, testLang = '', here = null } = {}) {
     lastEvalError = '';
-    await flushCardSaves();
+    const sameChat = here || chatGuard(getCurrentCharacter());
+    if (!await flushCardSaves(getCurrentCharacter())) {
+        lastEvalError = '카드 저장이 확인되지 않았어요';
+        setStatus('⏹ 카드 저장이 확인되지 않아서 평가하지 않았어요');
+        return;
+    }
     if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
     const char = getCurrentCharacter();
     if (!char) { btError('1:1 캐릭터 채팅을 열어주세요'); return; }
@@ -226,6 +231,13 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
         if (r.note) toastr.info(r.note);
         range = { from: r.from, to: r.to };
     } else range = null;
+    if (useChat) {
+        try { sameChat(); } catch { // the replies would be read from another chat
+            lastEvalError = '다른 채팅으로 바뀌었어요';
+            toastr.warning('그사이 다른 채팅으로 바뀌어서 평가하지 않았어요. 평가할 채팅을 열고 다시 눌러 주세요.');
+            return;
+        }
+    }
     const evalLimit = Math.max(Number(messages) || 0, Number(s.evalMessages) || 20);
     const chatLog = useChat ? collectEvalChatLog(evalLimit, range) : '';
     const validMsgs = logMsgIds(chatLog);

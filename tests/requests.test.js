@@ -46,7 +46,7 @@ const selectPresetByName = async (n) => { W().preset = n; };
 const ctx = () => ({ executeSlashCommandsWithOptions: async (cmd) => { const m = cmd.match(/^\\/profile (.*)$/); if (m) { const p = W().profiles.find(x => x.name === m[1]); W().profile = p.id; if (p.preset) W().preset = p.preset; } } });`;
 
 test('v4.11.1: 테스트용 연결·프리셋이 끝나면(끊긴 뒤 다시 켜도) 원래대로', async () => {
-    const f = await load(['applyTestPrompt', 'restoreInterruptedTestPrompt', 'escapeSlashArg'], PROMPT_STUBS);
+    const f = await load(['presetNow', 'settled', 'putPromptBack', 'applyTestPrompt', 'restoreInterruptedTestPrompt', 'escapeSlashArg'], PROMPT_STUBS);
     const cases = {
         '원래 프로필에 프리셋이 안 묶임': { profiles: [{ id: 'o', name: 'Orig' }, { id: 't', name: 'Test', preset: 'TP' }], s: { testProfile: 't', testPreset: 'TestPreset' } },
         '테스트 프로필이 테스트 프리셋을 가져옴': { profiles: [{ id: 'o', name: 'Orig' }, { id: 't', name: 'Test', preset: 'TestPreset' }], s: { testProfile: 't', testPreset: 'TestPreset' } },

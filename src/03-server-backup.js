@@ -13,9 +13,10 @@ const BACKUP_MAX_BYTES = 200 * 1024 * 1024;
 const BACKUP_DELAY = 60000;
 let backupTimer = null;
 let backupBusy = null;
-let backupErrorShown = false;
-let backupTag = ''; // ETag of the server copy this page wrote last: unchanged = nothing new to download
-let fetchedTag = ''; // ETag of the server copy downloaded last
+// ETag of the server copy this page wrote last: unchanged = nothing new to download
+let backupTag = '';
+// ETag of the server copy downloaded last
+let fetchedTag = '';
 // v4.32.0: remembered over a reload. SEEN = everything in the server file with this ETag is in this browser; DUE = something here is not backed up yet
 const BACKUP_SEEN = 'bot_tester_backup_seen';
 const BACKUP_DUE = 'bot_tester_backup_due';
@@ -23,43 +24,59 @@ const backupNote = (key) => { try { return localStorage.getItem(key) || ''; } ca
 const setBackupNote = (key, value) => { try { if (value) localStorage.setItem(key, value); else localStorage.removeItem(key); } catch { /* storage blocked: the backup is downloaded like before */ } };
 const isPanelOpen = () => { const p = document.getElementById('bt_panel'); return !!p && p.style.display !== 'none'; };
 
-function scheduleBackup() {
+// v4.40.2: every character that was in this browser at the last backup or download
+const BACKUP_KEYS = 'bot_tester_backup_keys';
+const BACKUP_RETRY = 5 * 60000;
+let backupRetries = 0;
+// text of an unreadable server file, kept under another name before it is replaced
+let brokenBackup = '';
+const isRecord = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+
+function scheduleBackup(delay = BACKUP_DELAY) {
     setBackupNote(BACKUP_DUE, '1');
     if (!getSettings().backupOn || backupTimer) return; // one is coming: it will take this change too
     backupTimer = setTimeout(() => {
         backupTimer = null;
         if (running) { scheduleBackup(); return; } // never in the middle of a test or an AI job
         runBackup().catch(() => { /* reported in runBackup */ });
-    }, BACKUP_DELAY);
+    }, delay);
 }
 
 async function readLocalStore() {
     const { localforage } = SillyTavern.libs;
     const out = {};
-    await localforage.iterate((v, k) => { if (String(k).startsWith(STORE_PREFIX) && v && typeof v === 'object') out[k] = v; });
+    await localforage.iterate((v, k) => { if (String(k).startsWith(STORE_PREFIX) && isRecord(v)) out[k] = v; });
     return out;
 }
 
-/** The newest server backup, or null when there is none yet. Throws when the server can't be read. */
-async function fetchServerBackup() {
-    const res = await fetch(`/user/files/${BACKUP_FILE}?t=${Date.now()}`, { cache: 'no-store' });
+/** A server backup (the newest one by default), or null when there is none yet. Throws when it can't be read. */
+async function fetchServerBackup(name = BACKUP_FILE) {
+    if (name === BACKUP_FILE) fetchedTag = '';
+    const res = await fetch(`/user/files/${name}?t=${Date.now()}`, { cache: 'no-store' });
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`서버 백업을 읽지 못했어요 (HTTP ${res.status})`);
-    fetchedTag = res.headers?.get?.('etag') || '';
-    let j;
-    try { j = await res.json(); } catch { throw Object.assign(new Error('서버 백업 파일이 깨져 있어요'), { broken: true }); }
-    return j && j.app === 'bot_tester' && j.data && typeof j.data === 'object' ? j : null;
+    if (name === BACKUP_FILE) fetchedTag = res.headers?.get?.('etag') || '';
+    const text = await res.text();
+    let j = null;
+    try { j = JSON.parse(text); } catch { /* reported below */ }
+    if (j?.app !== 'bot_tester' || !isRecord(j.data)) throw Object.assign(new Error('서버 백업 파일이 깨져 있어요'), { broken: true, text });
+    return j;
 }
 
-/** For writing a new backup: a file that is still unreadable a moment later counts as none, or no backup would ever work again. */
+/** The server backup; when that file is still unreadable a moment later, the newest daily copy (null = none), or no backup would ever work again. */
 async function backupToMerge() {
+    brokenBackup = '';
     for (let i = 0; ; i++) {
         try { return await fetchServerBackup(); } catch (e) {
             if (!e.broken) throw e;
-            if (i) { console.warn(LOG, 'the server backup is broken; writing a new one'); return null; }
+            if (i) { console.warn(LOG, 'the server backup is broken; using a daily copy'); brokenBackup = e.text || ' '; break; }
             await sleep(3000); // it may be in the middle of being written by another device
         }
     }
+    for (const day of arr(getSettings().backupDays)) {
+        try { const old = await fetchServerBackup(`${BACKUP_DAY_PREFIX}${day}.json`); if (old) return old; } catch (e) { if (!e.broken) throw e; }
+    }
+    return null;
 }
 
 const savedAt = (v) => Number(v?._savedAt) || 0;
@@ -98,8 +115,12 @@ async function uploadUserFile(name, base64) {
     if (!res.ok) throw new Error(`서버에 저장하지 못했어요 (HTTP ${res.status})`);
 }
 
+/** True when the file is gone. */
 async function deleteUserFile(name) {
-    try { await fetch('/api/files/delete', { method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify({ path: `user/files/${name}` }) }); } catch { /* old daily copy: not important */ }
+    try {
+        const res = await fetch('/api/files/delete', { method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify({ path: `user/files/${name}` }) });
+        return res.ok || res.status === 404;
+    } catch { return false; }
 }
 
 /** Takes newer server copies into this browser. Returns how many characters were updated. */
@@ -107,7 +128,7 @@ async function mergeServerIntoLocal(server, local) {
     const { localforage } = SillyTavern.libs;
     let n = 0;
     for (const [k, v] of Object.entries(server?.data || {})) {
-        if (!String(k).startsWith(STORE_PREFIX) || !v || typeof v !== 'object') continue;
+        if (!String(k).startsWith(STORE_PREFIX) || !isRecord(v)) continue;
         if (!local[k] || savedAt(v) > savedAt(local[k])) {
             // `local` was read before the download: something saved here meanwhile must not be written over
             const cur = await localforage.getItem(k);
@@ -127,34 +148,46 @@ async function runBackup({ manual = false } = {}) {
         const s = getSettings();
         try {
             setBackupNote(BACKUP_DUE, ''); // a save made from here on asks for the next backup
-            const local = await readLocalStore();
-            // read first: never overwrite another device's newer copy (skipped when the file is still the one we wrote)
-            const server = backupTag && (await serverBackupStamp()).tag === backupTag ? null : await backupToMerge();
-            const pulled = await mergeServerIntoLocal(server, local);
+            let local; let blob; let pulled = 0;
+            for (let i = 0; ; i++) {
+                local = await readLocalStore();
+                // read first: never overwrite another device's newer copy (skipped when the file is still the one we wrote and nothing is missing here)
+                const own = !!backupTag && hasEveryKey(Object.keys(local)) && (await serverBackupStamp()).tag === backupTag;
+                pulled += await mergeServerIntoLocal(own ? null : await backupToMerge(), local);
+                const known = own ? backupTag : fetchedTag;
+                blob = await backupBlob(local);
+                if (i >= 2 || !known) break;
+                const now = (await serverBackupStamp()).tag;
+                if (!now || now === known) break; // else another device wrote meanwhile: take that in too
+            }
             if (!Object.keys(local).length) { if (manual) toastr.info('아직 백업할 자료가 없어요'); return; }
-            const blob = await backupBlob(local);
             const bytes = blob.size;
-            if (bytes > BACKUP_MAX_BYTES) throw new Error(`자료가 너무 커서(${(bytes / 1048576).toFixed(0)}MB) 백업하지 못했어요. 이전 기록이 많은 캐릭터를 정리해 주세요.`);
+            if (bytes > BACKUP_MAX_BYTES) throw Object.assign(new Error(`자료가 너무 커서(${(bytes / 1048576).toFixed(0)}MB) 백업하지 못했어요. 이전 기록이 많은 캐릭터를 정리해 주세요.`), { tooBig: true });
             const base64 = await blobBase64(blob);
+            const d = new Date();
+            const day = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+            if (brokenBackup.trim()) await uploadUserFile(`${BACKUP_DAY_PREFIX}broken-${day}.json`, await blobBase64(new Blob([brokenBackup])));
+            brokenBackup = '';
             backupTag = '';
             setBackupNote(BACKUP_SEEN, '');
             await uploadUserFile(BACKUP_FILE, base64);
             const stamp = await serverBackupStamp();
             if (stamp.size === bytes) backupTag = stamp.tag; // another size = another device wrote in between
             setBackupNote(BACKUP_SEEN, backupTag);
-            const d = new Date();
-            const day = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+            setBackupNote(BACKUP_KEYS, JSON.stringify(Object.keys(local)));
             // the dated copy is written once a day (that day's first backup); the rolling file always has the latest
             if (!arr(s.backupDays).map(String).includes(day)) await uploadUserFile(`${BACKUP_DAY_PREFIX}${day}.json`, base64);
             const days = [...new Set([day, ...arr(s.backupDays).map(String)])].sort().reverse();
-            for (const old of days.slice(BACKUP_KEEP_DAYS)) await deleteUserFile(`${BACKUP_DAY_PREFIX}${old}.json`);
-            s.backupDays = days.slice(0, BACKUP_KEEP_DAYS);
+            const still = []; // could not be deleted: tried again next time
+            for (const old of days.slice(BACKUP_KEEP_DAYS)) if (!await deleteUserFile(`${BACKUP_DAY_PREFIX}${old}.json`)) still.push(old);
+            s.backupDays = [...days.slice(0, BACKUP_KEEP_DAYS), ...still];
             s.backupLast = Date.now();
             s.backupLastSize = bytes;
             s.backupLastError = '';
+            backupRetries = 0;
             saveSettings();
-            backupErrorShown = false;
-            if (pulled) { toastr.info(`ST 서버 백업에서 더 최신인 캐릭터 자료 ${pulled}개를 가져왔어요`, '봇 테스터'); setTimeout(() => { if (isPanelOpen()) refreshPanelForChar(); refreshMarksUI(); }, 0); }
+            // v4.40.2: the automatic backup works without pop-up messages; only the buttons report
+            if (pulled) { if (manual) toastr.info(`ST 서버 백업에서 더 최신인 캐릭터 자료 ${pulled}개를 가져왔어요`, '봇 테스터'); setTimeout(() => { if (isPanelOpen()) refreshPanelForChar(); refreshMarksUI(); }, 0); }
             if (manual) toastr.success('ST 서버에 백업했어요');
         } catch (e) {
             console.warn(LOG, 'backup failed', e);
@@ -162,7 +195,7 @@ async function runBackup({ manual = false } = {}) {
             s.backupLastError = String(e?.message || e);
             saveSettings();
             if (manual) btError(`백업 실패: ${s.backupLastError}`);
-            else if (!backupErrorShown) { backupErrorShown = true; toastr.warning(`봇 테스터 자동 백업 실패: ${s.backupLastError}`, '', { timeOut: 6000 }); }
+            else if (!e?.tooBig && backupRetries < 3) { backupRetries++; scheduleBackup(BACKUP_RETRY); } // e.g. the connection was down for a moment
         } finally {
             renderBackupStatus();
         }
@@ -170,9 +203,12 @@ async function runBackup({ manual = false } = {}) {
     try { return await backupBusy; } finally { backupBusy = null; }
 }
 
-/** True when this browser has any character data (stops at the first one). */
-async function hasLocalStore() {
-    return !!await SillyTavern.libs.localforage.iterate((v, k) => (String(k).startsWith(STORE_PREFIX) && v && typeof v === 'object' ? true : undefined));
+/** False when a character noted at the last backup is missing here (or nothing was noted): the server file must be read then. */
+function hasEveryKey(keys) {
+    let noted = [];
+    try { noted = arr(JSON.parse(backupNote(BACKUP_KEYS) || '[]')); } catch { /* unreadable note */ }
+    const here = new Set(keys);
+    return noted.length > 0 && noted.every(k => here.has(k));
 }
 
 let restorePromise = null;
@@ -191,26 +227,29 @@ async function restoreFromServer({ manual = false } = {}) {
     }
     try {
         const seen = manual ? '' : backupNote(BACKUP_SEEN);
-        if (seen && await hasLocalStore() && (await serverBackupStamp()).tag === seen) { // nothing new there: no download
+        if (seen && hasEveryKey(await SillyTavern.libs.localforage.keys()) && (await serverBackupStamp()).tag === seen) { // nothing new there: no download
             backupTag = seen;
             if (backupNote(BACKUP_DUE)) scheduleBackup();
             return;
         }
-        const server = await fetchServerBackup();
+        const server = await backupToMerge();
+        const broken = !!brokenBackup;
         const local = await readLocalStore();
         if (!server) {
-            if (manual) toastr.info('ST 서버에 아직 백업이 없어요');
+            if (manual && broken) btError('서버 백업 파일이 깨져 있어서 가져오지 못했어요');
+            else if (manual) toastr.info('ST 서버에 아직 백업이 없어요');
             if (Object.keys(local).length) scheduleBackup(); // first backup of the data this browser already has
             return;
         }
         const n = await mergeServerIntoLocal(server, local);
-        setBackupNote(BACKUP_SEEN, fetchedTag);
+        setBackupNote(BACKUP_SEEN, broken ? '' : fetchedTag);
+        setBackupNote(BACKUP_KEYS, JSON.stringify([...new Set([...Object.keys(server.data), ...Object.keys(local)])].filter(k => local[k])));
         if (n) {
-            toastr.info(`ST 서버 백업에서 캐릭터 자료 ${n}개를 가져왔어요 (${whenText(server.savedAt)} 백업)`, '봇 테스터', { timeOut: 7000 });
+            if (manual) toastr.info(`ST 서버 백업에서 캐릭터 자료 ${n}개를 가져왔어요 (${whenText(server.savedAt)} 백업)`, '봇 테스터', { timeOut: 7000 });
             // after this function returns: the panel reads data again, and that read may wait for restoreOnce()
             setTimeout(() => { if (isPanelOpen()) refreshPanelForChar(); refreshMarksUI(); }, 0);
         } else if (manual) toastr.info('이 기기 자료가 이미 최신이에요');
-        if (Object.keys(local).length > Object.keys(server.data).length || Object.keys(local).some(k => savedAt(local[k]) > savedAt(server.data[k]))) scheduleBackup();
+        if (broken || Object.keys(local).length > Object.keys(server.data).length || Object.keys(local).some(k => savedAt(local[k]) > savedAt(server.data[k]))) scheduleBackup();
     } catch (e) {
         console.warn(LOG, 'restore failed', e);
         if (manual) btError(`복구 실패: ${e.message}`);

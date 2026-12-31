@@ -36,7 +36,7 @@ test('추가 지시: 직접 지운 것, 다른 기기에서 나중에 쓴 것, �
 
 test('서버 백업: 내려받는 사이에 저장한 새 자료를 덮어쓰지 않음', async () => {
     const p = globalThis.__merge = { store: { 'bt::a': { _savedAt: 30, t: '방금 씀' }, 'bt::b': { _savedAt: 1, t: '예전' } } };
-    const { mergeServerIntoLocal } = await load(['savedAt', 'mergeServerIntoLocal'], `const STORE_PREFIX = 'bt::'; const store = globalThis.__merge.store;
+    const { mergeServerIntoLocal } = await load(['savedAt', 'isRecord', 'mergeServerIntoLocal'], `const STORE_PREFIX = 'bt::'; const store = globalThis.__merge.store;
         const SillyTavern = { libs: { localforage: { getItem: async (k) => store[k] ?? null, setItem: async (k, v) => { store[k] = v; } } } };`);
     const local = { 'bt::a': { _savedAt: 10, t: '백업 시작 때' }, 'bt::b': { _savedAt: 1, t: '예전' } };
     const n = await mergeServerIntoLocal({ data: { 'bt::a': { _savedAt: 20, t: '서버' }, 'bt::b': { _savedAt: 2, t: '서버' } } }, local);
@@ -45,7 +45,7 @@ test('서버 백업: 내려받는 사이에 저장한 새 자료를 덮어쓰지
 });
 
 test('서버 백업: 깨진 파일은 한 번 더 읽어 보고 새로 씀, 서버 오류는 그대로 알림', async () => {
-    const run = async (e) => { globalThis.__broken = { n: 0, e }; const { backupToMerge } = await load(['backupToMerge'], `const LOG = ''; const console = { warn() {} }; const sleep = async () => {};
+    const run = async (e) => { globalThis.__broken = { n: 0, e }; const { backupToMerge } = await load(['backupToMerge'], `const LOG = ''; const console = { warn() {} }; const sleep = async () => {}; let brokenBackup = ''; const arr = x => x || []; const getSettings = () => ({});
         const fetchServerBackup = async () => { globalThis.__broken.n++; throw globalThis.__broken.e; };`); return backupToMerge(); };
     assert.strictEqual(await run(Object.assign(new Error('깨짐'), { broken: true })), null);
     assert.strictEqual(globalThis.__broken.n, 2);

@@ -161,7 +161,8 @@ async function runFunAnalysis() {
         result.read = { replies: read ? read.rows.length : replies.length, good: replies.filter(x => x.kind === 'good').length, rows: arr(read?.rows), chatId, all: read?.all || 0, parts: read?.parts || null };
         const cd = await loadCharData(char);
         cd.funProfile = { time: Date.now(), result, protect: arr(result.protect).filter(p => p && p.what) };
-        await saveCharData(char, cd);
+        const saved = await saveCharData(char, cd);
+        if (saved === false) { if (isOpenChar(char)) renderFunAnalysis(cd); setStatus('⚠️ 저장하지 못했어요'); return; }
         if (getCurrentCharacter()?.avatar !== char.avatar) { setStatus(`✅ ${char.name} 재미 분석을 저장했어요 — 그 캐릭터를 열면 보여요`); return; }
         renderFunAnalysis(cd);
         setStatus(`✅ 재미 분석 완료 — 재미 ${scoreText(result.fun)} · 보호 항목 ${cd.funProfile.protect.length}개 저장`);

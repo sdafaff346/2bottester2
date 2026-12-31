@@ -122,15 +122,15 @@ async function renderRescue() {
         ${undoAllHtml}
         <p class="bt-note bt-rescue-tip">되돌린 뒤에도 이상하면: ① <b>스와이프로 답장을 다시 받아</b> 보세요(이미 나온 이상한 답장을 봇이 따라 해요). ② Gemini Flash처럼 가벼운 모델은 카드가 영어로 바뀌면 한국어 말투를 잃기 쉬워요. 예시 대사·첫 메시지는 한국어로 두는 게 안전해요.</p>`;
 
-    $id('rescue_prompt_back')?.addEventListener('click', async () => { await restoreInterruptedTestPrompt(); renderRescue(); });
+    $id('rescue_prompt_back')?.addEventListener('click', async () => { await restoreInterruptedTestPrompt({ manual: true }); renderRescue(); });
     $id('rescue_base')?.addEventListener('change', (e) => { rescueBase = e.target.value; renderRescue(); });
     $id('rescue_legacy_off')?.addEventListener('click', async () => { await legacyUnlock(); renderRescue(); renderLegacyCard(); });
     $id('rescue_note_off')?.addEventListener('click', async () => { await unpinAnchorFromChatNote(); renderRescue(); });
     $id('rescue_chat_all')?.addEventListener('click', async () => {
         if (legacyMeta()?.on) await legacyUnlock({ silent: true });
         if (chatNoteBlockRe().test(currentChatNote() || '')) await unpinAnchorFromChatNote();
-        if (getSettings().testRestore) await restoreInterruptedTestPrompt({ silent: true });
-        toastr.success('이 채팅에서 봇 테스터가 넣은 걸 모두 뺐어요');
+        if (getSettings().testRestore) await restoreInterruptedTestPrompt({ silent: true, manual: true });
+        if (!getSettings().testRestore) toastr.success('이 채팅에서 봇 테스터가 넣은 걸 모두 뺐어요');
         renderRescue(); renderLegacyCard();
     });
     el.querySelectorAll('.bt-rescue-field-back').forEach(b => b.addEventListener('click', () => restoreCardToVersion(rescueBase, [b.dataset.k])));
@@ -158,11 +158,13 @@ async function restoreCardToVersion(versionId, keys = null) {
         const r = await c.callGenericPopup(`${[targets.length && `${targets.map(([, l]) => l).join(', ')} 칸`, rows.length && `로어북 항목 ${rows.length}개`].filter(Boolean).join('과 ')}${rows.length ? '를' : '을'} ${whenText(v.time)} 버전으로 되돌릴까요? 지금 내용은 적용 기록에 백업돼서 다시 되돌릴 수 있어요.${rows.length ? ' 이 로어북을 다른 캐릭터도 쓰면 그 캐릭터에도 적용돼요.' : ''}`, c.POPUP_TYPE.CONFIRM);
         if (r !== c.POPUP_RESULT.AFFIRMATIVE && r !== true && r !== 1) return;
     }
+    let done = 0;
     try {
         for (const [k, label] of targets) {
             const before = readField(k);
-            writeField(k, v.fields[k] || '');
-            await logApply(char, { kind: 'field', field: k, label: `${label} (예전 버전으로)`, before, after: v.fields[k] || '', quietVersion: true });
+            if (before === null) throw new Error(editorProblem());
+            await writeLogged(char, k, v.fields[k] || '', { label: `${label} (예전 버전으로)`, before, after: v.fields[k] || '', quietVersion: true });
+            done++;
         }
         let left = [];
         if (rows.length) {
@@ -170,12 +172,12 @@ async function restoreCardToVersion(versionId, keys = null) {
             const put = rows.filter(r => !left.includes(r.name));
             if (put.length) await logApply(char, { kind: 'lore-back', world: lore.world, label: `로어북 항목 ${put.length}개 (예전 버전으로)`, rows: put, quietVersion: true });
         }
-        await flushCardSaves();
+        if (!await flushCardSaves(char)) throw new Error('카드 저장이 확인되지 않았어요. 캐릭터 편집 화면을 확인해 주세요');
         await recordCardVersion(char, await loadCharData(char), { label: '되돌림' });
         if (legacyMeta()?.on) await legacyOnChatChanged();
         toastr.success(`${[targets.length && `${targets.length}개 칸`, rows.length - left.length && `로어북 항목 ${rows.length - left.length}개`].filter(Boolean).join(', ')}${rows.length - left.length ? '를' : '을'} 예전 버전으로 되돌렸어요${left.length ? `. 그사이 바뀐 항목 ${left.length}개는 그대로 뒀어요` : ''}`);
     } catch (e) {
-        btError(`되돌리기 실패: ${e.message}`);
+        btError(`되돌리기 실패: ${e.message}${done && done < targets.length ? ` (${targets.length}개 칸 중 ${done}개만 되돌렸어요)` : ''}`);
     }
     runDoctorLocal(true);
     renderRescue();

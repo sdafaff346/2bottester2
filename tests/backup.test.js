@@ -31,3 +31,29 @@ test('v4.23.1: 나눠서 만든 백업 파일이 예전과 같은 모양', async
     assert.deepStrictEqual(j.data, local);
     assert.deepStrictEqual(JSON.parse(await (await backupBlob({})).text()).data, {});
 });
+
+test('v4.40.2: 자동 백업·가져오기는 알림 없이 하고, 버튼으로 할 때만 알림', async () => {
+    const run = async (name, manual, fail) => {
+        const p = globalThis.__quiet = { toasts: [], fail, s: { backupOn: true }, merged: 0 };
+        const f = await load(['restoreFromServer', 'runBackup'], `const p = globalThis.__quiet; const LOG = ''; const console = { warn() {} };
+            const BACKUP_SEEN = 's', BACKUP_DUE = 'd', BACKUP_FILE = 'f', BACKUP_DAY_PREFIX = 'x', BACKUP_KEEP_DAYS = 7, BACKUP_MAX_BYTES = 1e9;
+            let backupBusy = null, backupTag = '', fetchedTag = '', brokenBackup = '', backupRetries = 0; const BACKUP_KEYS = 'k', BACKUP_RETRY = 1; const hasEveryKey = () => true;
+            const say = (m) => p.toasts.push(m); const toastr = { info: say, success: say, warning: say }; const btError = say;
+            const ctx = () => ({}); const getSettings = () => p.s; const saveSettings = () => {}; const arr = x => x || []; const whenText = String;
+            const backupNote = () => ''; const setBackupNote = () => {}; const savedAt = () => 1; const scheduleBackup = () => {}; const renderBackupStatus = () => {};
+            const isPanelOpen = () => false; const refreshMarksUI = () => {}; const hasLocalStore = async () => true;
+            const readLocalStore = async () => ({ a: {} }); const mergeServerIntoLocal = async () => { p.merged++; return 2; };
+            const fetchServerBackup = async () => ({ savedAt: 1, data: { a: {} } }); const backupToMerge = fetchServerBackup;
+            const serverBackupStamp = async () => ({ tag: '', size: 1 }); const backupBlob = async () => ({ size: 1 }); const blobBase64 = async () => '';
+            const uploadUserFile = async () => { if (p.fail) throw new Error('no'); }; const deleteUserFile = async () => {};`);
+        await f[name]({ manual });
+        return p;
+    };
+    for (const [name, fail] of [['restoreFromServer', false], ['runBackup', false], ['runBackup', true]]) {
+        const quiet = await run(name, false, fail);
+        assert.deepStrictEqual(quiet.toasts, [], name);
+        assert.strictEqual(quiet.merged, 1, '가져오기는 그대로 함');
+        assert.strictEqual(quiet.s.backupLastError || '', fail ? 'no' : '', '실패 이유는 설정에 남음');
+        assert.ok((await run(name, true, fail)).toasts.length, name + ' 버튼은 알림');
+    }
+});

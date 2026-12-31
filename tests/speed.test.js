@@ -72,12 +72,12 @@ test('{{char}}: 대사, 호칭, 같은 성의 다른 사람, 보통 낱말, 다�
 
 test('켤 때: 서버 백업이 그대로면 내려받지 않고, 달라졌거나 이 기기에 자료가 없으면 내려받음', async () => {
     const run = async ({ tag, local, due = '' }) => {
-        const p = globalThis.__boot = { gets: 0, sched: 0, notes: { bot_tester_backup_seen: 'v1', ...(due ? { bot_tester_backup_due: due } : {}) }, tag, local };
-        const f = await load(['BACKUP_SEEN', 'BACKUP_DUE', 'backupNote', 'setBackupNote', 'hasLocalStore', 'restoreFromServer'], `const p = globalThis.__boot; const LOG = ''; const STORE_PREFIX = 'bt::'; let backupTag = ''; let fetchedTag = '';
+        const p = globalThis.__boot = { gets: 0, sched: 0, notes: { bot_tester_backup_seen: 'v1', bot_tester_backup_keys: '["bt::a"]', ...(due ? { bot_tester_backup_due: due } : {}) }, tag, local };
+        const f = await load(['BACKUP_SEEN', 'BACKUP_DUE', 'BACKUP_KEYS', 'backupNote', 'setBackupNote', 'hasEveryKey', 'restoreFromServer'], `const p = globalThis.__boot; const LOG = ''; const STORE_PREFIX = 'bt::'; let backupTag = ''; let fetchedTag = ''; const brokenBackup = ''; const arr = x => x || [];
             const localStorage = { getItem: k => p.notes[k] ?? null, setItem: (k, v) => { p.notes[k] = v; }, removeItem: k => { delete p.notes[k]; } };
-            const SillyTavern = { libs: { localforage: { iterate: async (f) => { for (const [k, v] of Object.entries(p.local)) { const r = f(v, k); if (r !== undefined) return r; } } } } };
+            const SillyTavern = { libs: { localforage: { keys: async () => Object.keys(p.local) } } };
             const ctx = () => ({}); const toastr = { info() {} }; const savedAt = () => 1; const readLocalStore = async () => p.local; const mergeServerIntoLocal = async () => 0; const scheduleBackup = () => { p.sched++; };
-            const serverBackupStamp = async () => ({ tag: p.tag, size: 1 }); const fetchServerBackup = async () => { p.gets++; fetchedTag = p.tag; return { data: p.local }; };`);
+            const serverBackupStamp = async () => ({ tag: p.tag, size: 1 }); const backupToMerge = async () => { p.gets++; fetchedTag = p.tag; return { data: p.local }; };`);
         await f.restoreFromServer();
         return [p.gets, p.sched, p.notes.bot_tester_backup_seen];
     };

@@ -178,6 +178,7 @@ async function onSourceFiles(files) {
     const chunks = [];
     const failed = [];
     const notes = [];
+    let saved = true;
     try {
         const cd = await loadCharData(char);
         const names = [...new Set([cd.names?.ko, cd.names?.ja, cd.names?.zh, cd.names?.en, char.name].map(x => String(x || '').trim()).filter(Boolean))];
@@ -197,11 +198,12 @@ async function onSourceFiles(files) {
                 failed.push(`${file.name}: ${/[가-힣]/.test(e?.message) ? e.message : '파일이 깨졌거나 읽을 수 없는 형식이에요'}`);
             }
         }
-        await putReference(char, chunks, true);
+        saved = await putReference(char, chunks, true);
     } finally {
         running = false;
         updateRunState();
     }
+    if (!saved) return;
     setStatus([`${failed.length ? '⚠️' : '✅'} 파일 ${chunks.length}개를 원작 자료에 붙였어요`, ...notes, ...failed.map(x => `못 읽음 · ${x}`)].join('\n'));
     if (failed.length) toastr.warning(`${failed.length}개 파일을 읽지 못했어요. 아래 상태창을 확인해 주세요.`);
     else if (chunks.length) toastr.success('파일을 원작 자료에 넣었어요');

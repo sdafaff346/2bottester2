@@ -213,6 +213,7 @@ async function flipOne(id, { redo = false, quiet = false } = {}) {
             if (!keys.length) { if (typeof typed === 'string') say.info('키워드를 하나 이상 적어야 넣을 수 있어요'); return false; }
             item.keys = keys;
         }
+        here(); // the text would be read from and written to another card
         let r = await flipChange(cd, item, { redo });
         let also = 0;
         if (r.conflict) {
@@ -223,6 +224,7 @@ async function flipOne(id, { redo = false, quiet = false } = {}) {
                 here();
                 if (!ok) return false;
                 for (const x of later) {
+                    here();
                     const y = await flipChange(cd, x, {});
                     if (y.conflict) break; // edited by hand in between: asked about below
                     also++;
@@ -239,7 +241,7 @@ async function flipOne(id, { redo = false, quiet = false } = {}) {
                 if (!redo) for (const x of laterChanges(cd.applyLog, item)) x.undone = Date.now();
             }
         }
-        await saveApplyLog(char, cd);
+        if (await saveApplyLog(char, cd) === false) throw new Error('카드는 바뀌었지만 적용 기록을 저장하지 못했어요');
         if (r.backup) { await logApply(char, r.backup); cd = await loadCharData(char); item = arr(cd.applyLog).find(x => x.id === id); }
         refreshAfterFlip(cd, quiet);
         const name = item?.label || '수정';

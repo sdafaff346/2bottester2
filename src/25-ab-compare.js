@@ -105,11 +105,11 @@ async function recoverAbSwap() {
     if (!items.length || (items.some(x => x.kind === 'field') && !editorBelongsTo(char))) return;
     if (running || verifying) return;
     try {
-        await restoreAfterSide(items);
+        const { put, unknown } = await restoreAfterSide(items);
         const now = await loadCharData(char);
-        now.abSwap = null;
+        now.abSwap = unknown.length ? unknown : null; // a part that could not be read is tried again later
         await saveCharData(char, now);
-        toastr.info('비교가 중간에 끊겨서 수정 전 카드가 들어 있었어요. 고친 카드로 되돌려 놨어요.', '봇 테스터', { timeOut: 9000 });
+        if (put) toastr.info('비교가 중간에 끊겨서 수정 전 카드가 들어 있었어요. 고친 카드로 되돌려 놨어요.', '봇 테스터', { timeOut: 9000 });
     } catch (e) { console.warn(LOG, 'comparison not undone yet', e); }
 }
 
@@ -128,7 +128,8 @@ async function runAbB({ more = false } = {}) {
     let a = null; let before = []; let after = []; let why = '';
     try {
         updateRunState();
-        await flushCardSaves();
+        if (!await flushCardSaves(char)) throw new Error('카드 저장이 확인되지 않았어요');
+        if (arr((await loadCharData(char)).abSwap).length) throw new Error('지난 비교 때 넣은 수정 전 글을 아직 되돌리지 못했어요. 캐릭터 편집 화면을 한 번 연 뒤 다시 눌러 주세요');
         let cd = await recordCardVersion(char, await loadCharData(char)); // what the creator wrote is safe before anything is swapped
         a = arr(cd.runs).find(r => r.id === cd.abBaselineId);
         if (!a) { toastr.warning('수정 전 테스트가 없어요. 카드를 고치기 전에 테스트를 한 번 돌려 주세요.'); return; }
@@ -157,16 +158,17 @@ async function runAbB({ more = false } = {}) {
         if (needA) {
             cd = await loadCharData(char);
             cd.abSwap = change.items;
-            await saveCharData(char, cd);
+            // without this note a reload in the middle would leave the old card in place for good
+            if (await saveCharData(char, cd) === false) throw new Error('되돌릴 때 쓸 기록을 저장하지 못해서 카드를 바꾸지 않았어요');
             try {
                 await setCardSide(change.items, 'before');
                 while (before.length < n) await test(before, '수정 전');
             } finally {
                 still(); // another character is open: put back when this one is opened again
-                await restoreAfterSide(change.items);
+                const { unknown } = await restoreAfterSide(change.items);
                 for (const x of change.items) if (await cardSideNow(x) !== 'after') toastr.warning(`테스트하는 동안 ${x.label} 내용이 바뀌어서 그대로 뒀어요. 테스트 전 글은 도구 → 캐붕 응급처치의 예전 카드에 있어요.`, '봇 테스터', { timeOut: 12000 });
                 cd = await loadCharData(char);
-                cd.abSwap = null;
+                cd.abSwap = unknown.length ? unknown : null;
                 await saveCharData(char, cd);
             }
         }
@@ -196,7 +198,7 @@ async function pinLatestAsA() {
     const cd = await loadCharData(char);
     if (!cd.runs?.length) return;
     cd.abBaselineId = cd.runs[0].id;
-    await saveCharData(char, cd);
+    if (await saveCharData(char, cd) === false) return;
     renderAbPanel(cd);
     toastr.success('최근 테스트를 수정 전으로 정했어요');
 }
@@ -278,7 +280,7 @@ function renderAbCompare(data) {
         const cd = await loadCharData(char);
         if (!arr(cd.runs).some(x => x.id === b.id)) { toastr.warning('이 테스트는 지금 열린 캐릭터의 것이 아니에요'); return; }
         cd.abBaselineId = b.id;
-        await saveCharData(char, cd);
+        if (await saveCharData(char, cd) === false) return;
         renderAbPanel(cd);
         toastr.success('다음 비교부터 이 결과를 수정 전으로 써요');
     });

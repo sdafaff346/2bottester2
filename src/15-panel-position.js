@@ -348,7 +348,7 @@ async function refreshPanelForChar() {
     renderNextStep();
 }
 
-/** who = save to this character even when another one is open now (the boxes still hold their texts). */
+/** Returns null when the save failed. who = save to this character even when another one is open now (the boxes still hold their texts). */
 async function saveSourceFromUI(notify, who = null) {
     const char = who || getCurrentCharacter();
     if (!char) { if (notify) btError('캐릭터 채팅을 먼저 열어주세요'); return; }
@@ -365,29 +365,34 @@ async function saveSourceFromUI(notify, who = null) {
     const timeChanged = (data.timePoint || '') !== ui.timePoint;
     Object.assign(data, ui);
     if (data.anchorText !== anchor) { data.anchorText = anchor; data.anchorTime = anchor ? Date.now() : 0; }
-    await saveCharData(char, data, { hand: ['urls', 'refText', 'authorNote', 'timePoint', 'timePast', 'caehBase', 'caehCaution', 'anchorBind', 'sourceLang', 'botKind', 'rosterText', 'anchorText', 'anchorTime'] });
-    if (!isOpenChar(char)) return;
+    const saved = await saveCharData(char, data, { hand: ['urls', 'refText', 'authorNote', 'timePoint', 'timePast', 'caehBase', 'caehCaution', 'anchorBind', 'sourceLang', 'botKind', 'rosterText', 'anchorText', 'anchorTime'] });
+    if (saved === false) {
+        if (isOpenChar(char)) setStatus('⚠️ 원작 자료를 저장하지 못했어요. 쓴 글은 칸에 그대로 있으니, 창을 닫기 전에 다른 곳에 복사해 두세요.');
+        return null;
+    }
+    if (!isOpenChar(char)) return data;
     renderActiveStrip(data);
     if (timeChanged) renderCriteriaCard(data);
     if (notify) toastr.success(`${char.name}의 원작 자료를 저장했어요`);
     return data;
 }
 
-/** Puts fetched pages or files into the character's source text. */
+/** Puts fetched pages or files into the character's source text. False = it could not be saved. */
 async function putReference(char, chunks, append) {
-    if (!chunks.length) return;
+    if (!chunks.length) return true;
     const joined = chunks.join('\n\n');
     if (!isOpenChar(char)) { // another character was opened meanwhile
         const data = await loadCharData(char);
         const prev = String(data.refText || '').trim();
         data.refText = append && prev ? `${prev}\n\n${joined}` : joined;
-        await saveCharData(char, data, { hand: ['refText'] });
-        return;
+        if (await saveCharData(char, data, { hand: ['refText'] }) !== false) return true;
+        setStatus(`⚠️ ${char.name}의 원작 자료를 저장하지 못했어요. 다시 넣어 주세요.`);
+        return false;
     }
     const prev = $id('reftext').value.trim();
     $id('reftext').value = append && prev ? `${prev}\n\n${joined}` : joined;
     updateRefCount();
-    await saveSourceFromUI(false);
+    return await saveSourceFromUI(false) !== null;
 }
 
 async function onFetchClick() {
@@ -415,7 +420,7 @@ async function onFetchClick() {
     running = false;
     updateRunState();
 
-    await putReference(char, chunks, $id('append').checked);
+    if (!await putReference(char, chunks, $id('append').checked)) return;
     if (failed.length) {
         setStatus(`⚠️ ${chunks.length}개 성공, ${failed.length}개 실패:\n${failed.join('\n')}`);
         toastr.warning(`일부 링크를 불러오지 못했어요 (${failed.length}개). 아래 상태창을 확인해 주세요.`);

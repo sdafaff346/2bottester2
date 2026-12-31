@@ -518,9 +518,8 @@ async function applyReplace(item, newText, { tag = '요약', note = '', noun = '
         } else {
             const before = readField(item.field);
             if (before === null) throw new Error(editorProblem());
-            writeField(item.field, text);
-            itemId = await logApply(char, { kind: 'field', field: item.field, label: `${item.label} (${tag})`, before, after: text, ...own });
-            const saved = await flushCardSaves();
+            itemId = await writeLogged(char, item.field, text, { label: `${item.label} (${tag})`, before, after: text, ...own });
+            const saved = await flushCardSaves(char);
             if (saved) toastr.success(`${item.label}을(를) ${nounText}(으)로 바꿨어요 (원본 백업됨)`);
             if (group) return { id: itemId, verify: verify && saved };
             if (verify && saved) verifyApply(itemId); // runs in the background; the strip shows progress
@@ -824,7 +823,7 @@ async function runReferenceDiet() {
         const cd = await loadCharData(char);
         cd.refBackup = ta.value; // what is on screen right now (may be unsaved edits)
         cd.refText = r.compressed;
-        await saveCharData(char, cd, { hand: ['refText', 'refBackup'] });
+        if (await saveCharData(char, cd, { hand: ['refText', 'refBackup'] }) === false) throw new Error('저장하지 못해서 원래 자료를 그대로 뒀어요');
         ta.value = r.compressed;
         updateRefCount();
         $id('ref_undo').style.display = '';
@@ -846,7 +845,7 @@ async function undoReferenceDiet() {
     if (!cd.refBackup) return;
     cd.refText = cd.refBackup;
     cd.refBackup = '';
-    await saveCharData(char, cd, { hand: ['refText', 'refBackup'] });
+    if (await saveCharData(char, cd, { hand: ['refText', 'refBackup'] }) === false) return;
     $id('reftext').value = cd.refText;
     updateRefCount();
     $id('ref_undo').style.display = 'none';

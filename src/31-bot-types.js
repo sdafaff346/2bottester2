@@ -150,12 +150,13 @@ async function loadVoiceData(char) {
     return { ...cd, names, voiceProfile: slot.voiceProfile || null, voiceResults: slot.voiceResults || {}, nsfwProfile: slot.nsfwProfile || null, nsfwRequest: slot.nsfwRequest || '', __member: who };
 }
 
+/** False when it could not be stored. */
 async function saveVoiceData(char, vd) {
-    if (!vd.__member) { await saveCharData(char, vd); return; }
+    if (!vd.__member) return saveCharData(char, vd);
     const cd = await loadCharData(char);
     cd.memberVoice = cd.memberVoice || {};
     cd.memberVoice[vd.__member] = { names: vd.names, voiceProfile: vd.voiceProfile, voiceResults: vd.voiceResults, nsfwProfile: vd.nsfwProfile || null, nsfwRequest: vd.nsfwRequest || '' };
-    await saveCharData(char, cd);
+    return saveCharData(char, cd);
 }
 
 function voiceName(char, vd) {

@@ -37,6 +37,7 @@ const groupOf = (cd, item) => (item.group ? arr(cd?.applyLog).filter(x => x.grou
 
 /** Puts the changes in their before / after state. Checks all of them first: never writes over something the creator typed meanwhile. */
 async function setCardSide(items, side) {
+    const char = getCurrentCharacter();
     const todo = [];
     for (const item of items) {
         const now = await cardSideNow(item);
@@ -45,8 +46,8 @@ async function setCardSide(items, side) {
         if (now !== side) todo.push(item);
     }
     const fields = todo.filter(x => x.kind === 'field');
-    for (const item of fields) writeField(item.field, (side === 'before' ? item.before : item.after) ?? '');
-    if (fields.length && !await flushCardSaves()) throw new Error('카드 저장이 확인되지 않았어요');
+    for (const item of fields) writeField(item.field, (side === 'before' ? item.before : item.after) ?? '', char);
+    if (fields.length && !await flushCardSaves(char)) throw new Error('카드 저장이 확인되지 않았어요');
     for (const item of todo.filter(x => x.kind !== 'field')) {
         if (item.kind === 'lore-back') { await writeLoreRows(item.world, item.rows, side); continue; }
         const data = await loadWorld(item.world);
@@ -76,11 +77,16 @@ async function tieGroup(char, group, base, { verify = false, goal = '' } = {}) {
     if (verify) verifyApply(list[0].id); // in the background; the strip shows progress
 }
 
-/** A comparison cut off halfway leaves old text in the card: puts the new text back. Parts edited by hand stay. */
+/** A comparison cut off halfway leaves old text in the card: puts the new text back. Parts edited by hand stay.
+ * Returns { put: how many went back, unknown: the parts that could not be read (nothing is known about them yet) }. */
 async function restoreAfterSide(items) {
-    const back = [];
-    for (const x of items) if (await cardSideNow(x) === 'before') back.push(x);
+    const back = []; const unknown = [];
+    for (const x of items) {
+        const now = await cardSideNow(x);
+        if (now === 'before') back.push(x); else if (now === '') unknown.push(x);
+    }
     if (back.length) await setCardSide(back, 'after');
+    return { put: back.length, unknown };
 }
 
 /** The criteria a change was made for. Records made before v4.31.0 have one `target`. */
@@ -119,7 +125,7 @@ async function verifyApply(itemId, { more = false } = {}) {
     const still = () => { if (getCurrentCharacter()?.avatar !== char.avatar) throw new Error('그사이 다른 캐릭터로 바뀌었어요'); };
     let a = []; let b = [];
     try {
-        await setVerifyState(char, itemId, { state: 'pending', error: '' });
+        if (!await setVerifyState(char, itemId, { state: 'pending', error: '' })) throw new Error('비교 기록을 저장하지 못했어요');
         const start = [];
         for (const x of group) start.push(await cardSideNow(x));
         if (start.includes('')) throw new Error(editorProblem());
@@ -234,7 +240,7 @@ async function decideFix(itemId, keep) {
     if (!item || item.undone) return;
     try {
         if (keep) {
-            await restoreAfterSide(groupOf(cd, item));
+            if ((await restoreAfterSide(groupOf(cd, item))).unknown.length) throw new Error(editorProblem());
         } else {
             // the entry with the comparison goes last: if one cannot be taken out, the decision stays open
             const list = [...groupOf(cd, item).filter(x => x.id !== itemId), item];

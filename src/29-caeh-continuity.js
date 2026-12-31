@@ -73,12 +73,12 @@ async function grabAnchor() {
             const data = await loadCharData(char);
             data.anchorText = out;
             data.anchorTime = Date.now();
-            await saveCharData(char, data, { hand: ['anchorText', 'anchorTime'] });
-            setStatus(`✅ ${char.name}의 이어가는 채팅 기준을 저장했어요. 그 캐릭터를 열면 보여요`);
+            const saved = await saveCharData(char, data, { hand: ['anchorText', 'anchorTime'] });
+            setStatus(saved === false ? '⚠️ 저장하지 못했어요' : `✅ ${char.name}의 이어가는 채팅 기준을 저장했어요. 그 캐릭터를 열면 보여요`);
             return;
         }
         ta.value = out;
-        await saveSourceFromUI(false);
+        if (await saveSourceFromUI(false) === null) return;
         renderAnchorMeta(await loadCharData(char));
         setStatus('✅ 이어가는 채팅 기준을 저장했어요 — 이제 제안이 이 채팅의 성격을 지켜요');
         toastr.success('이어가는 채팅 기준을 저장했어요. 필요하면 직접 고쳐도 돼요.');

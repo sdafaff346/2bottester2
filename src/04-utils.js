@@ -23,9 +23,11 @@ function isGenerating() {
     return !!el && getComputedStyle(el).display !== 'none';
 }
 
-async function waitIdle(timeoutMs = 300000) {
+/** stoppable = give up as soon as the creator presses 중단. */
+async function waitIdle(timeoutMs = 300000, stoppable = false) {
     const start = Date.now();
     while (isGenerating()) {
+        if (stoppable && stopRequested) throw new Error('중단됨');
         if (Date.now() - start > timeoutMs) throw new Error('응답 대기 시간 초과');
         await sleep(150);
     }

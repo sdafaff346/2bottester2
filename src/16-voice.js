@@ -301,8 +301,9 @@ async function buildVoiceProfile() {
             sources: research.sources.slice(0, 40),
             searchStat: research.total ? `${research.okCount}/${research.total}` : '검색 안 함',
         };
-        await saveVoiceData(char, charData);
+        const saved = await saveVoiceData(char, charData);
         if (isOpenChar(char)) renderVoiceProfile(charData.voiceProfile);
+        if (saved === false) { setStatus('⚠️ 저장하지 못했어요'); return; }
         setStatus('✅ 말투·성격 프로필 완성');
         toastr.success('말투·성격 프로필을 만들었어요');
     } catch (e) {
@@ -645,7 +646,7 @@ async function saveProfileEdit(article, path, fields) {
     vp.locks = { ...(vp.locks || {}), [path]: locks };
     if (!Object.keys(locks).length) delete vp.locks[path];
     vp.edited = Date.now();
-    await saveVoiceData(char, cd);
+    if (await saveVoiceData(char, cd) === false) return; // what was typed stays in the boxes
     renderVoiceProfile(vp);
     toastr.success('프로필을 고쳤어요. 다음 검증부터 고친 값으로 봐요.');
 }

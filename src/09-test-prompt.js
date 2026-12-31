@@ -29,71 +29,109 @@ function currentProfile() {
     return arr(cm?.profiles).find(p => p.id === cm?.selectedProfile) || null;
 }
 
+async function presetNow() {
+    try { return (await presetManager())?.getSelectedPresetName?.() || ''; } catch { return ''; }
+}
+
+/** True once read() gives what was asked for: SillyTavern switches a moment after the command. unknown = the answer when it cannot be read. */
+async function settled(read, want, unknown) {
+    for (let i = 0; i < 10; i++) {
+        const now = await read();
+        if (now === want) return true;
+        if (!now && unknown) return true;
+        await sleep(200);
+    }
+    return false;
+}
+
+/**
+ * v4.40.2: puts back the connection / preset noted in s.testRestore and forgets only what is really back,
+ * so a switch that failed can be tried again. True when nothing is left to put back.
+ */
+async function putPromptBack() {
+    const s = getSettings();
+    const r = s.testRestore;
+    if (!r) return true;
+    // profile first (it loads its own preset), then the preset that was in use before the test
+    if (r.profile) {
+        const profileNow = async () => currentProfile()?.name || '';
+        try {
+            if (await profileNow() !== r.profile) { await ctx().executeSlashCommandsWithOptions(`/profile ${escapeSlashArg(r.profile)}`); await sleep(400); }
+            if (await settled(profileNow, r.profile, false)) r.profile = '';
+        } catch (e) { console.warn(LOG, 'connection not put back', e); }
+    }
+    if (r.preset && !r.profile) {
+        try {
+            if (await presetNow() !== r.preset) { await selectPresetByName(r.preset); await sleep(200); }
+            if (await settled(presetNow, r.preset, true)) r.preset = '';
+        } catch (e) { console.warn(LOG, 'preset not put back', e); }
+    }
+    const done = !r.profile && !r.preset;
+    if (done) delete s.testRestore;
+    saveSettings();
+    return done;
+}
+
 /** Switches to the test preset/profile and returns a function that switches back (safe to call twice). */
 async function applyTestPrompt() {
     const s = getSettings();
-    const undo = [];
-    const remember = { profile: '', preset: '', at: Date.now() };
-    // v4.11.1: the preset in use BEFORE any switch (a profile switch changes the preset too)
-    let origPreset = '';
-    if (s.testPreset) { try { origPreset = (await presetManager())?.getSelectedPresetName?.() || ''; } catch { /* read below */ } }
+    if (s.testRestore) await putPromptBack(); // left over from an earlier test
+    const left = s.testRestore || {}; // still not back: that is the one to go back to, not the test one that is on now
+    // the preset in use BEFORE any switch (a profile switch changes the preset too)
+    const before = left.preset || (s.testPreset || s.testProfile ? await presetNow() : '');
+    // noted in settings before each switch, so an interrupted test (closed tab, crash) can be undone on the next start
+    const remember = (what) => { s.testRestore = { profile: '', preset: '', at: Date.now(), ...(s.testRestore || {}), ...what }; saveSettings(); };
     if (s.testProfile) {
         const target = getProfiles().find(p => p.id === s.testProfile);
         const cur = currentProfile();
         if (!target) toastr.warning('테스트용 연결 프로필을 찾지 못해서 지금 연결로 테스트해요');
         else if (!cur) toastr.warning('지금 선택된 연결 프로필이 없어서, 끝나고 원래대로 되돌릴 수 없어요. 테스트용 연결 프로필 전환은 건너뛸게요.');
         else if (cur.id !== target.id) {
-            await ctx().executeSlashCommandsWithOptions(`/profile ${escapeSlashArg(target.name)}`);
-            await sleep(600);
-            remember.profile = cur.name;
-            undo.push(async () => { await ctx().executeSlashCommandsWithOptions(`/profile ${escapeSlashArg(cur.name)}`); await sleep(400); });
+            remember({ profile: left.profile || cur.name, preset: before });
+            try {
+                await ctx().executeSlashCommandsWithOptions(`/profile ${escapeSlashArg(target.name)}`);
+                await sleep(600);
+            } catch (e) { await putPromptBack(); throw e; }
         }
     }
     if (s.testPreset) {
         try {
-            const pm = await presetManager();
-            const cur = pm?.getSelectedPresetName?.();
+            const cur = await presetNow();
             if (cur !== s.testPreset) {
+                if (before || cur) remember({ preset: before || cur });
                 await selectPresetByName(s.testPreset);
                 await sleep(300);
-                const back = origPreset || cur;
-                if (back) { remember.preset = back; undo.push(async () => { await selectPresetByName(back); await sleep(200); }); }
             }
         } catch (e) { toastr.warning(`테스트용 프리셋으로 바꾸지 못했어요: ${e.message}`); }
-        // the test profile already brought the test preset: still go back to the preset used before
-        if (origPreset && remember.profile && !remember.preset && origPreset !== s.testPreset) {
-            remember.preset = origPreset;
-            undo.push(async () => { await selectPresetByName(origPreset); await sleep(200); });
-        }
     }
-    // remembered in settings so an interrupted test (closed tab, crash) can be undone on the next start
-    if (remember.profile || remember.preset) { s.testRestore = remember; saveSettings(); }
     let done = false;
     return async () => {
         if (done) return;
         done = true;
-        // profile back first (it loads its own preset), then the preset that was in use before the test
-        for (const f of undo) { try { await f(); } catch (e) { console.warn(LOG, 'restore failed', e); } }
-        if (s.testRestore) { delete s.testRestore; saveSettings(); }
+        if (!await putPromptBack()) toastr.warning('테스트에 쓴 연결이나 프리셋을 원래대로 되돌리지 못했어요. 도구 → 캐붕 응급처치에서 “원래대로”를 눌러 주세요.', '봇 테스터', { timeOut: 12000 });
     };
 }
 
-/** A test that was cut off left the test preset/profile on — switch back to what was used before. */
-async function restoreInterruptedTestPrompt({ silent = false } = {}) {
+/** A test that was cut off left the test preset/profile on — switch back to what was used before. manual = the creator pressed the button. */
+async function restoreInterruptedTestPrompt({ silent = false, manual = false } = {}) {
     const s = getSettings();
-    const r = s.testRestore;
-    if (!r || running) return false;
-    try {
-        if (r.profile) await ctx().executeSlashCommandsWithOptions(`/profile ${escapeSlashArg(r.profile)}`);
-        if (r.preset) await selectPresetByName(r.preset);
+    const r = { ...s.testRestore };
+    if (!s.testRestore || running) return false;
+    const names = [r.preset && `프리셋 “${r.preset}”`, r.profile && `연결 “${r.profile}”`].filter(Boolean).join(', ');
+    if (await putPromptBack()) {
+        if (!silent) toastr.info(`지난 테스트가 중간에 끊겨서 ${names}(으)로 되돌려 놨어요.`, '봇 테스터', { timeOut: 8000 });
+        return true;
+    }
+    if (!manual) return false;
+    const left = s.testRestore;
+    const presets = await listPresets();
+    // deleted or renamed since: it can never come back, so stop asking for it
+    if (left.profile ? !getProfiles().some(p => p.name === left.profile) : presets.length > 0 && !presets.includes(left.preset)) {
         delete s.testRestore;
         saveSettings();
-        if (!silent) toastr.info(`지난 테스트가 중간에 끊겨서 ${[r.preset && `프리셋 “${r.preset}”`, r.profile && `연결 “${r.profile}”`].filter(Boolean).join(', ')}(으)로 되돌려 놨어요.`, '봇 테스터', { timeOut: 8000 });
-        return true;
-    } catch (e) {
-        console.warn(LOG, 'interrupted test restore failed', e);
-        return false;
-    }
+        toastr.warning(`원래 쓰던 ${names}${josa(left.preset || left.profile, '을/를')} 찾지 못했어요. SillyTavern에서 쓸 연결과 프리셋을 직접 골라 주세요.`, '봇 테스터', { timeOut: 12000 });
+    } else toastr.warning(`${names}(으)로 되돌리지 못했어요. SillyTavern에서 직접 바꾸거나, 잠시 뒤 다시 눌러 주세요.`, '봇 테스터', { timeOut: 12000 });
+    return false;
 }
 
 function testPromptLabel() {

@@ -155,7 +155,7 @@ async function settleOpenChange(char) {
     const ok = saidYes(await c.callGenericPopup(`앞에 적용한 “<span class="bt-long-name">${escapeHtml(open.verify.label || open.label || '')}</span>” 수정이 아직 확정되지 않았어요. 확정하지 않고 또 고치면 어떤 게 효과 있었는지 알 수 없어요.<br><br><b>확정하고 계속</b>: 앞 수정을 그대로 두고 계속 · <b>취소</b>: 돌아가기 (도구 → 적용 기록에서 비교하고 고를 수 있어요)`, c.POPUP_TYPE.CONFIRM, '', { okButton: '확정하고 계속', cancelButton: '취소' }));
     if (!ok) return false;
     // a comparison cut off halfway may have left the old text in the card
-    try { await restoreAfterSide(groupOf(cd, open)); } catch (e) { btError(`앞 수정을 확정하지 못했어요: ${e.message}`); return false; }
+    try { if ((await restoreAfterSide(groupOf(cd, open))).unknown.length) throw new Error(editorProblem()); } catch (e) { btError(`앞 수정을 확정하지 못했어요: ${e.message}`); return false; }
     await setVerifyState(char, open.id, { state: open.verify.result ? 'confirmed' : 'accepted', a: undefined, b: undefined });
     return true;
 }
@@ -264,6 +264,18 @@ function readPlanForm(wrap, edits, char) {
     }).filter(e => e.after || e.how === 'replace');
 }
 
+/** Takes changes that could not be logged out again, so no original text is lost. Text changed since stays. */
+async function putBack(char, logs) {
+    for (const x of logs) {
+        try {
+            if (x.kind === 'field') { if (isOpenChar(char) && sameText(readField(x.field), x.after)) writeField(x.field, x.before, char); }
+            else if (x.kind === 'lore') await removeLoreEntry(x.world, x.uid);
+            else await writeLoreEntry(x, (e) => { if (sameText(e.content, x.after)) e.content = x.before; });
+        } catch (e) { console.error(LOG, 'not put back', x.label, e); }
+    }
+    await flushCardSaves(char);
+}
+
 /** Writes the edits: one log entry per field / lorebook entry, tied together by `group`, compared as one change. */
 async function commitEdits(char, edits, rows, verify, { crit = true, tag = '' } = {}) {
     const names = quoteNames();
@@ -283,10 +295,10 @@ async function commitEdits(char, edits, rows, verify, { crit = true, tag = '' } 
             if (before === null) throw new Error(editorProblem());
             const r = applyEdits(before, list, names);
             if (sameText(r.text, before)) { missed += list.length; continue; }
-            writeField(field, r.text);
+            writeField(field, r.text, char);
             took(list, r.missed, { kind: 'field', field, label: `${APPLY_FIELDS[field].label}${tag ? ` (${tag})` : ''}`, before, after: r.text, quietVersion: true });
         }
-        const saved = await flushCardSaves();
+        const saved = await flushCardSaves(char);
         if (!saved) verify = false;
         for (const id of new Set(edits.filter(e => e.kind === 'lore-edit').map(e => `${e.world}\n${e.uid}`))) {
             const list = edits.filter(e => e.kind === 'lore-edit' && `${e.world}\n${e.uid}` === id);
@@ -312,9 +324,15 @@ async function commitEdits(char, edits, rows, verify, { crit = true, tag = '' } 
     const group = Date.now();
     const label = logs.length > 1 ? `${logs[0].label} 외 ${logs.length - 1}곳` : logs[0].label;
     let lead = 0;
-    for (const [i, log] of [...logs].reverse().entries()) {
+    const newestLast = [...logs].reverse();
+    for (const [i, log] of newestLast.entries()) {
         const last = i === logs.length - 1; // the newest entry carries the comparison for all of them
-        lead = await logApply(char, { ...log, quietVersion: true, mode: 'merge', group, epochBefore, beforeHash, ...(last ? { verify: { state: verify && !failed ? 'pending' : 'unverified', label, targets: crit ? crits(put) : [] } } : {}) });
+        try {
+            lead = await logApply(char, { ...log, quietVersion: true, mode: 'merge', group, epochBefore, beforeHash, ...(last ? { verify: { state: verify && !failed ? 'pending' : 'unverified', label, targets: crit ? crits(put) : [] } } : {}) });
+        } catch (e) {
+            await putBack(char, newestLast.slice(i));
+            throw new Error('원래 글을 백업하지 못해서, 백업하지 못한 수정은 다시 뺐어요. 브라우저 저장 공간을 확인해 주세요', { cause: e });
+        }
     }
     try {
         const now = cardFieldsNow(char);

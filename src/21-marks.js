@@ -201,7 +201,7 @@ async function openMarkDialog(mesid) {
     if (kind && MARK_KIND[kind]) m[mesid] = { kind, note, hash: hashText(live.mes), time: Date.now() };
     else delete m[mesid];
     if (Object.keys(m).length) d.marks[chatId] = m; else delete d.marks[chatId];
-    await saveCharData(char, d, { hand: ['marks'] });
+    if (await saveCharData(char, d, { hand: ['marks'] }) === false) return;
     toastr.success(kind ? `#${mesid} 답장을 ${MARK_KIND[kind].label}(으)로 표시했어요` : `#${mesid} 표시를 지웠어요`, '', { timeOut: 2200 });
     await refreshMarksUI();
 }
@@ -232,7 +232,7 @@ async function clearChatMarks() {
     }
     const d = await loadCharData(char);
     if (d.marks) delete d.marks[chatId];
-    await saveCharData(char, d, { hand: ['marks'] });
+    if (await saveCharData(char, d, { hand: ['marks'] }) === false) return;
     await refreshMarksUI();
     toastr.info('이 채팅의 표시를 지웠어요');
 }
@@ -685,7 +685,7 @@ function bindCriteriaResult(el, r, time = 0) {
         const cd = await loadCharData(char);
         if (!cd.criteria) return;
         if (!arr(cd.criteria.items).some(it => it.id === x.id)) cd.criteria.items.push({ id: x.id, src: 'custom', on: true, group: '성격·가치관', weight: 2, text: `이 문제가 다시 나오지 않음: ${x.text}`, check: `This problem does not happen again: ${x.text}` });
-        await saveCharData(char, cd);
+        if (await saveCharData(char, cd) === false) return;
         b.classList.add('disabled'); b.querySelector('span').textContent = '추가했어요';
         renderCriteriaCard(cd); renderBenchNote(cd); refreshCollapsibles();
         toastr.success('기준표에 넣었어요. 문장은 준비 탭의 평가 기준표에서 고칠 수 있어요. 다음 평가부터 새 기준으로 채점해요.');

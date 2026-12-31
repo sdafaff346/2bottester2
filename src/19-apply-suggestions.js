@@ -52,10 +52,12 @@ function readField(key) {
     return String(el.value ?? '');
 }
 
-function writeField(key, value) {
+/** owner = the character this text is for: never written into another one opened meanwhile. */
+function writeField(key, value, owner = null) {
     const sel = APPLY_FIELDS[key]?.sel;
     const el = sel ? document.querySelector(sel) : null;
     const char = getCurrentCharacter();
+    if (owner && char?.avatar !== owner.avatar) throw new Error('그사이 다른 캐릭터로 바뀌었어요');
     if (!el || !editorBelongsTo(char)) throw new Error(editorProblem());
     el.value = value;
     // SillyTavern listens with jQuery; an input event triggers its (1 s debounced) character save
@@ -63,11 +65,24 @@ function writeField(key, value) {
     else el.dispatchEvent(new Event('input', { bubbles: true }));
     // Opening another chat before that save lands refills the editor from the OLD card and the edit is
     // lost, so every write is tracked until SillyTavern has really saved it (see flushCardSaves).
-    const pr = waitCardSaved(char, key, value).finally(() => pendingCardSaves.delete(pr));
-    pendingCardSaves.add(pr);
+    const id = `${char.avatar}\n${key}`;
+    const p = { char, key, value: String(value ?? ''), failed: false };
+    p.job = waitCardSaved(char, key, value).then(ok => {
+        if (!ok) p.failed = true; // stays in the list: a later check must not call it saved
+        else if (pendingCardSaves.get(id) === p) pendingCardSaves.delete(id);
+        return ok;
+    });
+    pendingCardSaves.set(id, p); // a newer text for the same field replaces the older one
 }
 
-const pendingCardSaves = new Set();
+// avatar + field → the last text written there, until SillyTavern has saved it
+const pendingCardSaves = new Map();
+
+const cardHas = (char, key, value) => {
+    const norm = (t) => String(t ?? '').replace(/\r\n?/g, '\n').trim();
+    const ch = (ctx().characters || []).find(x => x?.avatar === char?.avatar);
+    return !!ch && !ch.shallow && norm(savedFieldValue(ch, key)) === norm(value);
+};
 
 /** The saved value of one editor field in SillyTavern's character list. */
 function savedFieldValue(ch, key) {
@@ -79,13 +94,10 @@ function savedFieldValue(ch, key) {
 }
 
 async function waitCardSaved(char, key, value, timeoutMs = 15000) {
-    const norm = (t) => String(t ?? '').replace(/\r\n?/g, '\n').trim();
-    const want = norm(value);
     const start = Date.now();
     let kicked = false;
     while (Date.now() - start < timeoutMs) {
-        const ch = (ctx().characters || []).find(x => x?.avatar === char?.avatar);
-        if (ch && !ch.shallow && norm(savedFieldValue(ch, key)) === want) return true;
+        if (cardHas(char, key, value)) return true;
         // SillyTavern saves 1 s after the last input; nudge its save button if it has not happened yet
         if (!kicked && Date.now() - start > 1800 && editorBelongsTo(char)) {
             kicked = true;
@@ -97,14 +109,42 @@ async function waitCardSaved(char, key, value, timeoutMs = 15000) {
     return false;
 }
 
-/** Waits until every card edit made by Bot Tester is saved by SillyTavern. False if one was not confirmed. */
-async function flushCardSaves() {
-    if (!pendingCardSaves.size) return true;
+/** One edit: saved? An edit that failed before is looked at again; one that is no longer in the editor is dropped after it was reported once. */
+async function cardSaveOk([id, p]) {
+    if (!p.failed) {
+        const ok = await p.job;
+        if (!ok) p.told = true;
+        return ok;
+    }
+    const forget = () => { if (pendingCardSaves.get(id) === p) pendingCardSaves.delete(id); };
+    if (cardHas(p.char, p.key, p.value)) { forget(); return true; }
+    const el = document.querySelector(APPLY_FIELDS[p.key].sel);
+    if (!el || !editorBelongsTo(p.char) || !sameText(el.value, p.value)) { forget(); return !!p.told; } // rewritten by hand or lost
+    p.told = true;
+    if (!await waitCardSaved(p.char, p.key, p.value)) return false;
+    forget();
+    return true;
+}
+
+/** Waits until the card edits made by Bot Tester (only this character's when given) are saved by SillyTavern. False if one was not confirmed. */
+async function flushCardSaves(char = null) {
+    const list = [...pendingCardSaves].filter(([, p]) => !char || p.char.avatar === char.avatar);
+    if (!list.length) return true;
     setStatus('💾 카드 저장을 확인하는 중…');
-    const ok = (await Promise.all([...pendingCardSaves])).every(Boolean);
+    const ok = (await Promise.all(list.map(cardSaveOk))).every(Boolean);
     endProgress('💾 카드 저장을 확인하는 중…');
     if (!ok) toastr.warning('카드 저장이 확인되지 않았어요. 캐릭터 편집 화면에서 저장됐는지 한 번 확인해 주세요.', '봇 테스터', { timeOut: 8000 });
     return ok;
+}
+
+/** Writes one field and logs it. Without a log entry the old text would be gone, so then it goes back in. Returns the log id. */
+async function writeLogged(char, key, value, item) {
+    writeField(key, value, char);
+    try { return await logApply(char, { kind: 'field', field: key, ...item }); } catch (e) {
+        if (!isOpenChar(char) || !sameText(readField(key), value)) throw e;
+        writeField(key, item.before, char);
+        throw new Error('원래 글을 백업하지 못해서 카드를 바꾸지 않았어요. 브라우저 저장 공간을 확인해 주세요');
+    }
 }
 
 /** extra = other entry options to set (constant, matchWholeWords…); restore = a whole entry removed earlier. */
@@ -145,12 +185,13 @@ async function removeLoreEntry(worldName, uid) {
     return true;
 }
 
+/** Throws when the entry could not be kept: without it the change cannot be undone. */
 async function logApply(char, item) {
     const cd = await loadCharData(char);
     const id = Date.now() * 1000 + Math.floor(Math.random() * 1000);
     cd.cardEpoch = (cd.cardEpoch || 0) + 1; // every change starts a new "card state" for A/B baselines
     cd.applyLog = trimApplyLog([{ id, time: Date.now(), ...item }, ...arr(cd.applyLog)]);
-    await saveApplyLog(char, cd);
+    if (await saveApplyLog(char, cd) === false) throw new Error('적용 기록을 저장하지 못했어요. 이 수정은 적용 기록에서 되돌릴 수 없어요');
     renderActiveStrip();
     renderApplyLog(cd);
     renderContPick(cd);

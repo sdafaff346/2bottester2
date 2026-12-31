@@ -9,7 +9,7 @@
 import { jsonrepair } from './lib/jsonrepair.mjs';
 
 const MODULE = 'bot_tester';
-const BT_VERSION = '4.40.1';
+const BT_VERSION = '4.40.2';
 const LOG = '[BotTester]';
 /** A score for status lines: "78%" or "—" when the AI gave none. */
 /** A 0-100 score, written the same way everywhere (v4.36.0). */
@@ -230,9 +230,28 @@ function rememberFields(data) {
     Object.defineProperty(data, '_was', { value: new Map(Object.keys(data).map(k => [k, JSON.stringify(data[k])])), enumerable: false, configurable: true });
 }
 
+/** Lists that grow by one entry per job: two copies that each added one keep both (v4.40.2). Value = how they are sorted by time. */
+const GROWING = { history: -1, runs: -1, funRatings: -1, cardVersions: 1 };
+const rowKey = (x) => (x && typeof x === 'object' ? String(x.id ?? x.key ?? `${x.time}|${x.chatId || ''}|${x.mode || ''}`) : JSON.stringify(x));
+
+/** was = the list both copies started from. Entries added or changed on either side stay, entries removed on either side go. Null when it cannot be told apart. */
+function mergeRows(was, mine, theirs, order) {
+    const maps = [was, mine, theirs].map(l => new Map(arr(l).map(x => [rowKey(x), x])));
+    if (maps.some((m, i) => m.size !== arr([was, mine, theirs][i]).length)) return null;
+    const [w, m, t] = maps;
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const out = [];
+    for (const [k, x] of m) {
+        if (t.has(k)) out.push(w.has(k) && same(x, w.get(k)) ? t.get(k) : x);
+        else if (!w.has(k) || !same(x, w.get(k))) out.push(x);
+    }
+    const added = [...t].filter(([k]) => !m.has(k) && !w.has(k)).map(([, x]) => x);
+    return added.length ? [...out, ...added].sort((a, b) => order * ((Number(a?.time) || 0) - (Number(b?.time) || 0))) : out;
+}
+
 const saveQueues = new Map(); // charKey → the save before this one: two at once would each miss what the other wrote
 
-/** hand = the HAND_KEYS this save changes on purpose (they are written as given). */
+/** Resolves to false when nothing was stored (the error is already shown). hand = the HAND_KEYS this save changes on purpose (they are written as given). */
 function saveCharData(char, data, opts = {}) {
     if (!char) return Promise.resolve();
     const key = charKey(char);
@@ -245,7 +264,7 @@ async function writeCharData(key, data, { hand = [] } = {}) {
     const { localforage } = SillyTavern.libs;
     if (data._failed) {
         btError('저장된 자료를 읽지 못한 상태라 저장하지 않았어요. 예전 자료를 지우지 않으려고 멈췄어요. 새로고침한 뒤 다시 해 주세요.');
-        return;
+        return false;
     }
     try {
         const cur = (await localforage.getItem(key)) || {};
@@ -254,7 +273,9 @@ async function writeCharData(key, data, { hand = [] } = {}) {
             for (const k of Object.keys(cur)) {
                 if (k === '_savedAt' || hand.includes(k)) continue;
                 const was = data._was.get(k);
-                if (JSON.stringify(data[k]) === was && JSON.stringify(cur[k]) !== was) data[k] = cur[k];
+                if (JSON.stringify(cur[k]) === was) continue;
+                if (JSON.stringify(data[k]) === was) data[k] = cur[k];
+                else if (GROWING[k] && Array.isArray(data[k]) && Array.isArray(cur[k])) data[k] = mergeRows(was ? JSON.parse(was) : [], data[k], cur[k], GROWING[k]) || data[k];
             }
         }
         const stamps = handSaved.get(key) || {};
@@ -265,9 +286,11 @@ async function writeCharData(key, data, { hand = [] } = {}) {
         if (data._was) rememberFields(data); // the same copy may be saved again later
         if (hand.length) { const now = Date.now(); for (const k of hand) stamps[k] = now; handSaved.set(key, stamps); }
         scheduleBackup();
+        return true;
     } catch (e) {
         console.error(LOG, 'save failed', e);
         btError('봇 테스터: 데이터 저장 실패 (콘솔 확인)');
+        return false;
     }
 }
 
@@ -286,9 +309,10 @@ const BACKUP_MAX_BYTES = 200 * 1024 * 1024;
 const BACKUP_DELAY = 60000;
 let backupTimer = null;
 let backupBusy = null;
-let backupErrorShown = false;
-let backupTag = ''; // ETag of the server copy this page wrote last: unchanged = nothing new to download
-let fetchedTag = ''; // ETag of the server copy downloaded last
+// ETag of the server copy this page wrote last: unchanged = nothing new to download
+let backupTag = '';
+// ETag of the server copy downloaded last
+let fetchedTag = '';
 // v4.32.0: remembered over a reload. SEEN = everything in the server file with this ETag is in this browser; DUE = something here is not backed up yet
 const BACKUP_SEEN = 'bot_tester_backup_seen';
 const BACKUP_DUE = 'bot_tester_backup_due';
@@ -296,43 +320,59 @@ const backupNote = (key) => { try { return localStorage.getItem(key) || ''; } ca
 const setBackupNote = (key, value) => { try { if (value) localStorage.setItem(key, value); else localStorage.removeItem(key); } catch { /* storage blocked: the backup is downloaded like before */ } };
 const isPanelOpen = () => { const p = document.getElementById('bt_panel'); return !!p && p.style.display !== 'none'; };
 
-function scheduleBackup() {
+// v4.40.2: every character that was in this browser at the last backup or download
+const BACKUP_KEYS = 'bot_tester_backup_keys';
+const BACKUP_RETRY = 5 * 60000;
+let backupRetries = 0;
+// text of an unreadable server file, kept under another name before it is replaced
+let brokenBackup = '';
+const isRecord = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+
+function scheduleBackup(delay = BACKUP_DELAY) {
     setBackupNote(BACKUP_DUE, '1');
     if (!getSettings().backupOn || backupTimer) return; // one is coming: it will take this change too
     backupTimer = setTimeout(() => {
         backupTimer = null;
         if (running) { scheduleBackup(); return; } // never in the middle of a test or an AI job
         runBackup().catch(() => { /* reported in runBackup */ });
-    }, BACKUP_DELAY);
+    }, delay);
 }
 
 async function readLocalStore() {
     const { localforage } = SillyTavern.libs;
     const out = {};
-    await localforage.iterate((v, k) => { if (String(k).startsWith(STORE_PREFIX) && v && typeof v === 'object') out[k] = v; });
+    await localforage.iterate((v, k) => { if (String(k).startsWith(STORE_PREFIX) && isRecord(v)) out[k] = v; });
     return out;
 }
 
-/** The newest server backup, or null when there is none yet. Throws when the server can't be read. */
-async function fetchServerBackup() {
-    const res = await fetch(`/user/files/${BACKUP_FILE}?t=${Date.now()}`, { cache: 'no-store' });
+/** A server backup (the newest one by default), or null when there is none yet. Throws when it can't be read. */
+async function fetchServerBackup(name = BACKUP_FILE) {
+    if (name === BACKUP_FILE) fetchedTag = '';
+    const res = await fetch(`/user/files/${name}?t=${Date.now()}`, { cache: 'no-store' });
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`서버 백업을 읽지 못했어요 (HTTP ${res.status})`);
-    fetchedTag = res.headers?.get?.('etag') || '';
-    let j;
-    try { j = await res.json(); } catch { throw Object.assign(new Error('서버 백업 파일이 깨져 있어요'), { broken: true }); }
-    return j && j.app === 'bot_tester' && j.data && typeof j.data === 'object' ? j : null;
+    if (name === BACKUP_FILE) fetchedTag = res.headers?.get?.('etag') || '';
+    const text = await res.text();
+    let j = null;
+    try { j = JSON.parse(text); } catch { /* reported below */ }
+    if (j?.app !== 'bot_tester' || !isRecord(j.data)) throw Object.assign(new Error('서버 백업 파일이 깨져 있어요'), { broken: true, text });
+    return j;
 }
 
-/** For writing a new backup: a file that is still unreadable a moment later counts as none, or no backup would ever work again. */
+/** The server backup; when that file is still unreadable a moment later, the newest daily copy (null = none), or no backup would ever work again. */
 async function backupToMerge() {
+    brokenBackup = '';
     for (let i = 0; ; i++) {
         try { return await fetchServerBackup(); } catch (e) {
             if (!e.broken) throw e;
-            if (i) { console.warn(LOG, 'the server backup is broken; writing a new one'); return null; }
+            if (i) { console.warn(LOG, 'the server backup is broken; using a daily copy'); brokenBackup = e.text || ' '; break; }
             await sleep(3000); // it may be in the middle of being written by another device
         }
     }
+    for (const day of arr(getSettings().backupDays)) {
+        try { const old = await fetchServerBackup(`${BACKUP_DAY_PREFIX}${day}.json`); if (old) return old; } catch (e) { if (!e.broken) throw e; }
+    }
+    return null;
 }
 
 const savedAt = (v) => Number(v?._savedAt) || 0;
@@ -371,8 +411,12 @@ async function uploadUserFile(name, base64) {
     if (!res.ok) throw new Error(`서버에 저장하지 못했어요 (HTTP ${res.status})`);
 }
 
+/** True when the file is gone. */
 async function deleteUserFile(name) {
-    try { await fetch('/api/files/delete', { method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify({ path: `user/files/${name}` }) }); } catch { /* old daily copy: not important */ }
+    try {
+        const res = await fetch('/api/files/delete', { method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify({ path: `user/files/${name}` }) });
+        return res.ok || res.status === 404;
+    } catch { return false; }
 }
 
 /** Takes newer server copies into this browser. Returns how many characters were updated. */
@@ -380,7 +424,7 @@ async function mergeServerIntoLocal(server, local) {
     const { localforage } = SillyTavern.libs;
     let n = 0;
     for (const [k, v] of Object.entries(server?.data || {})) {
-        if (!String(k).startsWith(STORE_PREFIX) || !v || typeof v !== 'object') continue;
+        if (!String(k).startsWith(STORE_PREFIX) || !isRecord(v)) continue;
         if (!local[k] || savedAt(v) > savedAt(local[k])) {
             // `local` was read before the download: something saved here meanwhile must not be written over
             const cur = await localforage.getItem(k);
@@ -400,34 +444,46 @@ async function runBackup({ manual = false } = {}) {
         const s = getSettings();
         try {
             setBackupNote(BACKUP_DUE, ''); // a save made from here on asks for the next backup
-            const local = await readLocalStore();
-            // read first: never overwrite another device's newer copy (skipped when the file is still the one we wrote)
-            const server = backupTag && (await serverBackupStamp()).tag === backupTag ? null : await backupToMerge();
-            const pulled = await mergeServerIntoLocal(server, local);
+            let local; let blob; let pulled = 0;
+            for (let i = 0; ; i++) {
+                local = await readLocalStore();
+                // read first: never overwrite another device's newer copy (skipped when the file is still the one we wrote and nothing is missing here)
+                const own = !!backupTag && hasEveryKey(Object.keys(local)) && (await serverBackupStamp()).tag === backupTag;
+                pulled += await mergeServerIntoLocal(own ? null : await backupToMerge(), local);
+                const known = own ? backupTag : fetchedTag;
+                blob = await backupBlob(local);
+                if (i >= 2 || !known) break;
+                const now = (await serverBackupStamp()).tag;
+                if (!now || now === known) break; // else another device wrote meanwhile: take that in too
+            }
             if (!Object.keys(local).length) { if (manual) toastr.info('아직 백업할 자료가 없어요'); return; }
-            const blob = await backupBlob(local);
             const bytes = blob.size;
-            if (bytes > BACKUP_MAX_BYTES) throw new Error(`자료가 너무 커서(${(bytes / 1048576).toFixed(0)}MB) 백업하지 못했어요. 이전 기록이 많은 캐릭터를 정리해 주세요.`);
+            if (bytes > BACKUP_MAX_BYTES) throw Object.assign(new Error(`자료가 너무 커서(${(bytes / 1048576).toFixed(0)}MB) 백업하지 못했어요. 이전 기록이 많은 캐릭터를 정리해 주세요.`), { tooBig: true });
             const base64 = await blobBase64(blob);
+            const d = new Date();
+            const day = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+            if (brokenBackup.trim()) await uploadUserFile(`${BACKUP_DAY_PREFIX}broken-${day}.json`, await blobBase64(new Blob([brokenBackup])));
+            brokenBackup = '';
             backupTag = '';
             setBackupNote(BACKUP_SEEN, '');
             await uploadUserFile(BACKUP_FILE, base64);
             const stamp = await serverBackupStamp();
             if (stamp.size === bytes) backupTag = stamp.tag; // another size = another device wrote in between
             setBackupNote(BACKUP_SEEN, backupTag);
-            const d = new Date();
-            const day = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+            setBackupNote(BACKUP_KEYS, JSON.stringify(Object.keys(local)));
             // the dated copy is written once a day (that day's first backup); the rolling file always has the latest
             if (!arr(s.backupDays).map(String).includes(day)) await uploadUserFile(`${BACKUP_DAY_PREFIX}${day}.json`, base64);
             const days = [...new Set([day, ...arr(s.backupDays).map(String)])].sort().reverse();
-            for (const old of days.slice(BACKUP_KEEP_DAYS)) await deleteUserFile(`${BACKUP_DAY_PREFIX}${old}.json`);
-            s.backupDays = days.slice(0, BACKUP_KEEP_DAYS);
+            const still = []; // could not be deleted: tried again next time
+            for (const old of days.slice(BACKUP_KEEP_DAYS)) if (!await deleteUserFile(`${BACKUP_DAY_PREFIX}${old}.json`)) still.push(old);
+            s.backupDays = [...days.slice(0, BACKUP_KEEP_DAYS), ...still];
             s.backupLast = Date.now();
             s.backupLastSize = bytes;
             s.backupLastError = '';
+            backupRetries = 0;
             saveSettings();
-            backupErrorShown = false;
-            if (pulled) { toastr.info(`ST 서버 백업에서 더 최신인 캐릭터 자료 ${pulled}개를 가져왔어요`, '봇 테스터'); setTimeout(() => { if (isPanelOpen()) refreshPanelForChar(); refreshMarksUI(); }, 0); }
+            // v4.40.2: the automatic backup works without pop-up messages; only the buttons report
+            if (pulled) { if (manual) toastr.info(`ST 서버 백업에서 더 최신인 캐릭터 자료 ${pulled}개를 가져왔어요`, '봇 테스터'); setTimeout(() => { if (isPanelOpen()) refreshPanelForChar(); refreshMarksUI(); }, 0); }
             if (manual) toastr.success('ST 서버에 백업했어요');
         } catch (e) {
             console.warn(LOG, 'backup failed', e);
@@ -435,7 +491,7 @@ async function runBackup({ manual = false } = {}) {
             s.backupLastError = String(e?.message || e);
             saveSettings();
             if (manual) btError(`백업 실패: ${s.backupLastError}`);
-            else if (!backupErrorShown) { backupErrorShown = true; toastr.warning(`봇 테스터 자동 백업 실패: ${s.backupLastError}`, '', { timeOut: 6000 }); }
+            else if (!e?.tooBig && backupRetries < 3) { backupRetries++; scheduleBackup(BACKUP_RETRY); } // e.g. the connection was down for a moment
         } finally {
             renderBackupStatus();
         }
@@ -443,9 +499,12 @@ async function runBackup({ manual = false } = {}) {
     try { return await backupBusy; } finally { backupBusy = null; }
 }
 
-/** True when this browser has any character data (stops at the first one). */
-async function hasLocalStore() {
-    return !!await SillyTavern.libs.localforage.iterate((v, k) => (String(k).startsWith(STORE_PREFIX) && v && typeof v === 'object' ? true : undefined));
+/** False when a character noted at the last backup is missing here (or nothing was noted): the server file must be read then. */
+function hasEveryKey(keys) {
+    let noted = [];
+    try { noted = arr(JSON.parse(backupNote(BACKUP_KEYS) || '[]')); } catch { /* unreadable note */ }
+    const here = new Set(keys);
+    return noted.length > 0 && noted.every(k => here.has(k));
 }
 
 let restorePromise = null;
@@ -464,26 +523,29 @@ async function restoreFromServer({ manual = false } = {}) {
     }
     try {
         const seen = manual ? '' : backupNote(BACKUP_SEEN);
-        if (seen && await hasLocalStore() && (await serverBackupStamp()).tag === seen) { // nothing new there: no download
+        if (seen && hasEveryKey(await SillyTavern.libs.localforage.keys()) && (await serverBackupStamp()).tag === seen) { // nothing new there: no download
             backupTag = seen;
             if (backupNote(BACKUP_DUE)) scheduleBackup();
             return;
         }
-        const server = await fetchServerBackup();
+        const server = await backupToMerge();
+        const broken = !!brokenBackup;
         const local = await readLocalStore();
         if (!server) {
-            if (manual) toastr.info('ST 서버에 아직 백업이 없어요');
+            if (manual && broken) btError('서버 백업 파일이 깨져 있어서 가져오지 못했어요');
+            else if (manual) toastr.info('ST 서버에 아직 백업이 없어요');
             if (Object.keys(local).length) scheduleBackup(); // first backup of the data this browser already has
             return;
         }
         const n = await mergeServerIntoLocal(server, local);
-        setBackupNote(BACKUP_SEEN, fetchedTag);
+        setBackupNote(BACKUP_SEEN, broken ? '' : fetchedTag);
+        setBackupNote(BACKUP_KEYS, JSON.stringify([...new Set([...Object.keys(server.data), ...Object.keys(local)])].filter(k => local[k])));
         if (n) {
-            toastr.info(`ST 서버 백업에서 캐릭터 자료 ${n}개를 가져왔어요 (${whenText(server.savedAt)} 백업)`, '봇 테스터', { timeOut: 7000 });
+            if (manual) toastr.info(`ST 서버 백업에서 캐릭터 자료 ${n}개를 가져왔어요 (${whenText(server.savedAt)} 백업)`, '봇 테스터', { timeOut: 7000 });
             // after this function returns: the panel reads data again, and that read may wait for restoreOnce()
             setTimeout(() => { if (isPanelOpen()) refreshPanelForChar(); refreshMarksUI(); }, 0);
         } else if (manual) toastr.info('이 기기 자료가 이미 최신이에요');
-        if (Object.keys(local).length > Object.keys(server.data).length || Object.keys(local).some(k => savedAt(local[k]) > savedAt(server.data[k]))) scheduleBackup();
+        if (broken || Object.keys(local).length > Object.keys(server.data).length || Object.keys(local).some(k => savedAt(local[k]) > savedAt(server.data[k]))) scheduleBackup();
     } catch (e) {
         console.warn(LOG, 'restore failed', e);
         if (manual) btError(`복구 실패: ${e.message}`);
@@ -526,9 +588,11 @@ function isGenerating() {
     return !!el && getComputedStyle(el).display !== 'none';
 }
 
-async function waitIdle(timeoutMs = 300000) {
+/** stoppable = give up as soon as the creator presses 중단. */
+async function waitIdle(timeoutMs = 300000, stoppable = false) {
     const start = Date.now();
     while (isGenerating()) {
+        if (stoppable && stopRequested) throw new Error('중단됨');
         if (Date.now() - start > timeoutMs) throw new Error('응답 대기 시간 초과');
         await sleep(150);
     }
@@ -1318,6 +1382,7 @@ async function onSourceFiles(files) {
     const chunks = [];
     const failed = [];
     const notes = [];
+    let saved = true;
     try {
         const cd = await loadCharData(char);
         const names = [...new Set([cd.names?.ko, cd.names?.ja, cd.names?.zh, cd.names?.en, char.name].map(x => String(x || '').trim()).filter(Boolean))];
@@ -1337,11 +1402,12 @@ async function onSourceFiles(files) {
                 failed.push(`${file.name}: ${/[가-힣]/.test(e?.message) ? e.message : '파일이 깨졌거나 읽을 수 없는 형식이에요'}`);
             }
         }
-        await putReference(char, chunks, true);
+        saved = await putReference(char, chunks, true);
     } finally {
         running = false;
         updateRunState();
     }
+    if (!saved) return;
     setStatus([`${failed.length ? '⚠️' : '✅'} 파일 ${chunks.length}개를 원작 자료에 붙였어요`, ...notes, ...failed.map(x => `못 읽음 · ${x}`)].join('\n'));
     if (failed.length) toastr.warning(`${failed.length}개 파일을 읽지 못했어요. 아래 상태창을 확인해 주세요.`);
     else if (chunks.length) toastr.success('파일을 원작 자료에 넣었어요');
@@ -1716,71 +1782,109 @@ function currentProfile() {
     return arr(cm?.profiles).find(p => p.id === cm?.selectedProfile) || null;
 }
 
+async function presetNow() {
+    try { return (await presetManager())?.getSelectedPresetName?.() || ''; } catch { return ''; }
+}
+
+/** True once read() gives what was asked for: SillyTavern switches a moment after the command. unknown = the answer when it cannot be read. */
+async function settled(read, want, unknown) {
+    for (let i = 0; i < 10; i++) {
+        const now = await read();
+        if (now === want) return true;
+        if (!now && unknown) return true;
+        await sleep(200);
+    }
+    return false;
+}
+
+/**
+ * v4.40.2: puts back the connection / preset noted in s.testRestore and forgets only what is really back,
+ * so a switch that failed can be tried again. True when nothing is left to put back.
+ */
+async function putPromptBack() {
+    const s = getSettings();
+    const r = s.testRestore;
+    if (!r) return true;
+    // profile first (it loads its own preset), then the preset that was in use before the test
+    if (r.profile) {
+        const profileNow = async () => currentProfile()?.name || '';
+        try {
+            if (await profileNow() !== r.profile) { await ctx().executeSlashCommandsWithOptions(`/profile ${escapeSlashArg(r.profile)}`); await sleep(400); }
+            if (await settled(profileNow, r.profile, false)) r.profile = '';
+        } catch (e) { console.warn(LOG, 'connection not put back', e); }
+    }
+    if (r.preset && !r.profile) {
+        try {
+            if (await presetNow() !== r.preset) { await selectPresetByName(r.preset); await sleep(200); }
+            if (await settled(presetNow, r.preset, true)) r.preset = '';
+        } catch (e) { console.warn(LOG, 'preset not put back', e); }
+    }
+    const done = !r.profile && !r.preset;
+    if (done) delete s.testRestore;
+    saveSettings();
+    return done;
+}
+
 /** Switches to the test preset/profile and returns a function that switches back (safe to call twice). */
 async function applyTestPrompt() {
     const s = getSettings();
-    const undo = [];
-    const remember = { profile: '', preset: '', at: Date.now() };
-    // v4.11.1: the preset in use BEFORE any switch (a profile switch changes the preset too)
-    let origPreset = '';
-    if (s.testPreset) { try { origPreset = (await presetManager())?.getSelectedPresetName?.() || ''; } catch { /* read below */ } }
+    if (s.testRestore) await putPromptBack(); // left over from an earlier test
+    const left = s.testRestore || {}; // still not back: that is the one to go back to, not the test one that is on now
+    // the preset in use BEFORE any switch (a profile switch changes the preset too)
+    const before = left.preset || (s.testPreset || s.testProfile ? await presetNow() : '');
+    // noted in settings before each switch, so an interrupted test (closed tab, crash) can be undone on the next start
+    const remember = (what) => { s.testRestore = { profile: '', preset: '', at: Date.now(), ...(s.testRestore || {}), ...what }; saveSettings(); };
     if (s.testProfile) {
         const target = getProfiles().find(p => p.id === s.testProfile);
         const cur = currentProfile();
         if (!target) toastr.warning('테스트용 연결 프로필을 찾지 못해서 지금 연결로 테스트해요');
         else if (!cur) toastr.warning('지금 선택된 연결 프로필이 없어서, 끝나고 원래대로 되돌릴 수 없어요. 테스트용 연결 프로필 전환은 건너뛸게요.');
         else if (cur.id !== target.id) {
-            await ctx().executeSlashCommandsWithOptions(`/profile ${escapeSlashArg(target.name)}`);
-            await sleep(600);
-            remember.profile = cur.name;
-            undo.push(async () => { await ctx().executeSlashCommandsWithOptions(`/profile ${escapeSlashArg(cur.name)}`); await sleep(400); });
+            remember({ profile: left.profile || cur.name, preset: before });
+            try {
+                await ctx().executeSlashCommandsWithOptions(`/profile ${escapeSlashArg(target.name)}`);
+                await sleep(600);
+            } catch (e) { await putPromptBack(); throw e; }
         }
     }
     if (s.testPreset) {
         try {
-            const pm = await presetManager();
-            const cur = pm?.getSelectedPresetName?.();
+            const cur = await presetNow();
             if (cur !== s.testPreset) {
+                if (before || cur) remember({ preset: before || cur });
                 await selectPresetByName(s.testPreset);
                 await sleep(300);
-                const back = origPreset || cur;
-                if (back) { remember.preset = back; undo.push(async () => { await selectPresetByName(back); await sleep(200); }); }
             }
         } catch (e) { toastr.warning(`테스트용 프리셋으로 바꾸지 못했어요: ${e.message}`); }
-        // the test profile already brought the test preset: still go back to the preset used before
-        if (origPreset && remember.profile && !remember.preset && origPreset !== s.testPreset) {
-            remember.preset = origPreset;
-            undo.push(async () => { await selectPresetByName(origPreset); await sleep(200); });
-        }
     }
-    // remembered in settings so an interrupted test (closed tab, crash) can be undone on the next start
-    if (remember.profile || remember.preset) { s.testRestore = remember; saveSettings(); }
     let done = false;
     return async () => {
         if (done) return;
         done = true;
-        // profile back first (it loads its own preset), then the preset that was in use before the test
-        for (const f of undo) { try { await f(); } catch (e) { console.warn(LOG, 'restore failed', e); } }
-        if (s.testRestore) { delete s.testRestore; saveSettings(); }
+        if (!await putPromptBack()) toastr.warning('테스트에 쓴 연결이나 프리셋을 원래대로 되돌리지 못했어요. 도구 → 캐붕 응급처치에서 “원래대로”를 눌러 주세요.', '봇 테스터', { timeOut: 12000 });
     };
 }
 
-/** A test that was cut off left the test preset/profile on — switch back to what was used before. */
-async function restoreInterruptedTestPrompt({ silent = false } = {}) {
+/** A test that was cut off left the test preset/profile on — switch back to what was used before. manual = the creator pressed the button. */
+async function restoreInterruptedTestPrompt({ silent = false, manual = false } = {}) {
     const s = getSettings();
-    const r = s.testRestore;
-    if (!r || running) return false;
-    try {
-        if (r.profile) await ctx().executeSlashCommandsWithOptions(`/profile ${escapeSlashArg(r.profile)}`);
-        if (r.preset) await selectPresetByName(r.preset);
+    const r = { ...s.testRestore };
+    if (!s.testRestore || running) return false;
+    const names = [r.preset && `프리셋 “${r.preset}”`, r.profile && `연결 “${r.profile}”`].filter(Boolean).join(', ');
+    if (await putPromptBack()) {
+        if (!silent) toastr.info(`지난 테스트가 중간에 끊겨서 ${names}(으)로 되돌려 놨어요.`, '봇 테스터', { timeOut: 8000 });
+        return true;
+    }
+    if (!manual) return false;
+    const left = s.testRestore;
+    const presets = await listPresets();
+    // deleted or renamed since: it can never come back, so stop asking for it
+    if (left.profile ? !getProfiles().some(p => p.name === left.profile) : presets.length > 0 && !presets.includes(left.preset)) {
         delete s.testRestore;
         saveSettings();
-        if (!silent) toastr.info(`지난 테스트가 중간에 끊겨서 ${[r.preset && `프리셋 “${r.preset}”`, r.profile && `연결 “${r.profile}”`].filter(Boolean).join(', ')}(으)로 되돌려 놨어요.`, '봇 테스터', { timeOut: 8000 });
-        return true;
-    } catch (e) {
-        console.warn(LOG, 'interrupted test restore failed', e);
-        return false;
-    }
+        toastr.warning(`원래 쓰던 ${names}${josa(left.preset || left.profile, '을/를')} 찾지 못했어요. SillyTavern에서 쓸 연결과 프리셋을 직접 골라 주세요.`, '봇 테스터', { timeOut: 12000 });
+    } else toastr.warning(`${names}(으)로 되돌리지 못했어요. SillyTavern에서 직접 바꾸거나, 잠시 뒤 다시 눌러 주세요.`, '봇 테스터', { timeOut: 12000 });
+    return false;
 }
 
 function testPromptLabel() {
@@ -2495,29 +2599,58 @@ function parseJsonArrayLoose(text) {
     return t.split('\n').map(l => l.replace(/^\s*(?:\d+[.)]|-)\s*/, '').trim()).filter(Boolean);
 }
 
-async function sendAsUserAndWait(text) {
-    await waitIdle();
+/**
+ * v4.40.2: remembers the open chat; the returned check throws once another chat or character is open.
+ * A chat that only got a new name keeps its id in the metadata, so the test goes on there.
+ */
+function chatGuard(char) {
+    const idNow = () => ctx().getCurrentChatId?.() ?? '';
+    const markNow = () => { const m = ctx().chatMetadata; return m?.integrity ? `${m.integrity}|${m.main_chat || ''}` : ''; };
+    let id = idNow();
+    const mark = markNow();
+    return () => {
+        if (isOpenChar(char)) {
+            if (idNow() === id) return id;
+            if (mark && markNow() === mark) { id = idNow(); return id; }
+        }
+        throw new Error('다른 채팅으로 바뀌어서 테스트를 멈췄어요');
+    };
+}
+
+/** here = chatGuard's check, asked right before anything is written or generated. */
+async function sendAsUserAndWait(text, here) {
+    await waitIdle(300000, true);
+    if (stopRequested) throw new Error('중단됨');
+    here(); // the chat may have been changed during the wait
     const ta = document.getElementById('send_textarea');
     if (!ta) throw new Error('입력창을 찾을 수 없어요');
     const before = (ctx().chat || []).length;
-    ta.value = text;
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    const draft = ta.value; // SillyTavern sends what is in the box: something the creator was writing comes back afterwards
+    const fill = (t) => { ta.value = t; ta.dispatchEvent(new Event('input', { bubbles: true })); };
+    fill(text);
+    try { await generateAndCheck(before, here); } finally {
+        // our own message must not stay in the box; something typed meanwhile stays
+        if (ta.value === text || (!ta.value && draft)) fill(draft);
+    }
+}
+
+/** Lets the bot answer the message in the box. before = number of messages before it. */
+async function generateAndCheck(before, here) {
     let first = true;
     await rerollable(async () => {
+        here();
         const type = first ? 'normal' : 'regenerate';
         first = false;
         await ctx().generate(type);
         await sleep(150);
         await waitIdle();
     }, { onAbandon: async () => { clickStop(); await sleep(400); await waitIdle(30000).catch(() => {}); } });
+    here();
     // A test graded on missing replies gives nonsense advice → stop instead of carrying on
     const chat = ctx().chat || [];
     const sent = chat.slice(before).some(m => m?.is_user);
     const last = chat[chat.length - 1];
-    if (!sent) {
-        ta.value = '';
-        throw new Error('테스트 메시지가 채팅에 들어가지 않았어요. API가 연결돼 있는지 확인해 주세요');
-    }
+    if (!sent) throw new Error('테스트 메시지가 채팅에 들어가지 않았어요. API가 연결돼 있는지 확인해 주세요');
     if (!last || last.is_user || last.is_system || !String(last.mes || '').trim()) {
         throw new Error('봇 답장이 오지 않았어요. API 연결이나 오류 알림을 확인해 주세요');
     }
@@ -2637,7 +2770,11 @@ async function runTest(turnsOverride, opts = {}) {
     const s = getSettings();
     const fixedScript = Array.isArray(opts.script) && opts.script.length ? opts.script : null;
     const turns = fixedScript ? fixedScript.length : Math.max(1, Math.min(50, Number(turnsOverride || s.turns) || 5));
-    await flushCardSaves(); // a test that opens a new chat must not race an unsaved card edit
+    let here = chatGuard(char);
+    if (!await flushCardSaves(char)) { // a test that opens a new chat must not race an unsaved card edit
+        setStatus('⏹ 카드 저장이 확인되지 않아서 테스트하지 않았어요');
+        return null;
+    }
     const charData = await loadCharData(char);
 
     if (running) return; // pressed twice while the lines above were waiting
@@ -2656,19 +2793,16 @@ async function runTest(turnsOverride, opts = {}) {
         // v4.13.0: a language test asks the bot to reply in that language, only while this run lasts
         const restoreLang = opts.lang ? applyLangPrompt(opts.lang) : async () => {};
         restorePrompt = async () => { await restoreLang(); await restoreBase(); };
+        // the creator can open another chat at any wait below: never talk into that one
         if (s.newChat || fixedScript || opts.forceNewChat || useBench) {
+            if (!isOpenChar(char)) here();
             await ctx().executeSlashCommandsWithOptions('/newchat');
+            here = chatGuard(char);
             await sleep(500);
-            await waitIdle();
+            await waitIdle(300000, true);
         }
+        here();
         if (Number.isInteger(opts.greeting) && opts.greeting > 0) await useGreeting(opts.greeting);
-
-        // the creator can open another chat while a message is being written: never talk into that one
-        const testChat = ctx().getCurrentChatId?.() ?? '';
-        const here = () => {
-            const sameChat = (ctx().getCurrentChatId?.() ?? '') === testChat || (run.script.length > 0 && (ctx().chat || []).some(m => m?.is_user && m.mes === run.script.at(-1)));
-            if (!isOpenChar(char) || !sameChat) throw new Error('다른 채팅으로 바뀌어서 테스트를 멈췄어요');
-        };
 
         let script = fixedScript;
         if (!script && useBench) {
@@ -2689,13 +2823,12 @@ async function runTest(turnsOverride, opts = {}) {
             if (!msg) throw new Error('테스트 메시지 생성 결과가 비어 있어요');
             if (stopRequested) break;
             here();
-            await withTimer(`💬 ${opts.label ? `[${opts.label}] ` : ''}${i + 1}/${total}턴: 봇 응답 대기 중…`, sendAsUserAndWait(msg));
-            if (!isOpenChar(char)) here();
+            await withTimer(`💬 ${opts.label ? `[${opts.label}] ` : ''}${i + 1}/${total}턴: 봇 응답 대기 중…`, sendAsUserAndWait(msg, here));
+            run.chatId = here();
             run.script.push(msg);
             run.replies.push(lastBotReply());
             if (Number(s.delayMs) > 0) await sleep(Number(s.delayMs));
         }
-        run.chatId = ctx().getCurrentChatId?.() ?? '';
         await restorePrompt(); // evaluation runs on the normal connection
 
         if (stopRequested) {
@@ -2720,7 +2853,7 @@ async function runTest(turnsOverride, opts = {}) {
             running = false;
             updateRunState();
             handedOff = true;
-            const entry = await runEvaluation({ useChat: true, messages: run.script.length * 2, testLang: opts.lang || '' });
+            const entry = await runEvaluation({ useChat: true, messages: run.script.length * 2, testLang: opts.lang || '', here });
             if (!entry) setMinimized(false); // folded for the test on phones: a failed evaluation must be visible
             if (entry) {
                 const cd2 = await loadCharData(char);
@@ -3303,9 +3436,14 @@ async function requestJsonOnce({ system, prompt, profileId = '', maxTokens = 400
 /** Why the last evaluation gave no score ('' = it did); shown in the language table. */
 let lastEvalError = '';
 
-async function runEvaluation({ useChat = true, messages = 0, twice = false, range = null, testLang = '' } = {}) {
+async function runEvaluation({ useChat = true, messages = 0, twice = false, range = null, testLang = '', here = null } = {}) {
     lastEvalError = '';
-    await flushCardSaves();
+    const sameChat = here || chatGuard(getCurrentCharacter());
+    if (!await flushCardSaves(getCurrentCharacter())) {
+        lastEvalError = '카드 저장이 확인되지 않았어요';
+        setStatus('⏹ 카드 저장이 확인되지 않아서 평가하지 않았어요');
+        return;
+    }
     if (running) { toastr.warning('다른 작업이 진행 중이에요'); return; }
     const char = getCurrentCharacter();
     if (!char) { btError('1:1 캐릭터 채팅을 열어주세요'); return; }
@@ -3327,6 +3465,13 @@ async function runEvaluation({ useChat = true, messages = 0, twice = false, rang
         if (r.note) toastr.info(r.note);
         range = { from: r.from, to: r.to };
     } else range = null;
+    if (useChat) {
+        try { sameChat(); } catch { // the replies would be read from another chat
+            lastEvalError = '다른 채팅으로 바뀌었어요';
+            toastr.warning('그사이 다른 채팅으로 바뀌어서 평가하지 않았어요. 평가할 채팅을 열고 다시 눌러 주세요.');
+            return;
+        }
+    }
     const evalLimit = Math.max(Number(messages) || 0, Number(s.evalMessages) || 20);
     const chatLog = useChat ? collectEvalChatLog(evalLimit, range) : '';
     const validMsgs = logMsgIds(chatLog);
@@ -4903,7 +5048,7 @@ async function refreshPanelForChar() {
     renderNextStep();
 }
 
-/** who = save to this character even when another one is open now (the boxes still hold their texts). */
+/** Returns null when the save failed. who = save to this character even when another one is open now (the boxes still hold their texts). */
 async function saveSourceFromUI(notify, who = null) {
     const char = who || getCurrentCharacter();
     if (!char) { if (notify) btError('캐릭터 채팅을 먼저 열어주세요'); return; }
@@ -4920,29 +5065,34 @@ async function saveSourceFromUI(notify, who = null) {
     const timeChanged = (data.timePoint || '') !== ui.timePoint;
     Object.assign(data, ui);
     if (data.anchorText !== anchor) { data.anchorText = anchor; data.anchorTime = anchor ? Date.now() : 0; }
-    await saveCharData(char, data, { hand: ['urls', 'refText', 'authorNote', 'timePoint', 'timePast', 'caehBase', 'caehCaution', 'anchorBind', 'sourceLang', 'botKind', 'rosterText', 'anchorText', 'anchorTime'] });
-    if (!isOpenChar(char)) return;
+    const saved = await saveCharData(char, data, { hand: ['urls', 'refText', 'authorNote', 'timePoint', 'timePast', 'caehBase', 'caehCaution', 'anchorBind', 'sourceLang', 'botKind', 'rosterText', 'anchorText', 'anchorTime'] });
+    if (saved === false) {
+        if (isOpenChar(char)) setStatus('⚠️ 원작 자료를 저장하지 못했어요. 쓴 글은 칸에 그대로 있으니, 창을 닫기 전에 다른 곳에 복사해 두세요.');
+        return null;
+    }
+    if (!isOpenChar(char)) return data;
     renderActiveStrip(data);
     if (timeChanged) renderCriteriaCard(data);
     if (notify) toastr.success(`${char.name}의 원작 자료를 저장했어요`);
     return data;
 }
 
-/** Puts fetched pages or files into the character's source text. */
+/** Puts fetched pages or files into the character's source text. False = it could not be saved. */
 async function putReference(char, chunks, append) {
-    if (!chunks.length) return;
+    if (!chunks.length) return true;
     const joined = chunks.join('\n\n');
     if (!isOpenChar(char)) { // another character was opened meanwhile
         const data = await loadCharData(char);
         const prev = String(data.refText || '').trim();
         data.refText = append && prev ? `${prev}\n\n${joined}` : joined;
-        await saveCharData(char, data, { hand: ['refText'] });
-        return;
+        if (await saveCharData(char, data, { hand: ['refText'] }) !== false) return true;
+        setStatus(`⚠️ ${char.name}의 원작 자료를 저장하지 못했어요. 다시 넣어 주세요.`);
+        return false;
     }
     const prev = $id('reftext').value.trim();
     $id('reftext').value = append && prev ? `${prev}\n\n${joined}` : joined;
     updateRefCount();
-    await saveSourceFromUI(false);
+    return await saveSourceFromUI(false) !== null;
 }
 
 async function onFetchClick() {
@@ -4970,7 +5120,7 @@ async function onFetchClick() {
     running = false;
     updateRunState();
 
-    await putReference(char, chunks, $id('append').checked);
+    if (!await putReference(char, chunks, $id('append').checked)) return;
     if (failed.length) {
         setStatus(`⚠️ ${chunks.length}개 성공, ${failed.length}개 실패:\n${failed.join('\n')}`);
         toastr.warning(`일부 링크를 불러오지 못했어요 (${failed.length}개). 아래 상태창을 확인해 주세요.`);
@@ -5713,8 +5863,9 @@ async function buildVoiceProfile() {
             sources: research.sources.slice(0, 40),
             searchStat: research.total ? `${research.okCount}/${research.total}` : '검색 안 함',
         };
-        await saveVoiceData(char, charData);
+        const saved = await saveVoiceData(char, charData);
         if (isOpenChar(char)) renderVoiceProfile(charData.voiceProfile);
+        if (saved === false) { setStatus('⚠️ 저장하지 못했어요'); return; }
         setStatus('✅ 말투·성격 프로필 완성');
         toastr.success('말투·성격 프로필을 만들었어요');
     } catch (e) {
@@ -6057,7 +6208,7 @@ async function saveProfileEdit(article, path, fields) {
     vp.locks = { ...(vp.locks || {}), [path]: locks };
     if (!Object.keys(locks).length) delete vp.locks[path];
     vp.edited = Date.now();
-    await saveVoiceData(char, cd);
+    if (await saveVoiceData(char, cd) === false) return; // what was typed stays in the boxes
     renderVoiceProfile(vp);
     toastr.success('프로필을 고쳤어요. 다음 검증부터 고친 값으로 봐요.');
 }
@@ -8014,10 +8165,12 @@ function readField(key) {
     return String(el.value ?? '');
 }
 
-function writeField(key, value) {
+/** owner = the character this text is for: never written into another one opened meanwhile. */
+function writeField(key, value, owner = null) {
     const sel = APPLY_FIELDS[key]?.sel;
     const el = sel ? document.querySelector(sel) : null;
     const char = getCurrentCharacter();
+    if (owner && char?.avatar !== owner.avatar) throw new Error('그사이 다른 캐릭터로 바뀌었어요');
     if (!el || !editorBelongsTo(char)) throw new Error(editorProblem());
     el.value = value;
     // SillyTavern listens with jQuery; an input event triggers its (1 s debounced) character save
@@ -8025,11 +8178,24 @@ function writeField(key, value) {
     else el.dispatchEvent(new Event('input', { bubbles: true }));
     // Opening another chat before that save lands refills the editor from the OLD card and the edit is
     // lost, so every write is tracked until SillyTavern has really saved it (see flushCardSaves).
-    const pr = waitCardSaved(char, key, value).finally(() => pendingCardSaves.delete(pr));
-    pendingCardSaves.add(pr);
+    const id = `${char.avatar}\n${key}`;
+    const p = { char, key, value: String(value ?? ''), failed: false };
+    p.job = waitCardSaved(char, key, value).then(ok => {
+        if (!ok) p.failed = true; // stays in the list: a later check must not call it saved
+        else if (pendingCardSaves.get(id) === p) pendingCardSaves.delete(id);
+        return ok;
+    });
+    pendingCardSaves.set(id, p); // a newer text for the same field replaces the older one
 }
 
-const pendingCardSaves = new Set();
+// avatar + field → the last text written there, until SillyTavern has saved it
+const pendingCardSaves = new Map();
+
+const cardHas = (char, key, value) => {
+    const norm = (t) => String(t ?? '').replace(/\r\n?/g, '\n').trim();
+    const ch = (ctx().characters || []).find(x => x?.avatar === char?.avatar);
+    return !!ch && !ch.shallow && norm(savedFieldValue(ch, key)) === norm(value);
+};
 
 /** The saved value of one editor field in SillyTavern's character list. */
 function savedFieldValue(ch, key) {
@@ -8041,13 +8207,10 @@ function savedFieldValue(ch, key) {
 }
 
 async function waitCardSaved(char, key, value, timeoutMs = 15000) {
-    const norm = (t) => String(t ?? '').replace(/\r\n?/g, '\n').trim();
-    const want = norm(value);
     const start = Date.now();
     let kicked = false;
     while (Date.now() - start < timeoutMs) {
-        const ch = (ctx().characters || []).find(x => x?.avatar === char?.avatar);
-        if (ch && !ch.shallow && norm(savedFieldValue(ch, key)) === want) return true;
+        if (cardHas(char, key, value)) return true;
         // SillyTavern saves 1 s after the last input; nudge its save button if it has not happened yet
         if (!kicked && Date.now() - start > 1800 && editorBelongsTo(char)) {
             kicked = true;
@@ -8059,14 +8222,42 @@ async function waitCardSaved(char, key, value, timeoutMs = 15000) {
     return false;
 }
 
-/** Waits until every card edit made by Bot Tester is saved by SillyTavern. False if one was not confirmed. */
-async function flushCardSaves() {
-    if (!pendingCardSaves.size) return true;
+/** One edit: saved? An edit that failed before is looked at again; one that is no longer in the editor is dropped after it was reported once. */
+async function cardSaveOk([id, p]) {
+    if (!p.failed) {
+        const ok = await p.job;
+        if (!ok) p.told = true;
+        return ok;
+    }
+    const forget = () => { if (pendingCardSaves.get(id) === p) pendingCardSaves.delete(id); };
+    if (cardHas(p.char, p.key, p.value)) { forget(); return true; }
+    const el = document.querySelector(APPLY_FIELDS[p.key].sel);
+    if (!el || !editorBelongsTo(p.char) || !sameText(el.value, p.value)) { forget(); return !!p.told; } // rewritten by hand or lost
+    p.told = true;
+    if (!await waitCardSaved(p.char, p.key, p.value)) return false;
+    forget();
+    return true;
+}
+
+/** Waits until the card edits made by Bot Tester (only this character's when given) are saved by SillyTavern. False if one was not confirmed. */
+async function flushCardSaves(char = null) {
+    const list = [...pendingCardSaves].filter(([, p]) => !char || p.char.avatar === char.avatar);
+    if (!list.length) return true;
     setStatus('💾 카드 저장을 확인하는 중…');
-    const ok = (await Promise.all([...pendingCardSaves])).every(Boolean);
+    const ok = (await Promise.all(list.map(cardSaveOk))).every(Boolean);
     endProgress('💾 카드 저장을 확인하는 중…');
     if (!ok) toastr.warning('카드 저장이 확인되지 않았어요. 캐릭터 편집 화면에서 저장됐는지 한 번 확인해 주세요.', '봇 테스터', { timeOut: 8000 });
     return ok;
+}
+
+/** Writes one field and logs it. Without a log entry the old text would be gone, so then it goes back in. Returns the log id. */
+async function writeLogged(char, key, value, item) {
+    writeField(key, value, char);
+    try { return await logApply(char, { kind: 'field', field: key, ...item }); } catch (e) {
+        if (!isOpenChar(char) || !sameText(readField(key), value)) throw e;
+        writeField(key, item.before, char);
+        throw new Error('원래 글을 백업하지 못해서 카드를 바꾸지 않았어요. 브라우저 저장 공간을 확인해 주세요');
+    }
 }
 
 /** extra = other entry options to set (constant, matchWholeWords…); restore = a whole entry removed earlier. */
@@ -8107,12 +8298,13 @@ async function removeLoreEntry(worldName, uid) {
     return true;
 }
 
+/** Throws when the entry could not be kept: without it the change cannot be undone. */
 async function logApply(char, item) {
     const cd = await loadCharData(char);
     const id = Date.now() * 1000 + Math.floor(Math.random() * 1000);
     cd.cardEpoch = (cd.cardEpoch || 0) + 1; // every change starts a new "card state" for A/B baselines
     cd.applyLog = trimApplyLog([{ id, time: Date.now(), ...item }, ...arr(cd.applyLog)]);
-    await saveApplyLog(char, cd);
+    if (await saveApplyLog(char, cd) === false) throw new Error('적용 기록을 저장하지 못했어요. 이 수정은 적용 기록에서 되돌릴 수 없어요');
     renderActiveStrip();
     renderApplyLog(cd);
     renderContPick(cd);
@@ -8426,7 +8618,8 @@ async function generateCriteria(char, cd, { silent = false } = {}) {
     const keep = arr(cd.criteria?.items).filter(x => x.src === 'custom');
     const uni = universalCriteria(kind, !!String(cd.timePoint || '').trim()).map(u => ({ ...u, ...arr(cd.criteria?.items).find(x => x.id === u.id && x.src === 'play') }));
     cd.criteria = { items: [...made, ...uni, ...keep], time: Date.now(), kind, rev: CRIT_SHEET_REV, timeKey: String(cd.timePoint || '').trim(), refKey: hashText(String(cd.refText || '').trim()) };
-    await saveCharData(char, cd);
+    // an evaluation that made the sheet on its way still goes on with it (silent)
+    if (await saveCharData(char, cd) === false && !silent) throw new Error('만든 기준표를 저장하지 못했어요');
     if (!silent) toastr.success(`평가 기준표를 만들었어요 (캐릭터 기준 ${made.length}개 + 공통 ${uni.length}개)`);
     if (isOpenChar(char)) renderCriteriaCard(cd);
     return cd;
@@ -8576,7 +8769,7 @@ function bindCriteriaUI() {
         const cd = await loadCharData(char);
         if (!cd.criteria) cd.criteria = { items: universalCriteria(botKind(cd), !!String(cd.timePoint || '').trim()), time: Date.now(), timeKey: String(cd.timePoint || '').trim() };
         cd.criteria.items.push({ id: `x${Date.now().toString(36)}`, src: 'custom', on: true, group: $id('crit_add_group').value, weight: 2, text, check: '' });
-        await saveCharData(char, cd);
+        if (await saveCharData(char, cd) === false) return; // the text stays in the box
         $id('crit_add_text').value = '';
         renderCriteriaCard(cd);
         refreshCollapsibles();
@@ -8873,7 +9066,7 @@ async function saveMyFun(entry, my) {
     cd.funRatings = my ? [{ key, time: Date.now(), score: e.result.my_fun.score, note: e.result.my_fun.note, ...(Number.isFinite(aiFun) ? { ai: aiFun } : {}), samples: arr(e.funSamples) }, ...rest].slice(0, 12) : rest;
     const row = arr(cd.langRuns?.items).find(x => x.chatId === e.chatId);
     if (row && !e.range && arr(cd.history).find(x => x.chatId === e.chatId) === e) Object.assign(row, { overall: e.result.overall, fun: e.result.fun ?? null });
-    await saveCharData(char, cd);
+    if (await saveCharData(char, cd) === false) return;
     if (getCurrentCharacter()?.avatar !== char.avatar) return;
     renderResult(e, ...comparablePrev(cd.history, e));
     renderHistory(cd.history);
@@ -9126,7 +9319,7 @@ async function openMarkDialog(mesid) {
     if (kind && MARK_KIND[kind]) m[mesid] = { kind, note, hash: hashText(live.mes), time: Date.now() };
     else delete m[mesid];
     if (Object.keys(m).length) d.marks[chatId] = m; else delete d.marks[chatId];
-    await saveCharData(char, d, { hand: ['marks'] });
+    if (await saveCharData(char, d, { hand: ['marks'] }) === false) return;
     toastr.success(kind ? `#${mesid} 답장을 ${MARK_KIND[kind].label}(으)로 표시했어요` : `#${mesid} 표시를 지웠어요`, '', { timeOut: 2200 });
     await refreshMarksUI();
 }
@@ -9157,7 +9350,7 @@ async function clearChatMarks() {
     }
     const d = await loadCharData(char);
     if (d.marks) delete d.marks[chatId];
-    await saveCharData(char, d, { hand: ['marks'] });
+    if (await saveCharData(char, d, { hand: ['marks'] }) === false) return;
     await refreshMarksUI();
     toastr.info('이 채팅의 표시를 지웠어요');
 }
@@ -9610,7 +9803,7 @@ function bindCriteriaResult(el, r, time = 0) {
         const cd = await loadCharData(char);
         if (!cd.criteria) return;
         if (!arr(cd.criteria.items).some(it => it.id === x.id)) cd.criteria.items.push({ id: x.id, src: 'custom', on: true, group: '성격·가치관', weight: 2, text: `이 문제가 다시 나오지 않음: ${x.text}`, check: `This problem does not happen again: ${x.text}` });
-        await saveCharData(char, cd);
+        if (await saveCharData(char, cd) === false) return;
         b.classList.add('disabled'); b.querySelector('span').textContent = '추가했어요';
         renderCriteriaCard(cd); renderBenchNote(cd); refreshCollapsibles();
         toastr.success('기준표에 넣었어요. 문장은 준비 탭의 평가 기준표에서 고칠 수 있어요. 다음 평가부터 새 기준으로 채점해요.');
@@ -14099,6 +14292,7 @@ async function flipOne(id, { redo = false, quiet = false } = {}) {
             if (!keys.length) { if (typeof typed === 'string') say.info('키워드를 하나 이상 적어야 넣을 수 있어요'); return false; }
             item.keys = keys;
         }
+        here(); // the text would be read from and written to another card
         let r = await flipChange(cd, item, { redo });
         let also = 0;
         if (r.conflict) {
@@ -14109,6 +14303,7 @@ async function flipOne(id, { redo = false, quiet = false } = {}) {
                 here();
                 if (!ok) return false;
                 for (const x of later) {
+                    here();
                     const y = await flipChange(cd, x, {});
                     if (y.conflict) break; // edited by hand in between: asked about below
                     also++;
@@ -14125,7 +14320,7 @@ async function flipOne(id, { redo = false, quiet = false } = {}) {
                 if (!redo) for (const x of laterChanges(cd.applyLog, item)) x.undone = Date.now();
             }
         }
-        await saveApplyLog(char, cd);
+        if (await saveApplyLog(char, cd) === false) throw new Error('카드는 바뀌었지만 적용 기록을 저장하지 못했어요');
         if (r.backup) { await logApply(char, r.backup); cd = await loadCharData(char); item = arr(cd.applyLog).find(x => x.id === id); }
         refreshAfterFlip(cd, quiet);
         const name = item?.label || '수정';
@@ -14451,7 +14646,7 @@ async function settleOpenChange(char) {
     const ok = saidYes(await c.callGenericPopup(`앞에 적용한 “<span class="bt-long-name">${escapeHtml(open.verify.label || open.label || '')}</span>” 수정이 아직 확정되지 않았어요. 확정하지 않고 또 고치면 어떤 게 효과 있었는지 알 수 없어요.<br><br><b>확정하고 계속</b>: 앞 수정을 그대로 두고 계속 · <b>취소</b>: 돌아가기 (도구 → 적용 기록에서 비교하고 고를 수 있어요)`, c.POPUP_TYPE.CONFIRM, '', { okButton: '확정하고 계속', cancelButton: '취소' }));
     if (!ok) return false;
     // a comparison cut off halfway may have left the old text in the card
-    try { await restoreAfterSide(groupOf(cd, open)); } catch (e) { btError(`앞 수정을 확정하지 못했어요: ${e.message}`); return false; }
+    try { if ((await restoreAfterSide(groupOf(cd, open))).unknown.length) throw new Error(editorProblem()); } catch (e) { btError(`앞 수정을 확정하지 못했어요: ${e.message}`); return false; }
     await setVerifyState(char, open.id, { state: open.verify.result ? 'confirmed' : 'accepted', a: undefined, b: undefined });
     return true;
 }
@@ -14560,6 +14755,18 @@ function readPlanForm(wrap, edits, char) {
     }).filter(e => e.after || e.how === 'replace');
 }
 
+/** Takes changes that could not be logged out again, so no original text is lost. Text changed since stays. */
+async function putBack(char, logs) {
+    for (const x of logs) {
+        try {
+            if (x.kind === 'field') { if (isOpenChar(char) && sameText(readField(x.field), x.after)) writeField(x.field, x.before, char); }
+            else if (x.kind === 'lore') await removeLoreEntry(x.world, x.uid);
+            else await writeLoreEntry(x, (e) => { if (sameText(e.content, x.after)) e.content = x.before; });
+        } catch (e) { console.error(LOG, 'not put back', x.label, e); }
+    }
+    await flushCardSaves(char);
+}
+
 /** Writes the edits: one log entry per field / lorebook entry, tied together by `group`, compared as one change. */
 async function commitEdits(char, edits, rows, verify, { crit = true, tag = '' } = {}) {
     const names = quoteNames();
@@ -14579,10 +14786,10 @@ async function commitEdits(char, edits, rows, verify, { crit = true, tag = '' } 
             if (before === null) throw new Error(editorProblem());
             const r = applyEdits(before, list, names);
             if (sameText(r.text, before)) { missed += list.length; continue; }
-            writeField(field, r.text);
+            writeField(field, r.text, char);
             took(list, r.missed, { kind: 'field', field, label: `${APPLY_FIELDS[field].label}${tag ? ` (${tag})` : ''}`, before, after: r.text, quietVersion: true });
         }
-        const saved = await flushCardSaves();
+        const saved = await flushCardSaves(char);
         if (!saved) verify = false;
         for (const id of new Set(edits.filter(e => e.kind === 'lore-edit').map(e => `${e.world}\n${e.uid}`))) {
             const list = edits.filter(e => e.kind === 'lore-edit' && `${e.world}\n${e.uid}` === id);
@@ -14608,9 +14815,15 @@ async function commitEdits(char, edits, rows, verify, { crit = true, tag = '' } 
     const group = Date.now();
     const label = logs.length > 1 ? `${logs[0].label} 외 ${logs.length - 1}곳` : logs[0].label;
     let lead = 0;
-    for (const [i, log] of [...logs].reverse().entries()) {
+    const newestLast = [...logs].reverse();
+    for (const [i, log] of newestLast.entries()) {
         const last = i === logs.length - 1; // the newest entry carries the comparison for all of them
-        lead = await logApply(char, { ...log, quietVersion: true, mode: 'merge', group, epochBefore, beforeHash, ...(last ? { verify: { state: verify && !failed ? 'pending' : 'unverified', label, targets: crit ? crits(put) : [] } } : {}) });
+        try {
+            lead = await logApply(char, { ...log, quietVersion: true, mode: 'merge', group, epochBefore, beforeHash, ...(last ? { verify: { state: verify && !failed ? 'pending' : 'unverified', label, targets: crit ? crits(put) : [] } } : {}) });
+        } catch (e) {
+            await putBack(char, newestLast.slice(i));
+            throw new Error('원래 글을 백업하지 못해서, 백업하지 못한 수정은 다시 뺐어요. 브라우저 저장 공간을 확인해 주세요', { cause: e });
+        }
     }
     try {
         const now = cardFieldsNow(char);
@@ -14758,11 +14971,11 @@ async function setVerifyState(char, itemId, patch) {
     const item = arr(cd.applyLog).find(x => x.id === itemId);
     if (!item) return null;
     item.verify = { ...(item.verify || {}), ...patch, at: Date.now() };
-    await saveApplyLog(char, cd);
+    const saved = await saveApplyLog(char, cd);
     renderApplyLog(cd);
     renderFixReview(cd);
     renderActiveStrip();
-    return item;
+    return saved === false ? null : item;
 }
 
 /** Evaluated test runs made on exactly the card this change started from. */
@@ -15052,10 +15265,9 @@ async function openApplyDialog({ field, text, reason = '', target = null }) {
         } else {
             const before = readField(key);
             if (before === null) throw new Error('캐릭터 편집 칸을 찾지 못했어요');
-            writeField(key, finalText);
-            itemId = await logApply(char, { kind: 'field', field: key, label: APPLY_FIELDS[key].label, before, after: finalText, mode, epochBefore, beforeHash, verify: vInfo });
-            const saved = await flushCardSaves();
-            toastr[saved ? 'success' : 'warning'](`${APPLY_FIELDS[key].label}에 적용했어요${saved ? ' (저장됨 · 원본 백업됨)' : ''}`);
+            itemId = await writeLogged(char, key, finalText, { label: APPLY_FIELDS[key].label, before, after: finalText, mode, epochBefore, beforeHash, verify: vInfo });
+            const saved = await flushCardSaves(char);
+            toastr[saved ? 'success' : 'warning'](`${APPLY_FIELDS[key].label}에 적용했어요${saved ? ' (저장됨 · 원본 백업됨)' : '. 저장됐는지는 확인하지 못했어요'}`);
             if (!saved && verify) { await setVerifyState(char, itemId, { state: 'unverified' }); toastr.warning('저장이 확인되지 않아서 비교는 건너뛰었어요'); return; }
         }
         if (verify) await verifyApply(itemId);
@@ -15145,6 +15357,7 @@ const groupOf = (cd, item) => (item.group ? arr(cd?.applyLog).filter(x => x.grou
 
 /** Puts the changes in their before / after state. Checks all of them first: never writes over something the creator typed meanwhile. */
 async function setCardSide(items, side) {
+    const char = getCurrentCharacter();
     const todo = [];
     for (const item of items) {
         const now = await cardSideNow(item);
@@ -15153,8 +15366,8 @@ async function setCardSide(items, side) {
         if (now !== side) todo.push(item);
     }
     const fields = todo.filter(x => x.kind === 'field');
-    for (const item of fields) writeField(item.field, (side === 'before' ? item.before : item.after) ?? '');
-    if (fields.length && !await flushCardSaves()) throw new Error('카드 저장이 확인되지 않았어요');
+    for (const item of fields) writeField(item.field, (side === 'before' ? item.before : item.after) ?? '', char);
+    if (fields.length && !await flushCardSaves(char)) throw new Error('카드 저장이 확인되지 않았어요');
     for (const item of todo.filter(x => x.kind !== 'field')) {
         if (item.kind === 'lore-back') { await writeLoreRows(item.world, item.rows, side); continue; }
         const data = await loadWorld(item.world);
@@ -15184,11 +15397,16 @@ async function tieGroup(char, group, base, { verify = false, goal = '' } = {}) {
     if (verify) verifyApply(list[0].id); // in the background; the strip shows progress
 }
 
-/** A comparison cut off halfway leaves old text in the card: puts the new text back. Parts edited by hand stay. */
+/** A comparison cut off halfway leaves old text in the card: puts the new text back. Parts edited by hand stay.
+ * Returns { put: how many went back, unknown: the parts that could not be read (nothing is known about them yet) }. */
 async function restoreAfterSide(items) {
-    const back = [];
-    for (const x of items) if (await cardSideNow(x) === 'before') back.push(x);
+    const back = []; const unknown = [];
+    for (const x of items) {
+        const now = await cardSideNow(x);
+        if (now === 'before') back.push(x); else if (now === '') unknown.push(x);
+    }
     if (back.length) await setCardSide(back, 'after');
+    return { put: back.length, unknown };
 }
 
 /** The criteria a change was made for. Records made before v4.31.0 have one `target`. */
@@ -15227,7 +15445,7 @@ async function verifyApply(itemId, { more = false } = {}) {
     const still = () => { if (getCurrentCharacter()?.avatar !== char.avatar) throw new Error('그사이 다른 캐릭터로 바뀌었어요'); };
     let a = []; let b = [];
     try {
-        await setVerifyState(char, itemId, { state: 'pending', error: '' });
+        if (!await setVerifyState(char, itemId, { state: 'pending', error: '' })) throw new Error('비교 기록을 저장하지 못했어요');
         const start = [];
         for (const x of group) start.push(await cardSideNow(x));
         if (start.includes('')) throw new Error(editorProblem());
@@ -15342,7 +15560,7 @@ async function decideFix(itemId, keep) {
     if (!item || item.undone) return;
     try {
         if (keep) {
-            await restoreAfterSide(groupOf(cd, item));
+            if ((await restoreAfterSide(groupOf(cd, item))).unknown.length) throw new Error(editorProblem());
         } else {
             // the entry with the comparison goes last: if one cannot be taken out, the decision stays open
             const list = [...groupOf(cd, item).filter(x => x.id !== itemId), item];
@@ -15701,11 +15919,11 @@ async function recoverAbSwap() {
     if (!items.length || (items.some(x => x.kind === 'field') && !editorBelongsTo(char))) return;
     if (running || verifying) return;
     try {
-        await restoreAfterSide(items);
+        const { put, unknown } = await restoreAfterSide(items);
         const now = await loadCharData(char);
-        now.abSwap = null;
+        now.abSwap = unknown.length ? unknown : null; // a part that could not be read is tried again later
         await saveCharData(char, now);
-        toastr.info('비교가 중간에 끊겨서 수정 전 카드가 들어 있었어요. 고친 카드로 되돌려 놨어요.', '봇 테스터', { timeOut: 9000 });
+        if (put) toastr.info('비교가 중간에 끊겨서 수정 전 카드가 들어 있었어요. 고친 카드로 되돌려 놨어요.', '봇 테스터', { timeOut: 9000 });
     } catch (e) { console.warn(LOG, 'comparison not undone yet', e); }
 }
 
@@ -15724,7 +15942,8 @@ async function runAbB({ more = false } = {}) {
     let a = null; let before = []; let after = []; let why = '';
     try {
         updateRunState();
-        await flushCardSaves();
+        if (!await flushCardSaves(char)) throw new Error('카드 저장이 확인되지 않았어요');
+        if (arr((await loadCharData(char)).abSwap).length) throw new Error('지난 비교 때 넣은 수정 전 글을 아직 되돌리지 못했어요. 캐릭터 편집 화면을 한 번 연 뒤 다시 눌러 주세요');
         let cd = await recordCardVersion(char, await loadCharData(char)); // what the creator wrote is safe before anything is swapped
         a = arr(cd.runs).find(r => r.id === cd.abBaselineId);
         if (!a) { toastr.warning('수정 전 테스트가 없어요. 카드를 고치기 전에 테스트를 한 번 돌려 주세요.'); return; }
@@ -15753,16 +15972,17 @@ async function runAbB({ more = false } = {}) {
         if (needA) {
             cd = await loadCharData(char);
             cd.abSwap = change.items;
-            await saveCharData(char, cd);
+            // without this note a reload in the middle would leave the old card in place for good
+            if (await saveCharData(char, cd) === false) throw new Error('되돌릴 때 쓸 기록을 저장하지 못해서 카드를 바꾸지 않았어요');
             try {
                 await setCardSide(change.items, 'before');
                 while (before.length < n) await test(before, '수정 전');
             } finally {
                 still(); // another character is open: put back when this one is opened again
-                await restoreAfterSide(change.items);
+                const { unknown } = await restoreAfterSide(change.items);
                 for (const x of change.items) if (await cardSideNow(x) !== 'after') toastr.warning(`테스트하는 동안 ${x.label} 내용이 바뀌어서 그대로 뒀어요. 테스트 전 글은 도구 → 캐붕 응급처치의 예전 카드에 있어요.`, '봇 테스터', { timeOut: 12000 });
                 cd = await loadCharData(char);
-                cd.abSwap = null;
+                cd.abSwap = unknown.length ? unknown : null;
                 await saveCharData(char, cd);
             }
         }
@@ -15792,7 +16012,7 @@ async function pinLatestAsA() {
     const cd = await loadCharData(char);
     if (!cd.runs?.length) return;
     cd.abBaselineId = cd.runs[0].id;
-    await saveCharData(char, cd);
+    if (await saveCharData(char, cd) === false) return;
     renderAbPanel(cd);
     toastr.success('최근 테스트를 수정 전으로 정했어요');
 }
@@ -15874,7 +16094,7 @@ function renderAbCompare(data) {
         const cd = await loadCharData(char);
         if (!arr(cd.runs).some(x => x.id === b.id)) { toastr.warning('이 테스트는 지금 열린 캐릭터의 것이 아니에요'); return; }
         cd.abBaselineId = b.id;
-        await saveCharData(char, cd);
+        if (await saveCharData(char, cd) === false) return;
         renderAbPanel(cd);
         toastr.success('다음 비교부터 이 결과를 수정 전으로 써요');
     });
@@ -16399,9 +16619,8 @@ async function applyReplace(item, newText, { tag = '요약', note = '', noun = '
         } else {
             const before = readField(item.field);
             if (before === null) throw new Error(editorProblem());
-            writeField(item.field, text);
-            itemId = await logApply(char, { kind: 'field', field: item.field, label: `${item.label} (${tag})`, before, after: text, ...own });
-            const saved = await flushCardSaves();
+            itemId = await writeLogged(char, item.field, text, { label: `${item.label} (${tag})`, before, after: text, ...own });
+            const saved = await flushCardSaves(char);
             if (saved) toastr.success(`${item.label}을(를) ${nounText}(으)로 바꿨어요 (원본 백업됨)`);
             if (group) return { id: itemId, verify: verify && saved };
             if (verify && saved) verifyApply(itemId); // runs in the background; the strip shows progress
@@ -16705,7 +16924,7 @@ async function runReferenceDiet() {
         const cd = await loadCharData(char);
         cd.refBackup = ta.value; // what is on screen right now (may be unsaved edits)
         cd.refText = r.compressed;
-        await saveCharData(char, cd, { hand: ['refText', 'refBackup'] });
+        if (await saveCharData(char, cd, { hand: ['refText', 'refBackup'] }) === false) throw new Error('저장하지 못해서 원래 자료를 그대로 뒀어요');
         ta.value = r.compressed;
         updateRefCount();
         $id('ref_undo').style.display = '';
@@ -16727,7 +16946,7 @@ async function undoReferenceDiet() {
     if (!cd.refBackup) return;
     cd.refText = cd.refBackup;
     cd.refBackup = '';
-    await saveCharData(char, cd, { hand: ['refText', 'refBackup'] });
+    if (await saveCharData(char, cd, { hand: ['refText', 'refBackup'] }) === false) return;
     $id('reftext').value = cd.refText;
     updateRefCount();
     $id('ref_undo').style.display = 'none';
@@ -17318,7 +17537,8 @@ async function runFunAnalysis() {
         result.read = { replies: read ? read.rows.length : replies.length, good: replies.filter(x => x.kind === 'good').length, rows: arr(read?.rows), chatId, all: read?.all || 0, parts: read?.parts || null };
         const cd = await loadCharData(char);
         cd.funProfile = { time: Date.now(), result, protect: arr(result.protect).filter(p => p && p.what) };
-        await saveCharData(char, cd);
+        const saved = await saveCharData(char, cd);
+        if (saved === false) { if (isOpenChar(char)) renderFunAnalysis(cd); setStatus('⚠️ 저장하지 못했어요'); return; }
         if (getCurrentCharacter()?.avatar !== char.avatar) { setStatus(`✅ ${char.name} 재미 분석을 저장했어요 — 그 캐릭터를 열면 보여요`); return; }
         renderFunAnalysis(cd);
         setStatus(`✅ 재미 분석 완료 — 재미 ${scoreText(result.fun)} · 보호 항목 ${cd.funProfile.protect.length}개 저장`);
@@ -17557,12 +17777,12 @@ async function grabAnchor() {
             const data = await loadCharData(char);
             data.anchorText = out;
             data.anchorTime = Date.now();
-            await saveCharData(char, data, { hand: ['anchorText', 'anchorTime'] });
-            setStatus(`✅ ${char.name}의 이어가는 채팅 기준을 저장했어요. 그 캐릭터를 열면 보여요`);
+            const saved = await saveCharData(char, data, { hand: ['anchorText', 'anchorTime'] });
+            setStatus(saved === false ? '⚠️ 저장하지 못했어요' : `✅ ${char.name}의 이어가는 채팅 기준을 저장했어요. 그 캐릭터를 열면 보여요`);
             return;
         }
         ta.value = out;
-        await saveSourceFromUI(false);
+        if (await saveSourceFromUI(false) === null) return;
         renderAnchorMeta(await loadCharData(char));
         setStatus('✅ 이어가는 채팅 기준을 저장했어요 — 이제 제안이 이 채팅의 성격을 지켜요');
         toastr.success('이어가는 채팅 기준을 저장했어요. 필요하면 직접 고쳐도 돼요.');
@@ -19026,12 +19246,13 @@ async function loadVoiceData(char) {
     return { ...cd, names, voiceProfile: slot.voiceProfile || null, voiceResults: slot.voiceResults || {}, nsfwProfile: slot.nsfwProfile || null, nsfwRequest: slot.nsfwRequest || '', __member: who };
 }
 
+/** False when it could not be stored. */
 async function saveVoiceData(char, vd) {
-    if (!vd.__member) { await saveCharData(char, vd); return; }
+    if (!vd.__member) return saveCharData(char, vd);
     const cd = await loadCharData(char);
     cd.memberVoice = cd.memberVoice || {};
     cd.memberVoice[vd.__member] = { names: vd.names, voiceProfile: vd.voiceProfile, voiceResults: vd.voiceResults, nsfwProfile: vd.nsfwProfile || null, nsfwRequest: vd.nsfwRequest || '' };
-    await saveCharData(char, cd);
+    return saveCharData(char, cd);
 }
 
 function voiceName(char, vd) {
@@ -20610,15 +20831,15 @@ async function renderRescue() {
         ${undoAllHtml}
         <p class="bt-note bt-rescue-tip">되돌린 뒤에도 이상하면: ① <b>스와이프로 답장을 다시 받아</b> 보세요(이미 나온 이상한 답장을 봇이 따라 해요). ② Gemini Flash처럼 가벼운 모델은 카드가 영어로 바뀌면 한국어 말투를 잃기 쉬워요. 예시 대사·첫 메시지는 한국어로 두는 게 안전해요.</p>`;
 
-    $id('rescue_prompt_back')?.addEventListener('click', async () => { await restoreInterruptedTestPrompt(); renderRescue(); });
+    $id('rescue_prompt_back')?.addEventListener('click', async () => { await restoreInterruptedTestPrompt({ manual: true }); renderRescue(); });
     $id('rescue_base')?.addEventListener('change', (e) => { rescueBase = e.target.value; renderRescue(); });
     $id('rescue_legacy_off')?.addEventListener('click', async () => { await legacyUnlock(); renderRescue(); renderLegacyCard(); });
     $id('rescue_note_off')?.addEventListener('click', async () => { await unpinAnchorFromChatNote(); renderRescue(); });
     $id('rescue_chat_all')?.addEventListener('click', async () => {
         if (legacyMeta()?.on) await legacyUnlock({ silent: true });
         if (chatNoteBlockRe().test(currentChatNote() || '')) await unpinAnchorFromChatNote();
-        if (getSettings().testRestore) await restoreInterruptedTestPrompt({ silent: true });
-        toastr.success('이 채팅에서 봇 테스터가 넣은 걸 모두 뺐어요');
+        if (getSettings().testRestore) await restoreInterruptedTestPrompt({ silent: true, manual: true });
+        if (!getSettings().testRestore) toastr.success('이 채팅에서 봇 테스터가 넣은 걸 모두 뺐어요');
         renderRescue(); renderLegacyCard();
     });
     el.querySelectorAll('.bt-rescue-field-back').forEach(b => b.addEventListener('click', () => restoreCardToVersion(rescueBase, [b.dataset.k])));
@@ -20646,11 +20867,13 @@ async function restoreCardToVersion(versionId, keys = null) {
         const r = await c.callGenericPopup(`${[targets.length && `${targets.map(([, l]) => l).join(', ')} 칸`, rows.length && `로어북 항목 ${rows.length}개`].filter(Boolean).join('과 ')}${rows.length ? '를' : '을'} ${whenText(v.time)} 버전으로 되돌릴까요? 지금 내용은 적용 기록에 백업돼서 다시 되돌릴 수 있어요.${rows.length ? ' 이 로어북을 다른 캐릭터도 쓰면 그 캐릭터에도 적용돼요.' : ''}`, c.POPUP_TYPE.CONFIRM);
         if (r !== c.POPUP_RESULT.AFFIRMATIVE && r !== true && r !== 1) return;
     }
+    let done = 0;
     try {
         for (const [k, label] of targets) {
             const before = readField(k);
-            writeField(k, v.fields[k] || '');
-            await logApply(char, { kind: 'field', field: k, label: `${label} (예전 버전으로)`, before, after: v.fields[k] || '', quietVersion: true });
+            if (before === null) throw new Error(editorProblem());
+            await writeLogged(char, k, v.fields[k] || '', { label: `${label} (예전 버전으로)`, before, after: v.fields[k] || '', quietVersion: true });
+            done++;
         }
         let left = [];
         if (rows.length) {
@@ -20658,12 +20881,12 @@ async function restoreCardToVersion(versionId, keys = null) {
             const put = rows.filter(r => !left.includes(r.name));
             if (put.length) await logApply(char, { kind: 'lore-back', world: lore.world, label: `로어북 항목 ${put.length}개 (예전 버전으로)`, rows: put, quietVersion: true });
         }
-        await flushCardSaves();
+        if (!await flushCardSaves(char)) throw new Error('카드 저장이 확인되지 않았어요. 캐릭터 편집 화면을 확인해 주세요');
         await recordCardVersion(char, await loadCharData(char), { label: '되돌림' });
         if (legacyMeta()?.on) await legacyOnChatChanged();
         toastr.success(`${[targets.length && `${targets.length}개 칸`, rows.length - left.length && `로어북 항목 ${rows.length - left.length}개`].filter(Boolean).join(', ')}${rows.length - left.length ? '를' : '을'} 예전 버전으로 되돌렸어요${left.length ? `. 그사이 바뀐 항목 ${left.length}개는 그대로 뒀어요` : ''}`);
     } catch (e) {
-        btError(`되돌리기 실패: ${e.message}`);
+        btError(`되돌리기 실패: ${e.message}${done && done < targets.length ? ` (${targets.length}개 칸 중 ${done}개만 되돌렸어요)` : ''}`);
     }
     runDoctorLocal(true);
     renderRescue();

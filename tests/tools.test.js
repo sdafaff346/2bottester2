@@ -105,7 +105,7 @@ const changeBase = async () => ({ epochBefore: 3 }), setVerifyState = async () =
 const logApply = async (c, x) => { st.logs.push(x); return st.logs.length; };`;
 
 test('v4.31.0: 결과를 만든 뒤에 고친 글은 덮어쓰지 않음', async () => {
-    const f = await load(['SAME_GOAL_TAGS', 'applyReplace'], REPLACE);
+    const f = await load(['SAME_GOAL_TAGS', 'writeLogged', 'applyReplace'], REPLACE);
     const st = globalThis.__btR;
     const item = { kind: 'field', field: 'description', label: 'Description' };
     st.field = '그사이 내가 고친 글';

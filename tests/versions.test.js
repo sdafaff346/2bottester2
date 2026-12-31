@@ -84,7 +84,7 @@ const AB = `
     const loadCharData = async () => T.cd, saveCharData = async () => {}, VERIFY_MAX = 4, verifyCount = () => 2;
     const abChanges = async () => ({ items: T.why ? [] : [{ kind: 'field', label: '설명' }], now: { hash: '새' }, why: T.why || '' });
     const abRunsOn = (cd, s, st) => cd.runs.filter(r => r.eval && r.cardHash === st.hash);
-    const setCardSide = async (i, side) => { T.card = side === 'before' ? '옛' : '새'; }, restoreAfterSide = async () => { T.card = '새'; }, cardSideNow = async () => (T.card === '새' ? 'after' : 'before');
+    const setCardSide = async (i, side) => { T.card = side === 'before' ? '옛' : '새'; }, restoreAfterSide = async () => { T.card = '새'; return { put: 1, unknown: [] }; }, cardSideNow = async () => (T.card === '새' ? 'after' : 'before');
     const runVerifyTest = async (label) => { if (T.tests.length >= T.stopAt) return null; T.tests.push(T.card); const r = { id: 100 + T.tests.length, eval: { overall: 50 }, cardHash: T.card }; T.cd.runs.unshift(r); return r; };
     const publishAb = async (c, a, b, d, why) => { T.out = [b.length, d.length]; };`;
 

@@ -213,29 +213,58 @@ function parseJsonArrayLoose(text) {
     return t.split('\n').map(l => l.replace(/^\s*(?:\d+[.)]|-)\s*/, '').trim()).filter(Boolean);
 }
 
-async function sendAsUserAndWait(text) {
-    await waitIdle();
+/**
+ * v4.40.2: remembers the open chat; the returned check throws once another chat or character is open.
+ * A chat that only got a new name keeps its id in the metadata, so the test goes on there.
+ */
+function chatGuard(char) {
+    const idNow = () => ctx().getCurrentChatId?.() ?? '';
+    const markNow = () => { const m = ctx().chatMetadata; return m?.integrity ? `${m.integrity}|${m.main_chat || ''}` : ''; };
+    let id = idNow();
+    const mark = markNow();
+    return () => {
+        if (isOpenChar(char)) {
+            if (idNow() === id) return id;
+            if (mark && markNow() === mark) { id = idNow(); return id; }
+        }
+        throw new Error('다른 채팅으로 바뀌어서 테스트를 멈췄어요');
+    };
+}
+
+/** here = chatGuard's check, asked right before anything is written or generated. */
+async function sendAsUserAndWait(text, here) {
+    await waitIdle(300000, true);
+    if (stopRequested) throw new Error('중단됨');
+    here(); // the chat may have been changed during the wait
     const ta = document.getElementById('send_textarea');
     if (!ta) throw new Error('입력창을 찾을 수 없어요');
     const before = (ctx().chat || []).length;
-    ta.value = text;
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    const draft = ta.value; // SillyTavern sends what is in the box: something the creator was writing comes back afterwards
+    const fill = (t) => { ta.value = t; ta.dispatchEvent(new Event('input', { bubbles: true })); };
+    fill(text);
+    try { await generateAndCheck(before, here); } finally {
+        // our own message must not stay in the box; something typed meanwhile stays
+        if (ta.value === text || (!ta.value && draft)) fill(draft);
+    }
+}
+
+/** Lets the bot answer the message in the box. before = number of messages before it. */
+async function generateAndCheck(before, here) {
     let first = true;
     await rerollable(async () => {
+        here();
         const type = first ? 'normal' : 'regenerate';
         first = false;
         await ctx().generate(type);
         await sleep(150);
         await waitIdle();
     }, { onAbandon: async () => { clickStop(); await sleep(400); await waitIdle(30000).catch(() => {}); } });
+    here();
     // A test graded on missing replies gives nonsense advice → stop instead of carrying on
     const chat = ctx().chat || [];
     const sent = chat.slice(before).some(m => m?.is_user);
     const last = chat[chat.length - 1];
-    if (!sent) {
-        ta.value = '';
-        throw new Error('테스트 메시지가 채팅에 들어가지 않았어요. API가 연결돼 있는지 확인해 주세요');
-    }
+    if (!sent) throw new Error('테스트 메시지가 채팅에 들어가지 않았어요. API가 연결돼 있는지 확인해 주세요');
     if (!last || last.is_user || last.is_system || !String(last.mes || '').trim()) {
         throw new Error('봇 답장이 오지 않았어요. API 연결이나 오류 알림을 확인해 주세요');
     }
@@ -355,7 +384,11 @@ async function runTest(turnsOverride, opts = {}) {
     const s = getSettings();
     const fixedScript = Array.isArray(opts.script) && opts.script.length ? opts.script : null;
     const turns = fixedScript ? fixedScript.length : Math.max(1, Math.min(50, Number(turnsOverride || s.turns) || 5));
-    await flushCardSaves(); // a test that opens a new chat must not race an unsaved card edit
+    let here = chatGuard(char);
+    if (!await flushCardSaves(char)) { // a test that opens a new chat must not race an unsaved card edit
+        setStatus('⏹ 카드 저장이 확인되지 않아서 테스트하지 않았어요');
+        return null;
+    }
     const charData = await loadCharData(char);
 
     if (running) return; // pressed twice while the lines above were waiting
@@ -374,19 +407,16 @@ async function runTest(turnsOverride, opts = {}) {
         // v4.13.0: a language test asks the bot to reply in that language, only while this run lasts
         const restoreLang = opts.lang ? applyLangPrompt(opts.lang) : async () => {};
         restorePrompt = async () => { await restoreLang(); await restoreBase(); };
+        // the creator can open another chat at any wait below: never talk into that one
         if (s.newChat || fixedScript || opts.forceNewChat || useBench) {
+            if (!isOpenChar(char)) here();
             await ctx().executeSlashCommandsWithOptions('/newchat');
+            here = chatGuard(char);
             await sleep(500);
-            await waitIdle();
+            await waitIdle(300000, true);
         }
+        here();
         if (Number.isInteger(opts.greeting) && opts.greeting > 0) await useGreeting(opts.greeting);
-
-        // the creator can open another chat while a message is being written: never talk into that one
-        const testChat = ctx().getCurrentChatId?.() ?? '';
-        const here = () => {
-            const sameChat = (ctx().getCurrentChatId?.() ?? '') === testChat || (run.script.length > 0 && (ctx().chat || []).some(m => m?.is_user && m.mes === run.script.at(-1)));
-            if (!isOpenChar(char) || !sameChat) throw new Error('다른 채팅으로 바뀌어서 테스트를 멈췄어요');
-        };
 
         let script = fixedScript;
         if (!script && useBench) {
@@ -407,13 +437,12 @@ async function runTest(turnsOverride, opts = {}) {
             if (!msg) throw new Error('테스트 메시지 생성 결과가 비어 있어요');
             if (stopRequested) break;
             here();
-            await withTimer(`💬 ${opts.label ? `[${opts.label}] ` : ''}${i + 1}/${total}턴: 봇 응답 대기 중…`, sendAsUserAndWait(msg));
-            if (!isOpenChar(char)) here();
+            await withTimer(`💬 ${opts.label ? `[${opts.label}] ` : ''}${i + 1}/${total}턴: 봇 응답 대기 중…`, sendAsUserAndWait(msg, here));
+            run.chatId = here();
             run.script.push(msg);
             run.replies.push(lastBotReply());
             if (Number(s.delayMs) > 0) await sleep(Number(s.delayMs));
         }
-        run.chatId = ctx().getCurrentChatId?.() ?? '';
         await restorePrompt(); // evaluation runs on the normal connection
 
         if (stopRequested) {
@@ -438,7 +467,7 @@ async function runTest(turnsOverride, opts = {}) {
             running = false;
             updateRunState();
             handedOff = true;
-            const entry = await runEvaluation({ useChat: true, messages: run.script.length * 2, testLang: opts.lang || '' });
+            const entry = await runEvaluation({ useChat: true, messages: run.script.length * 2, testLang: opts.lang || '', here });
             if (!entry) setMinimized(false); // folded for the test on phones: a failed evaluation must be visible
             if (entry) {
                 const cd2 = await loadCharData(char);

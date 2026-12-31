@@ -227,7 +227,7 @@ async function saveMyFun(entry, my) {
     cd.funRatings = my ? [{ key, time: Date.now(), score: e.result.my_fun.score, note: e.result.my_fun.note, ...(Number.isFinite(aiFun) ? { ai: aiFun } : {}), samples: arr(e.funSamples) }, ...rest].slice(0, 12) : rest;
     const row = arr(cd.langRuns?.items).find(x => x.chatId === e.chatId);
     if (row && !e.range && arr(cd.history).find(x => x.chatId === e.chatId) === e) Object.assign(row, { overall: e.result.overall, fun: e.result.fun ?? null });
-    await saveCharData(char, cd);
+    if (await saveCharData(char, cd) === false) return;
     if (getCurrentCharacter()?.avatar !== char.avatar) return;
     renderResult(e, ...comparablePrev(cd.history, e));
     renderHistory(cd.history);

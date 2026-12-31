@@ -119,7 +119,8 @@ async function generateCriteria(char, cd, { silent = false } = {}) {
     const keep = arr(cd.criteria?.items).filter(x => x.src === 'custom');
     const uni = universalCriteria(kind, !!String(cd.timePoint || '').trim()).map(u => ({ ...u, ...arr(cd.criteria?.items).find(x => x.id === u.id && x.src === 'play') }));
     cd.criteria = { items: [...made, ...uni, ...keep], time: Date.now(), kind, rev: CRIT_SHEET_REV, timeKey: String(cd.timePoint || '').trim(), refKey: hashText(String(cd.refText || '').trim()) };
-    await saveCharData(char, cd);
+    // an evaluation that made the sheet on its way still goes on with it (silent)
+    if (await saveCharData(char, cd) === false && !silent) throw new Error('만든 기준표를 저장하지 못했어요');
     if (!silent) toastr.success(`평가 기준표를 만들었어요 (캐릭터 기준 ${made.length}개 + 공통 ${uni.length}개)`);
     if (isOpenChar(char)) renderCriteriaCard(cd);
     return cd;
@@ -269,7 +270,7 @@ function bindCriteriaUI() {
         const cd = await loadCharData(char);
         if (!cd.criteria) cd.criteria = { items: universalCriteria(botKind(cd), !!String(cd.timePoint || '').trim()), time: Date.now(), timeKey: String(cd.timePoint || '').trim() };
         cd.criteria.items.push({ id: `x${Date.now().toString(36)}`, src: 'custom', on: true, group: $id('crit_add_group').value, weight: 2, text, check: '' });
-        await saveCharData(char, cd);
+        if (await saveCharData(char, cd) === false) return; // the text stays in the box
         $id('crit_add_text').value = '';
         renderCriteriaCard(cd);
         refreshCollapsibles();

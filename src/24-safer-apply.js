@@ -96,11 +96,11 @@ async function setVerifyState(char, itemId, patch) {
     const item = arr(cd.applyLog).find(x => x.id === itemId);
     if (!item) return null;
     item.verify = { ...(item.verify || {}), ...patch, at: Date.now() };
-    await saveApplyLog(char, cd);
+    const saved = await saveApplyLog(char, cd);
     renderApplyLog(cd);
     renderFixReview(cd);
     renderActiveStrip();
-    return item;
+    return saved === false ? null : item;
 }
 
 /** Evaluated test runs made on exactly the card this change started from. */
@@ -390,10 +390,9 @@ async function openApplyDialog({ field, text, reason = '', target = null }) {
         } else {
             const before = readField(key);
             if (before === null) throw new Error('캐릭터 편집 칸을 찾지 못했어요');
-            writeField(key, finalText);
-            itemId = await logApply(char, { kind: 'field', field: key, label: APPLY_FIELDS[key].label, before, after: finalText, mode, epochBefore, beforeHash, verify: vInfo });
-            const saved = await flushCardSaves();
-            toastr[saved ? 'success' : 'warning'](`${APPLY_FIELDS[key].label}에 적용했어요${saved ? ' (저장됨 · 원본 백업됨)' : ''}`);
+            itemId = await writeLogged(char, key, finalText, { label: APPLY_FIELDS[key].label, before, after: finalText, mode, epochBefore, beforeHash, verify: vInfo });
+            const saved = await flushCardSaves(char);
+            toastr[saved ? 'success' : 'warning'](`${APPLY_FIELDS[key].label}에 적용했어요${saved ? ' (저장됨 · 원본 백업됨)' : '. 저장됐는지는 확인하지 못했어요'}`);
             if (!saved && verify) { await setVerifyState(char, itemId, { state: 'unverified' }); toastr.warning('저장이 확인되지 않아서 비교는 건너뛰었어요'); return; }
         }
         if (verify) await verifyApply(itemId);
